@@ -320,10 +320,57 @@ def icon_shield(color=None):
     return _icon(pix)
 
 
+def icon_sidebar_collapse(color=None):
+    """收起左侧导航栏：侧栏框 + 向左箭头。"""
+    color = color or default_color(subtle=True)
+    pix, p = _canvas()
+    _pen(p, color, width=1.9)
+    p.drawRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 2.5, 2.5)
+    p.drawLine(QPointF(9.0, 4.5), QPointF(9.0, 19.5))
+    p.drawPolyline([QPointF(16.0, 9.0), QPointF(12.5, 12.0), QPointF(16.0, 15.0)])
+    p.end()
+    return _icon(pix)
+
+
+def icon_sidebar_expand(color=None):
+    """展开左侧导航栏：侧栏框 + 向右箭头。"""
+    color = color or default_color(subtle=True)
+    pix, p = _canvas()
+    _pen(p, color, width=1.9)
+    p.drawRoundedRect(QRectF(3.5, 4.5, 17.0, 15.0), 2.5, 2.5)
+    p.drawLine(QPointF(9.0, 4.5), QPointF(9.0, 19.5))
+    p.drawPolyline([QPointF(13.0, 9.0), QPointF(16.5, 12.0), QPointF(13.0, 15.0)])
+    p.end()
+    return _icon(pix)
+
+
+def icon_info(color=None):
+    """关于：圆圈 + 竖点。"""
+    color = color or default_color()
+    pix, p = _canvas()
+    _pen(p, color)
+    p.drawEllipse(QRectF(3.5, 3.5, 17.0, 17.0))
+    p.drawLine(QPointF(12.0, 11.0), QPointF(12.0, 16.5))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(QPointF(12.0, 8.0), 1.2, 1.2)
+    p.end()
+    return _icon(pix)
+
+
 # 图标是「只与 (名字, 实际颜色, 像素尺寸) 有关」的纯函数产物。
 # 建卡、切换主题、重建状态页都会反复取同一批图标，按三元组缓存后避免重复创建
 # 72x72 QPixmap 与 QPainter 光栅化开销（上限 128 条防止任意自定义色无限增长）。
-_SUBTLE_ICONS = {"file", "grip", "search", "chevron_right", "chevron_down", "external"}
+_SUBTLE_ICONS = {
+    "file",
+    "grip",
+    "search",
+    "chevron_right",
+    "chevron_down",
+    "external",
+    "sidebar_collapse",
+    "sidebar_expand",
+}
 _ICON_CACHE = {}
 _ICON_CACHE_MAX = 128
 
@@ -348,6 +395,9 @@ ICONS = {
     "external": icon_external,
     "sliders": icon_sliders,
     "shield": icon_shield,
+    "sidebar_collapse": icon_sidebar_collapse,
+    "sidebar_expand": icon_sidebar_expand,
+    "info": icon_info,
 }
 
 

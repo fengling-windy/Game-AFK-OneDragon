@@ -30,7 +30,7 @@ from PySide6.QtGui import QFont
 
 from afk_core import config, report
 from gui import icons, themes
-from gui.modern import AnimatedButton, HoverGlowCard, current_theme, enable_smooth_scroll, fade_in_widget
+from gui.modern import AnimatedButton, HoverGlowCard, current_theme, current_ui_scale, enable_smooth_scroll, fade_in_widget
 
 
 class _Collapsible(HoverGlowCard):
@@ -201,11 +201,16 @@ class AdvancedPanel(QWidget):
     def refresh_theme(self):
         for section in self.sections.values():
             section.refresh_theme_icons()
+        font = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
+        font.setStyleHint(QFont.Monospace)
+        for view in (self._settings_edit, self._registry_edit, self._repair_edit, self._doctor_view):
+            if view is not None:
+                view.setFont(font)
 
     # -- 各个区块 ---------------------------------------------------------------
     def _mono_edit(self):
         edit = QPlainTextEdit()
-        font = QFont("Cascadia Mono", 9)
+        font = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
         font.setStyleHint(QFont.Monospace)
         edit.setFont(font)
         enable_smooth_scroll(edit)
@@ -334,7 +339,7 @@ class AdvancedPanel(QWidget):
             view = QPlainTextEdit()
             view.setReadOnly(True)
             view.setUndoRedoEnabled(False)
-            font = QFont("Cascadia Mono", 9)
+            font = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
             font.setStyleHint(QFont.Monospace)
             view.setFont(font)
             view.setMinimumHeight(140)

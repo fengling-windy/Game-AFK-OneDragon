@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from afk_core import project_ops
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
@@ -93,8 +94,9 @@ class ProjectCard(HoverGlowCard):
         current_config="",
         on_config_change=None,
         base_project=None,
+        parent=None,
     ):
-        super().__init__()
+        super().__init__(parent)
         self.key = key
         self.base_project = base_project or key
         self.spec = spec
@@ -129,10 +131,11 @@ class ProjectCard(HoverGlowCard):
         head.setSpacing(8)
         self.dot = StatusDot(_theme_status_colors()["pending"])
         display_name = str(spec.get("display_name", key))
+        short_name = project_ops.project_nav_name(self.base_project, spec)
         # 用 ElidedLabel 而不是 QLabel：QLabel 的 minimumSizeHint 等于整段文字宽度，
         # 注册表里写个长 display_name（实测 128 字 → 1232px）会把项目卡和整个窗口
         # 的最小宽度一起顶出去。
-        self.name_label = ElidedLabel(display_name.split("（")[0], min_width=72)
+        self.name_label = ElidedLabel(short_name, min_width=72)
         self.name_label.setObjectName("cardName")
         if display_name != self.name_label.text():
             self.name_label.setToolTip(display_name)
@@ -204,12 +207,12 @@ class ProjectCard(HoverGlowCard):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(5)
-        self.gui_btn = AnimatedButton("界面", variant="mini")
-        self.start_btn = AnimatedButton("启动", variant="mini")
-        self.stop_btn = AnimatedButton("停止", variant="mini")
-        self.logs_btn = AnimatedButton("日志", variant="mini")
+        self.gui_btn = AnimatedButton("界面", variant="mini", parent=self)
+        self.start_btn = AnimatedButton("启动", variant="mini", parent=self)
+        self.stop_btn = AnimatedButton("停止", variant="mini", parent=self)
+        self.logs_btn = AnimatedButton("日志", variant="mini", parent=self)
         # 并行：点一次进入「待配对」，再点相邻的另一张卡就组成一组
-        self.parallel_btn = AnimatedButton("并行", variant="parallel")
+        self.parallel_btn = AnimatedButton("并行", variant="parallel", parent=self)
         self.parallel_btn.setObjectName("parallel")
         self.parallel_btn.setCheckable(True)
         self.parallel_btn.setToolTip("与相邻的项目同时运行：两张相邻的卡各点一次")
@@ -227,7 +230,6 @@ class ProjectCard(HoverGlowCard):
             QTimer.singleShot(1500, lambda: self.gui_btn.setEnabled(True))
 
         self.gui_btn.clicked.connect(_gui_clicked)
-        self.gui_btn.setVisible(self.on_gui is not None)
         self.start_btn.clicked.connect(lambda: self.on_start(self.key))
         self.stop_btn.clicked.connect(lambda: self.on_stop(self.key))
         self.logs_btn.clicked.connect(lambda: self.on_logs(self.key))
@@ -238,6 +240,7 @@ class ProjectCard(HoverGlowCard):
         buttons.addStretch(1)
         buttons.addWidget(self.parallel_btn)
         layout.addLayout(buttons)
+        self.gui_btn.setVisible(self.on_gui is not None)
         self._apply_enabled()
 
     # -- 启用状态 -----------------------------------------------------------
@@ -420,7 +423,7 @@ class ProjectCard(HoverGlowCard):
         """
         self.spec = spec or {}
         display_name = str(self.spec.get("display_name", self.key))
-        short = display_name.split("（")[0]
+        short = project_ops.project_nav_name(self.base_project, self.spec)
         if self.name_label.text() != short:
             self.name_label.setText(short)
         self.name_label.setToolTip(display_name if display_name != short else "")

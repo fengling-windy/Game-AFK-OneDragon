@@ -1,34 +1,30 @@
-# background: true 的组属于「不占用鼠标」的任务，空闲自动挂机提示框里的
-# 「仅运行不占用鼠标任务」只跑这些组；一键挂机则按下面顺序跑全部组。
 groups:
-  - id: cloud_and_emulator
-    label: 并行组：云游戏 + 模拟器（不抢输入）
-    parallel: true
-    background: true
-    members:
-      - March7thAssistant
-      - BAAH
-  - id: exclusive_foreground
-    label: 独占前台：MaaEnd
-    parallel: false
-    background: false
-    members:
-      - MaaEnd
-  - id: zzz_one_dragon
-    label: 绝区零一条龙（MaaEnd 之后）
-    parallel: false
-    background: false
-    members:
-      - ZenlessZoneZero-OneDragon
-
+- id: cloud_and_emulator
+  label: 并行组：云游戏 + 模拟器（不抢输入）
+  parallel: true
+  background: true
+  members:
+  - March7thAssistant
+  - BAAH
+- id: exclusive_foreground
+  label: 独占前台：MaaEnd
+  parallel: false
+  background: false
+  members:
+  - MaaEnd
+- id: zzz_one_dragon
+  label: 绝区零一条龙（MaaEnd 之后）
+  parallel: false
+  background: false
+  members:
+  - ZenlessZoneZero-OneDragon
 reserved:
-  - id: example
-    label: 预留新项目（在 GUI 中点击“添加挂机项目”生成配置）
-    hint: 复制下面任一项目结构，修改 path/args/patterns 即可
-
+- id: example
+  label: 预留新项目（在 GUI 中点击“添加挂机项目”生成配置）
+  hint: 复制下面任一项目结构，修改 path/args/patterns 即可
 projects:
   March7thAssistant:
-    display_name: 三月七小助手（崩坏：星穹铁道 / 云游戏）
+    display_name: 三月七小助手
     repo: moesnow/March7thAssistant
     version: v2026.11.20-2-gd7915805
     enabled: true
@@ -36,43 +32,51 @@ projects:
     path: March7thAssistant
     python: .venv\Scripts\python.exe
     args:
-      - main.py
-    # 打开配置界面（app.py = 三月七小助手图形启动器；不带任务参数）
+    - main.py
     gui:
-      args: [app.py]
+      args:
+      - app.py
     retry: 1
     hang_timeout: 900
     require_admin: true
     require_finish: true
+    allow_nonzero_on_finish: true
     min_runtime_sec: 120
     config_dir: configs\March7thAssistant
     links:
-      - link: config
-        store: config
-      - link: settings
-        store: settings
+    - link: config
+      store: config
+    - link: settings
+      store: settings
     sync_files:
-      - path: config.yaml
-        store: config.yaml
+    - path: config.yaml
+      store: config.yaml
     success_patterns:
-      - 停止运行
+    - 停止运行
     error_patterns:
-      - 发生错误
-      - 'Traceback \(most recent call last\)'
-      - 首次使用请先打开图形界面
-      - 未知任务
+    - 发生错误
+    - Traceback \(most recent call last\)
+    - 首次使用请先打开图形界面
+    - 未知任务
     finish_patterns:
-      - 停止运行
+    - 停止运行
     update_hooks:
-      - type: command
-        label: uv sync
-        when: changed
-        match_files: [requirements.txt, pyproject.toml, uv.lock]
-        cmd: [uv, sync, --python, 3.12]
-        timeout_sec: 1800
-
+    - type: command
+      label: uv sync
+      when: changed
+      match_files:
+      - requirements.txt
+      - pyproject.toml
+      - uv.lock
+      cmd:
+      - uv
+      - sync
+      - --python
+      - 3.12
+      timeout_sec: 1800
+    config_name: config.yaml
   BAAH:
-    display_name: BAAH（蔚蓝档案 / MuMu 模拟器 ADB）
+    display_name: BAAH
     repo: BlueArchiveArisHelper/BAAH
     version: BAAH2.5.13
     enabled: true
@@ -80,12 +84,11 @@ projects:
     path: BAAH
     python: .venv\Scripts\python.exe
     args:
-      - jsoneditor.py
-      - "{config_name}"
-    # 打开配置编辑器（不带配置名 = 自由选择配置，不自动运行）
-    # NiceGUI 网页 GUI：web:true = 内嵌 QWebEngineView 显示（--no-show 不开浏览器）
+    - jsoneditor.py
+    - '{config_name}'
     gui:
-      args: [jsoneditor.py]
+      args:
+      - jsoneditor.py
       web: true
     config_name: 国际服挂机.json
     retry: 1
@@ -96,35 +99,35 @@ projects:
     manage_emulator: true
     config_dir: configs\BAAH
     links:
-      - link: BAAH_CONFIGS
-        store: .
-      - link: LOG
-        store: LOG
+    - link: BAAH_CONFIGS
+      store: .
+    - link: LOG
+      store: LOG
     sync_files: []
     success_patterns:
-      - 所有任务结束
+    - 所有任务结束
     error_patterns:
-      - 运行出错
-      - 错误报告生成完成
-      - 'Traceback \(most recent call last\)'
-      - 输入的配置文件名不在可用配置文件列表中
-      - 可能是没有以管理员模式运行
+    - 运行出错
+    - 错误报告生成完成
+    - Traceback \(most recent call last\)
+    - 输入的配置文件名不在可用配置文件列表中
+    - 可能是没有以管理员模式运行
     finish_patterns:
-      - 所有任务结束
+    - 所有任务结束
     update_hooks:
-      - type: copy_tree
-        label: ensure tools (adb/aria2)
-        when: always
-        src: E:\GameAFK\BAAH\tools
-        dst: '{project}\tools'
-        only_if_missing: true
-      - type: baah_deps
-        label: reinstall core deps
-        when: changed
-        match_files: [requirements.txt]
-
+    - type: copy_tree
+      label: ensure tools (adb/aria2)
+      when: always
+      src: E:\GameAFK\BAAH\tools
+      dst: '{project}\tools'
+      only_if_missing: true
+    - type: baah_deps
+      label: reinstall core deps
+      when: changed
+      match_files:
+      - requirements.txt
   MaaEnd:
-    display_name: MaaEnd（明日方舟：终末地 / 独占前台）
+    display_name: MaaEnd
     repo: MaaEnd/MaaEnd
     version: v3.3.0-beta.1-6-g9e260d506
     enabled: true
@@ -132,11 +135,10 @@ projects:
     path: MaaEnd
     exe: install\mxu.exe
     args:
-      - "--autostart"
-      - "-i"
-      - "{instance}"
-      - "--quit-after-run"
-    # 打开 MXU 图形界面（不带任务参数，可手动配置/运行实例）
+    - --autostart
+    - -i
+    - '{instance}'
+    - --quit-after-run
     gui:
       exe: install\mxu.exe
     instance: 全套日常
@@ -147,54 +149,70 @@ projects:
     stop_on_error: true
     stop_on_error_delay_sec: 15
     report_on_warn: true
-    # 窗口关键词：跟踪游戏窗口出现/消失（借鉴 YukinoChan）；
-    # 只做“启动器秒退保护”（进程退出但游戏窗口仍在时继续等待），不作为完成判定
-    window_keywords: [终末地, Endfield]
+    window_keywords:
+    - 终末地
+    - Endfield
     window_absent_sec: 20
     config_dir: configs\MaaEnd
     links:
-      - link: install\config
-        store: mxu\config
-      - link: install\debug
-        store: mxu\debug
-      - link: install\cache
-        store: mxu\cache
+    - link: install\config
+      store: mxu\config
+    - link: install\debug
+      store: mxu\debug
+    - link: install\cache
+      store: mxu\cache
     sync_files: []
     log_files:
-      - install\debug\maafw.log
+    - install\debug\maafw.log
     success_patterns: []
     error_patterns:
-      - go-service panicked
-      - 'FATAL:'
-      - 'resolution check failed'
-      - '分辨率不符合要求'
-      - '任务已强制停止'
+    - go-service panicked
+    - 'FATAL:'
+    - resolution check failed
+    - 分辨率不符合要求
+    - 任务已强制停止
     warn_patterns:
-      - 'Tasker\.Task\.Failed'
+    - Tasker\.Task\.Failed
     finish_patterns:
-      - 'Tasker::run_task\] \| leave'
+    - Tasker::run_task\] \| leave
     update_hooks:
-      - type: command
-        label: setup-workspace
-        when: changed
-        match_files: [tools/setup/, pyproject.toml, uv.lock]
-        cmd: [uv, run, setup-workspace]
-        timeout_sec: 3600
-      - type: command
-        label: pnpm install
-        when: changed
-        match_files: [package.json, pnpm-lock.yaml]
-        cmd: [pnpm.cmd, install]
-        timeout_sec: 1800
-      - type: command
-        label: build-and-install
-        when: changed
-        match_files: [agent/, tools/setup/, pyproject.toml, uv.lock]
-        cmd: [uv, run, build-and-install]
-        timeout_sec: 3600
-
+    - type: command
+      label: setup-workspace
+      when: changed
+      match_files:
+      - tools/setup/
+      - pyproject.toml
+      - uv.lock
+      cmd:
+      - uv
+      - run
+      - setup-workspace
+      timeout_sec: 3600
+    - type: command
+      label: pnpm install
+      when: changed
+      match_files:
+      - package.json
+      - pnpm-lock.yaml
+      cmd:
+      - pnpm.cmd
+      - install
+      timeout_sec: 1800
+    - type: command
+      label: build-and-install
+      when: changed
+      match_files:
+      - agent/
+      - tools/setup/
+      - pyproject.toml
+      - uv.lock
+      cmd:
+      - uv
+      - run
+      - build-and-install
+      timeout_sec: 3600
   ZenlessZoneZero-OneDragon:
-    display_name: 绝区零一条龙（PC 客户端）
+    display_name: 绝区零一条龙
     repo: OneDragon-Anything/ZenlessZoneZero-OneDragon
     version: v2.6.1-11-g1d57ea8d
     enabled: true
@@ -202,13 +220,13 @@ projects:
     path: E:\GameAFK\ZenlessZoneZero-OneDragon
     python: .venv\Scripts\python.exe
     args:
-      - src\zzz_od\application\zzz_application_launcher.py
-      - "--close-game"
-    # 打开一条龙图形配置界面（extra_pythonpath 由打开逻辑自动带上）
+    - src\zzz_od\application\zzz_application_launcher.py
+    - --close-game
     gui:
-      args: [src\zzz_od\gui\app.py]
+      args:
+      - src\zzz_od\gui\app.py
     extra_pythonpath:
-      - src
+    - src
     retry: 1
     hang_timeout: 900
     require_finish: true
@@ -216,25 +234,29 @@ projects:
     config_dir: E:\GameAFK\ZenlessZoneZero-OneDragon\config
     sync_files: []
     success_patterns:
-      - 'one dragon finished success=True'
+    - one dragon finished success=True
     error_patterns:
-      - 'Traceback \(most recent call last\)'
-      - '运行应用 .* 失败'
-      - '初始化超时'
-      - '未注册'
-      - '运行失败'
-      - '启动失败'
+    - Traceback \(most recent call last\)
+    - 运行应用 .* 失败
+    - 初始化超时
+    - 未注册
+    - 运行失败
+    - 启动失败
     finish_patterns:
-      - 'one dragon finished success='
+    - one dragon finished success=
     update_hooks:
-      - type: command
-        label: uv sync
-        when: changed
-        match_files: [pyproject.toml, uv.lock]
-        cmd: [uv, sync]
-        timeout_sec: 1800
+    - type: command
+      label: uv sync
+      when: changed
+      match_files:
+      - pyproject.toml
+      - uv.lock
+      cmd:
+      - uv
+      - sync
+      timeout_sec: 1800
   BetterGI:
-    display_name: BetterGI（原神 / 更好的原神）
+    display_name: BetterGI
     repo: babalae/better-genshin-impact
     version: 0.66.0-106-gf24ea3e
     enabled: true
@@ -242,8 +264,7 @@ projects:
     path: BetterGI
     exe: publish\BetterGI.exe
     args:
-      - startOneDragon
-    # 打开 BetterGI 图形界面（手动配置队伍/秘境/一条龙任务）
+    - startOneDragon
     gui:
       exe: publish\BetterGI.exe
     retry: 1
@@ -253,35 +274,104 @@ projects:
     stop_on_finish: true
     report_on_warn: true
     require_admin: true
-    # 窗口关键词 + window_finish: 游戏窗口持续消失 20 秒即判定完成
-    #（借鉴 YukinoChan 的 15 秒去抖；finish_patterns 仍是主判定，窗口兜底）
-    window_keywords: [原神, Genshin Impact, GenshinImpact, YuanShen]
+    window_keywords:
+    - 原神
+    - Genshin Impact
+    - GenshinImpact
+    - YuanShen
     window_finish: true
     window_absent_sec: 20
     config_dir: configs\BetterGI
     links:
-      - link: publish\User
-        store: User
-      - link: publish\log
-        store: log
+    - link: publish\User
+      store: User
+    - link: publish\log
+      store: log
     sync_files: []
     log_files:
-      - publish\log\better-genshin-impact*.log
+    - publish\log\better-genshin-impact*.log
     success_patterns:
-      - 一条龙和配置组任务结束
+    - 一条龙和配置组任务结束
     error_patterns:
-      - 'UnHandle Exception \[FATAL\]'
-      - '\[FTL\]'
-      - 一条龙任务将被取消
-      - '没有配置,退出执行'
+    - UnHandle Exception \[FATAL\]
+    - \[FTL\]
+    - 一条龙任务将被取消
+    - 没有配置,退出执行
     warn_patterns:
-      - '\[ERR\]'
+    - \[ERR\]
     finish_patterns:
-      - 一条龙和配置组任务结束
+    - 一条龙和配置组任务结束
     update_submodules: false
     update_hooks:
-      - type: command
-        label: dotnet publish
-        when: changed
-        cmd: [dotnet, publish, BetterGenshinImpact\BetterGenshinImpact.csproj, -c, Release, -r, win-x64, --self-contained, 'false', -o, publish]
-        timeout_sec: 3600
+    - type: command
+      label: dotnet publish
+      when: changed
+      cmd:
+      - dotnet
+      - publish
+      - BetterGenshinImpact\BetterGenshinImpact.csproj
+      - -c
+      - Release
+      - -r
+      - win-x64
+      - --self-contained
+      - 'false'
+      - -o
+      - publish
+      timeout_sec: 3600
+  OK-AzurPromilia:
+    display_name: OK-AzurPromilia
+    repo: longer-sausage/OK-AzurPromilia
+    enabled: true
+    launch_type: python
+    path: OK-AzurPromilia
+    python: .venv\Scripts\python.exe
+    args:
+    - main.py
+    - -t
+    - '{config_name}'
+    - -e
+    config_name: '1'
+    gui:
+      args:
+      - main.py
+    retry: 1
+    hang_timeout: 900
+    require_admin: true
+    require_finish: false
+    min_runtime_sec: 30
+    window_keywords:
+    - 蓝色星原
+    - AzurPromilia
+    - Azur Promilia
+    config_dir: configs\OK-AzurPromilia
+    links:
+    - link: configs
+      store: configs
+    - link: logs
+      store: logs
+    sync_files: []
+    log_files:
+    - logs\ok-script*.log
+    - logs\*.log
+    update_hooks:
+    - label: 同步依赖 (uv sync)
+      cmd:
+      - uv
+      - sync
+      - --python
+      - '3.12'
+    success_patterns:
+    - task finished
+    - 任务完成
+    - All tasks completed
+    error_patterns:
+    - Traceback \(most recent call last\)
+    - CRITICAL
+    - ERROR.*Task failed
+    - start game failed
+    finish_patterns:
+    - task finished
+    - 任务完成
+    - exit after task
+    nav_name: 蓝色星原：旅谣

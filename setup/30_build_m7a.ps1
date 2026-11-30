@@ -1,7 +1,8 @@
+param([string]$ProjectDir = '', [string]$ProjectKey = '')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\_common.ps1"
 
-$proj = Join-Path $Root 'March7thAssistant'
+$proj = if ($ProjectDir) { $ProjectDir } else { Join-Path $Root 'March7thAssistant' }
 if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'March7thAssistant source missing, run 20_clone.ps1 first' }
 
 Push-Location $proj

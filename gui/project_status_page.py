@@ -1,6 +1,11 @@
 """项目配置页：顶部项目标签导航 + 安装支持项目 + 单项目环境检测/重装/删除/界面入口/参数编辑。"""
 
 import copy
+import html
+import os
+import re
+import shlex
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -10,10 +15,13 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QIcon, 
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QScrollArea,
@@ -30,6 +38,7 @@ from gui.modern import (
     HoverGlowCard,
     SubNavBar,
     current_theme,
+    current_ui_scale,
     enable_smooth_scroll,
 )
 
@@ -132,6 +141,136 @@ def _repo_url(repo):
     return "https://github.com/" + text.strip("/")
 
 
+def _format_launch_args(args):
+    """把启动参数列表拼成适合单行编辑的字符串（保留占位符与 Windows 反斜杠）。"""
+    parts = []
+    for item in args or []:
+        text = str(item)
+        if not text or any(ch.isspace() for ch in text):
+            escaped = text.replace('"', '\\"')
+            parts.append('"{0}"'.format(escaped))
+        else:
+            parts.append(text)
+    return " ".join(parts)
+
+
+def _parse_launch_args(raw_text):
+    """用非 POSIX 分词解析单行启动参数，不吞掉 Windows 反斜杠。"""
+    text = str(raw_text or "").strip()
+    if not text:
+        return []
+    tokens = shlex.split(text, posix=False)
+    cleaned = []
+    for tok in tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+            cleaned.append(tok[1:-1])
+        else:
+            cleaned.append(tok)
+    return cleaned
+
+
+def _rel_or_abs(path_str, base_dir):
+    """若路径位于 base_dir 内则返回相对路径，否则保留用户输入的路径。"""
+    text = str(path_str or "").strip()
+    if not text:
+        return ""
+    norm = text.replace("\\", "/") if os.name != "nt" and ":" not in text else text
+    p = Path(norm)
+    if not p.is_absolute() or not base_dir:
+        return text
+    try:
+        return str(p.resolve().relative_to(Path(base_dir).resolve()))
+    except (OSError, ValueError):
+        return text
+
+
+_DOCTOR_LINE_RE = re.compile(r"^\[(ok|warn|fail)\s*\]\s+(\S+)(?:\s+(.*))?$", re.I)
+
+
+def _classify_log_line(line):
+    """按内容语义识别项目配置页日志行类别：'ok' / 'warn' / 'fail' / 'info' / 'plain'。"""
+    text = str(line or "").strip()
+    low = text.lower()
+    if not text:
+        return "plain"
+    if (
+        text.startswith("[失败]")
+        or text.startswith("[fail")
+        or "traceback" in low
+        or "fatal" in low
+        or "失败" in text
+        or "错误" in text
+        or re.search(r"\berror\b", low)
+    ):
+        return "fail"
+    if (
+        text.startswith("[warn")
+        or "告警" in text
+        or "警告" in text
+        or "跳过" in text
+        or "已是最新版本" in text
+        or "无需更新" in text
+    ):
+        return "warn"
+    if (
+        text.startswith("[完成]")
+        or text.startswith("[ok")
+        or "已更新至最新" in text
+        or "安装完成" in text
+        or "已应用" in text
+        or "passed" in low
+        or re.search(r"\bsuccess\b", low)
+    ):
+        return "ok"
+    if (
+        text.startswith(("开始", "正在", "步骤：", "git clone", "uv sync", "运行构建"))
+        or "Checking" in text
+    ):
+        return "info"
+    return "plain"
+
+
+def _format_log_html(line, theme=None):
+    """把项目配置页单行输出渲染为适配当前主题的彩色 HTML。"""
+    text = str(line or "")
+    norm = themes.normalize_theme(theme or current_theme())
+    status_pal = themes.STATUS_PALETTE.get(norm, themes.STATUS_PALETTE[themes.DEFAULT_THEME])
+    tok = themes.resolve(norm)
+
+    m = _DOCTOR_LINE_RE.match(text.strip())
+    if m:
+        kind = m.group(1).lower()
+        name = m.group(2)
+        detail = (m.group(3) or "").strip()
+        color_key = {"ok": "success", "warn": "log_warn", "fail": "log_error"}.get(kind, "pending")
+        tag_col = status_pal[color_key]
+        detail_col = status_pal["log_error"] if kind == "fail" else (status_pal["log_warn"] if kind == "warn" else tok["text"])
+        tag_html = '<span style="color:{0};font-weight:700;">[{1}]</span>'.format(
+            tag_col, html.escape(kind.ljust(4))
+        )
+        name_html = '<span style="color:{0};font-weight:700;">{1}</span>'.format(
+            tok["text_strong"], html.escape(name)
+        )
+        detail_html = (
+            ' <span style="color:{0};">{1}</span>'.format(detail_col, html.escape(detail))
+            if detail
+            else ""
+        )
+        return tag_html + " " + name_html + detail_html
+
+    level = _classify_log_line(text)
+    escaped = html.escape(text)
+    if level == "ok":
+        return '<span style="color:{0};font-weight:700;">{1}</span>'.format(status_pal["success"], escaped)
+    if level == "warn":
+        return '<span style="color:{0};font-weight:600;">{1}</span>'.format(status_pal["log_warn"], escaped)
+    if level == "fail":
+        return '<span style="color:{0};font-weight:700;">{1}</span>'.format(status_pal["log_error"], escaped)
+    if level == "info":
+        return '<span style="color:{0};font-weight:600;">{1}</span>'.format(status_pal["running"], escaped)
+    return '<span style="color:{0};">{1}</span>'.format(tok["text_control"], escaped)
+
+
 class _ProjectBlock(QFrame):
     """一个项目的汇总块（兼容保留）。"""
 
@@ -162,10 +301,10 @@ class _ProjectBlock(QFrame):
         head.addWidget(self.state_label)
         self.repo_btn = AnimatedButton("打开仓库", variant="mini")
         self.repo_btn.setIcon(icons.make("file", themes.icon_color(current_theme(), subtle=True), 12))
-        self.repo_btn.setVisible(bool(self.spec.get("repo")))
         self.repo_btn.clicked.connect(self._open_repo)
         head.addWidget(self.repo_btn)
         layout.addLayout(head)
+        self.repo_btn.setVisible(bool(self.spec.get("repo")))
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
@@ -250,6 +389,89 @@ class _ProjectBlock(QFrame):
             QDesktopServices.openUrl(QUrl(url))
 
 
+class _MultiInstallDialog(QDialog):
+    """已安装项目再次安装确认框：支持提示确认与自定义项目文件夹名称（默认 原名称(n)）。"""
+
+    def __init__(self, template_key, display_short, installed_count, default_folder, existing_names, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("再次安装确认")
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        self._existing = {str(k).strip().lower() for k in (existing_names or ()) if str(k).strip()}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
+
+        msg = QLabel(
+            "「{0}」当前已安装（已存在 {1} 个副本），确定要再次安装一个独立副本吗？\n"
+            "新副本将保存到下方指定的项目文件夹，并拥有独立的配置目录。".format(
+                display_short, max(1, int(installed_count))
+            )
+        )
+        msg.setWordWrap(True)
+        root.addWidget(msg)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        cap = QLabel("项目文件夹名称")
+        cap.setObjectName("projectMetaKey")
+        self.folder_edit = QLineEdit(str(default_folder))
+        self.folder_edit.setPlaceholderText("例如 {0}(2)".format(template_key))
+        self.folder_edit.textChanged.connect(self._validate)
+        row.addWidget(cap)
+        row.addWidget(self.folder_edit, 1)
+        root.addLayout(row)
+
+        self.hint_label = QLabel("")
+        self.hint_label.setObjectName("hintLabel")
+        self.hint_label.setWordWrap(True)
+        root.addWidget(self.hint_label)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.cancel_btn = AnimatedButton("取消")
+        self.cancel_btn.clicked.connect(self.reject)
+        self.confirm_btn = AnimatedButton("确认安装", variant="primary")
+        self.confirm_btn.setObjectName("primary")
+        self.confirm_btn.clicked.connect(self.accept)
+        btns.addWidget(self.cancel_btn)
+        btns.addWidget(self.confirm_btn)
+        root.addLayout(btns)
+
+        self._validate()
+        self.folder_edit.selectAll()
+        self.folder_edit.setFocus()
+
+    def folder_name(self):
+        return self.folder_edit.text().strip()
+
+    def _validate(self):
+        ok, clean, err = project_ops.validate_folder_name(self.folder_edit.text())
+        if ok and clean.lower() in self._existing:
+            ok, err = False, "名称或目录「{0}」已被其他已注册项目占用，请更换".format(clean)
+        elif ok:
+            target = config.ROOT / clean
+            if target.exists():
+                try:
+                    non_empty = any(target.iterdir())
+                except OSError:
+                    non_empty = True
+                if non_empty:
+                    ok, err = False, "目录「{0}」已存在且非空，请指定其他文件夹名称".format(clean)
+        self.confirm_btn.setEnabled(ok)
+        if ok:
+            self.hint_label.setText(
+                "将克隆到 {0}，配置目录 configs\\{1}".format(config.ROOT / clean, clean)
+            )
+            self.hint_label.setStyleSheet("")
+        else:
+            self.hint_label.setText(err)
+            self.hint_label.setStyleSheet(
+                "color: {0};".format(themes.status_color(current_theme(), "failed"))
+            )
+
+
 class ProjectConfigPage(QWidget):
     """项目配置页：顶部项目标签栏 + 安装支持项目 + 详情操作与参数编辑。"""
 
@@ -280,6 +502,7 @@ class ProjectConfigPage(QWidget):
         self._op_busy = False
         self._loading_form = False
         self._rendered_snapshot = None
+        self._output_lines = []
 
         self.version_ready.connect(self._apply_version)
         self._op_line.connect(self._append_op_line)
@@ -293,6 +516,7 @@ class ProjectConfigPage(QWidget):
         # -- 顶部导航栏 + 右侧安装控制区 --------------------------------------
         self.sub_nav = SubNavBar()
         self.sub_nav.current_changed.connect(self.select_project)
+        self.sub_nav.order_changed.connect(self._save_tab_order)
 
         self.install_combo = QComboBox()
         self.install_combo.setMinimumWidth(190)
@@ -333,17 +557,15 @@ class ProjectConfigPage(QWidget):
         hero_top = QHBoxLayout()
         hero_top.setSpacing(10)
         self.accent_bar = QFrame()
-        self.accent_bar.setFixedSize(4, 22)
+        self.accent_bar.setFixedSize(4, 24)
         self.title_label = ElidedLabel("", min_width=80, max_hint_width=460)
-        self.title_label.setObjectName("sectionTitleCard")
+        self.title_label.setObjectName("projectHeroTitle")
         self.key_pill = QLabel("")
-        self.key_pill.setObjectName("configPill")
+        self.key_pill.setObjectName("projectBadge")
         self.status_badge = QLabel("")
-        self.status_badge.setObjectName("configPill")
+        self.status_badge.setObjectName("projectBadge")
         self.version_pill = QLabel("版本：未知")
-        self.version_pill.setObjectName("configPill")
-        self.refresh_ver_btn = AnimatedButton("刷新版本", variant="mini")
-        self.refresh_ver_btn.clicked.connect(lambda *_: self.reload(force_versions=True))
+        self.version_pill.setObjectName("projectBadge")
         self.repo_btn = AnimatedButton("GitHub", variant="mini")
         self.repo_btn.clicked.connect(self._open_repo)
         hero_top.addWidget(self.accent_bar)
@@ -351,25 +573,23 @@ class ProjectConfigPage(QWidget):
         hero_top.addWidget(self.key_pill)
         hero_top.addWidget(self.status_badge)
         hero_top.addWidget(self.version_pill)
-        hero_top.addWidget(self.refresh_ver_btn)
         hero_top.addWidget(self.repo_btn)
         hero_layout.addLayout(hero_top)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.gui_btn = AnimatedButton("打开此项目界面", variant="primary")
+        self.gui_btn = AnimatedButton("启动GUI", variant="primary")
         self.gui_btn.setObjectName("primary")
         self.gui_btn.clicked.connect(lambda: self.open_gui_requested.emit(self._current_key) if self._current_key else None)
         self.doctor_btn = AnimatedButton("环境检测")
         self.doctor_btn.clicked.connect(self._on_doctor_clicked)
-        self.update_btn = AnimatedButton("更新项目")
+        self.update_btn = AnimatedButton("更新版本")
+        self.update_btn.setToolTip("拉取最新代码更新并刷新当前版本号")
         self.update_btn.clicked.connect(self._on_update_clicked)
-        self.reinstall_btn = AnimatedButton("重装项目")
-        self.reinstall_btn.clicked.connect(self._on_reinstall_clicked)
         self.delete_btn = AnimatedButton("删除项目", variant="danger")
         self.delete_btn.setObjectName("danger")
         self.delete_btn.clicked.connect(self._on_delete_clicked)
-        for btn in (self.gui_btn, self.doctor_btn, self.update_btn, self.reinstall_btn):
+        for btn in (self.gui_btn, self.doctor_btn, self.update_btn):
             actions.addWidget(btn)
         actions.addStretch(1)
         actions.addWidget(self.delete_btn)
@@ -389,40 +609,80 @@ class ProjectConfigPage(QWidget):
 
         self._meta_grid = QGridLayout()
         self._meta_grid.setHorizontalSpacing(14)
-        self._meta_grid.setVerticalSpacing(6)
+        self._meta_grid.setVerticalSpacing(7)
         self._meta_grid.setColumnStretch(1, 1)
         self._meta_values = {}
         self._meta_caps = []
+        self._open_repo_row_btn = AnimatedButton("打开", variant="mini")
+        self._open_repo_row_btn.clicked.connect(self._open_repo)
         self._open_project_dir_btn = AnimatedButton("打开目录", variant="mini")
         self._open_project_dir_btn.clicked.connect(lambda: self._emit_dir("project"))
+        self._browse_config_dir_btn = AnimatedButton("选择…", variant="mini")
+        self._browse_config_dir_btn.clicked.connect(self._browse_config_dir)
         self._open_config_dir_btn = AnimatedButton("打开配置", variant="mini")
         self._open_config_dir_btn.clicked.connect(lambda: self._emit_dir("config"))
+        self._browse_runner_btn = AnimatedButton("选择…", variant="mini")
+        self._browse_runner_btn.clicked.connect(self._browse_runner)
+        self._refresh_configs_btn = AnimatedButton("读取新配置", variant="mini")
+        self._refresh_configs_btn.setToolTip("重新扫描当前配置目录，读取新加入的配置文件")
+        self._refresh_configs_btn.clicked.connect(lambda: self._reload_discovered_configs(log_feedback=True))
+        self._import_config_btn = AnimatedButton("导入配置…", variant="mini")
+        self._import_config_btn.setToolTip("从外部选择配置文件并复制到当前配置目录")
+        self._import_config_btn.clicked.connect(self._import_config_file)
+
+        self.display_name_edit = QLineEdit()
+        self.display_name_edit.setPlaceholderText("项目显示名称，如 三月七小助手（崩坏：星穹铁道）")
+        self.nav_name_edit = QLineEdit()
+        self.nav_name_edit.setPlaceholderText("顶部导航栏与卡片显示的简称（留空自动截取项目名称）")
+        self.config_dir_edit = QLineEdit()
+        self.config_dir_edit.setPlaceholderText("留空使用默认配置目录 configs/<项目>")
+        self.config_dir_edit.textChanged.connect(self._on_config_dir_edited)
+        self.runner_edit = QLineEdit()
+        self.runner_edit.setPlaceholderText("例如 .venv\\Scripts\\python.exe 或可执行文件路径")
+        self.args_edit = QLineEdit()
+        self.args_edit.setPlaceholderText("空格分隔启动参数，例如 main.py {config_name}")
+
+        cfg_dir_actions = QWidget()
+        cfg_dir_box = QHBoxLayout(cfg_dir_actions)
+        cfg_dir_box.setContentsMargins(0, 0, 0, 0)
+        cfg_dir_box.setSpacing(6)
+        cfg_dir_box.addWidget(self._browse_config_dir_btn)
+        cfg_dir_box.addWidget(self._open_config_dir_btn)
+
+        cfg_list_actions = QWidget()
+        cfg_list_box = QHBoxLayout(cfg_list_actions)
+        cfg_list_box.setContentsMargins(0, 0, 0, 0)
+        cfg_list_box.setSpacing(6)
+        cfg_list_box.addWidget(self._refresh_configs_btn)
+        cfg_list_box.addWidget(self._import_config_btn)
 
         meta_rows = [
-            ("repo", "GitHub 仓库", None),
-            ("version", "当前版本", None),
-            ("launch_type", "启动方式", None),
-            ("path", "项目目录", self._open_project_dir_btn),
-            ("config_dir", "配置目录", self._open_config_dir_btn),
-            ("runner", "解释器 / 程序", None),
-            ("args", "启动参数", None),
-            ("configs", "已发现配置", None),
+            ("display_name", "项目名称", self.display_name_edit, None),
+            ("nav_name", "导航栏名称", self.nav_name_edit, None),
+            ("repo", "GitHub 仓库", None, self._open_repo_row_btn),
+            ("version", "当前版本", None, None),
+            ("path", "项目目录", None, self._open_project_dir_btn),
+            ("config_dir", "配置目录", self.config_dir_edit, cfg_dir_actions),
+            ("runner", "解释器 / 程序", self.runner_edit, self._browse_runner_btn),
+            ("args", "启动参数", self.args_edit, None),
+            ("configs", "配置列表", None, cfg_list_actions),
         ]
-        for r_idx, (field, label, extra_btn) in enumerate(meta_rows):
+        for r_idx, (field, label, editor, extra_widget) in enumerate(meta_rows):
             cap = QLabel(label)
-            cap.setObjectName("hintLabel")
+            cap.setObjectName("projectMetaKey")
             cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            val = ElidedLabel("", min_width=60, max_hint_width=760)
-            val.setObjectName("cardDetail")
+            if editor is not None:
+                val = editor
+            else:
+                val = ElidedLabel("", min_width=60, max_hint_width=760)
+                val.setObjectName("projectMetaVal")
             self._meta_grid.addWidget(cap, r_idx, 0)
             self._meta_grid.addWidget(val, r_idx, 1)
-            if extra_btn is not None:
-                self._meta_grid.addWidget(extra_btn, r_idx, 2)
+            if extra_widget is not None:
+                self._meta_grid.addWidget(extra_widget, r_idx, 2)
             self._meta_caps.append(cap)
             self._meta_values[field] = val
-        cap_w = max(QFontMetrics(self._meta_caps[0].font()).horizontalAdvance(c.text()) for c in self._meta_caps) + 10
-        for cap in self._meta_caps:
-            cap.setFixedWidth(cap_w)
+        self._sync_meta_cap_widths()
         meta_layout.addLayout(self._meta_grid)
 
         sep = QFrame()
@@ -430,8 +690,8 @@ class ProjectConfigPage(QWidget):
         sep.setObjectName("toolbarDivider")
         meta_layout.addWidget(sep)
 
-        edit_cap = QLabel("可编辑运行参数（保存后写入 afk_projects.yaml）")
-        edit_cap.setObjectName("hintLabel")
+        edit_cap = QLabel("运行配置")
+        edit_cap.setObjectName("projectMetaKey")
         meta_layout.addWidget(edit_cap)
 
         form_row1 = QHBoxLayout()
@@ -471,7 +731,7 @@ class ProjectConfigPage(QWidget):
         form_row3 = QHBoxLayout()
         form_row3.setSpacing(8)
         self.default_cfg_cap = QLabel("默认配置文件 / 实例")
-        self.default_cfg_cap.setObjectName("hintLabel")
+        self.default_cfg_cap.setObjectName("projectMetaKey")
         self.default_cfg_combo = QComboBox()
         self.default_cfg_combo.setEditable(True)
         self.default_cfg_combo.setMinimumWidth(200)
@@ -508,11 +768,9 @@ class ProjectConfigPage(QWidget):
         self.output_view.setUndoRedoEnabled(False)
         self.output_view.setMaximumBlockCount(2000)
         self.output_view.setMinimumHeight(180)
-        mono = QFont("Cascadia Mono", 9)
-        mono.setStyleHint(QFont.Monospace)
-        self.output_view.setFont(mono)
+        self._apply_output_font()
         enable_smooth_scroll(self.output_view)
-        self.clear_output_btn.clicked.connect(self.output_view.clear)
+        self.clear_output_btn.clicked.connect(self._clear_output)
         out_layout.addWidget(self.output_view)
         body.addWidget(self.output_card)
 
@@ -522,6 +780,52 @@ class ProjectConfigPage(QWidget):
         outer.addWidget(scroll, 1)
 
         self.reload()
+
+    def _sync_meta_cap_widths(self):
+        if not self._meta_caps:
+            return
+        scale = current_ui_scale()
+        font = QFont(self._meta_caps[0].font())
+        font.setPixelSize(max(10, int(round(13 * scale))))
+        font.setWeight(QFont.Bold)
+        fm = QFontMetrics(font)
+        cap_w = max(fm.horizontalAdvance(c.text()) for c in self._meta_caps) + int(round(16 * scale))
+        for cap in self._meta_caps:
+            cap.setFixedWidth(cap_w)
+
+    def _apply_output_font(self):
+        mono = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
+        mono.setStyleHint(QFont.Monospace)
+        self.output_view.setFont(mono)
+
+    def _clear_output(self):
+        self._output_lines = []
+        self.output_view.clear()
+
+    def _set_output_lines(self, lines):
+        raw = [str(x) for x in (lines or []) if str(x) != ""]
+        self._output_lines = raw[-2000:]
+        self.output_view.clear()
+        if self._output_lines:
+            theme = current_theme()
+            html_lines = [_format_log_html(line, theme) for line in self._output_lines]
+            self.output_view.appendHtml(
+                '<p style="margin:0">' + '</p><p style="margin:0">'.join(html_lines) + "</p>"
+            )
+
+    def _rerender_output(self):
+        if not self._output_lines:
+            return
+        theme = current_theme()
+        html_lines = [_format_log_html(line, theme) for line in self._output_lines]
+        self.output_view.setUpdatesEnabled(False)
+        try:
+            self.output_view.clear()
+            self.output_view.appendHtml(
+                '<p style="margin:0">' + '</p><p style="margin:0">'.join(html_lines) + "</p>"
+            )
+        finally:
+            self.output_view.setUpdatesEnabled(True)
 
     # -- 数据与导航同步 -------------------------------------------------------
     def _projects(self):
@@ -540,8 +844,13 @@ class ProjectConfigPage(QWidget):
         for item in project_ops.SUPPORTED_PROJECTS:
             k = item["key"]
             short = str(item["display_name"]).split("（")[0]
-            installed = project_ops.is_project_installed(k, registry)
-            label = "{0}（已安装）".format(short) if installed else "{0}（{1}）".format(short, k)
+            cnt = project_ops.count_installed_copies(k, registry)
+            if cnt > 1:
+                label = "{0}（已安装 {1} 份）".format(short, cnt)
+            elif cnt == 1:
+                label = "{0}（已安装）".format(short)
+            else:
+                label = "{0}（{1}）".format(short, k)
             self.install_combo.addItem(label, k)
         idx = self.install_combo.findData(cur)
         self.install_combo.setCurrentIndex(max(0, idx))
@@ -551,11 +860,13 @@ class ProjectConfigPage(QWidget):
     def _sync_install_button(self, registry=None):
         registry = registry if registry is not None else self._registry_getter()
         key = str(self.install_combo.currentData() or "")
-        installed = bool(key) and project_ops.is_project_installed(key, registry)
-        if installed:
-            self.install_btn.setText("已安装")
-            self.install_btn.setEnabled(False)
-            self.install_btn.setToolTip("{0} 已安装；如需重新部署请点下方的「重装项目」".format(key))
+        cnt = project_ops.count_installed_copies(key, registry) if key else 0
+        if cnt > 0:
+            self.install_btn.setText("再次安装")
+            self.install_btn.setEnabled(bool(key) and not self._op_busy)
+            self.install_btn.setToolTip(
+                "{0} 已安装 {1} 份；点击确认并可自定义文件夹再安装新副本".format(key, cnt)
+            )
         else:
             self.install_btn.setText("安装项目")
             self.install_btn.setEnabled(bool(key) and not self._op_busy)
@@ -573,7 +884,7 @@ class ProjectConfigPage(QWidget):
         if (
             not force_versions
             and self._rendered_snapshot == snap
-            and self.sub_nav.tab_keys() == list(projects.keys())
+            and set(self.sub_nav.tab_keys()) == set(projects.keys())
         ):
             self._start_version_scan(projects, force=False)
             if self._current_key in projects:
@@ -583,13 +894,16 @@ class ProjectConfigPage(QWidget):
         self._rendered_snapshot = snap
         self.sub_nav.clear_tabs()
         for key, spec in projects.items():
-            short = str((spec or {}).get("display_name", key)).split("（")[0]
+            short = project_ops.project_nav_name(key, spec)
             self.sub_nav.add_tab(
                 key,
                 short,
                 icon=_dot_icon(self._color_getter(key)),
                 tooltip=str((spec or {}).get("display_name", key)),
             )
+        saved_order = list((config.settings().get("gui") or {}).get("project_tab_order") or [])
+        if saved_order:
+            self.sub_nav.apply_order(saved_order)
 
         has = bool(projects)
         self._empty_label.setVisible(not has)
@@ -598,12 +912,20 @@ class ProjectConfigPage(QWidget):
         self.output_card.setVisible(has)
 
         if has:
-            target = self._current_key if self._current_key in projects else next(iter(projects))
+            ordered = self.sub_nav.tab_keys()
+            first_key = ordered[0] if ordered else next(iter(projects))
+            target = self._current_key if self._current_key in projects else first_key
             self.sub_nav.set_current(target, emit=False)
             self.select_project(target)
         else:
             self._current_key = ""
         self._start_version_scan(projects, force=force_versions)
+
+    def _save_tab_order(self, order):
+        settings = config.settings()
+        gui_cfg = settings.setdefault("gui", {})
+        gui_cfg["project_tab_order"] = [str(k) for k in (order or []) if k]
+        config.save_yaml(config.SETTINGS_YAML, settings)
 
     def select_project(self, key):
         projects = self._projects()
@@ -646,37 +968,48 @@ class ProjectConfigPage(QWidget):
             else ("项目目录不存在，请先安装" if not installed else "注册表未配置 gui 入口")
         )
         self.update_btn.setEnabled(installed and not self._op_busy)
-        self.reinstall_btn.setEnabled(not self._op_busy)
         self.doctor_btn.setEnabled(not self._op_busy)
         self.delete_btn.setEnabled(not self._op_busy)
 
         # -- 元数据网格 -------------------------------------------------------
         cfg_dir = config.config_dir_for(key, spec)
-        runner = spec.get("exe") or spec.get("python") or "-"
-        args = " ".join(str(a) for a in (spec.get("args") or [])) or "-"
+        runner = str(spec.get("exe") or spec.get("python") or "")
+        args_text = _format_launch_args(spec.get("args") or [])
         discovered = project_ops.discover_project_configs(key, spec)
         cfg_summary = "、".join(lbl for lbl, _v in discovered) if discovered else "未发现（使用默认配置）"
 
-        meta_map = {
-            "repo": url or "未填写",
-            "version": ver_text,
-            "launch_type": str(spec.get("launch_type") or "-"),
-            "path": pdir or "未填写",
-            "config_dir": str(cfg_dir),
-            "runner": str(runner),
-            "args": args,
-            "configs": cfg_summary,
-        }
-        for field, val_text in meta_map.items():
-            lbl = self._meta_values[field]
-            lbl.setText(val_text)
-            lbl.setToolTip(val_text)
-        self._open_project_dir_btn.setEnabled(bool(pdir) and Path(pdir).exists())
-        self._open_config_dir_btn.setEnabled(cfg_dir.exists())
-
-        # -- 可编辑表单 -------------------------------------------------------
         self._loading_form = True
         try:
+            repo_lbl = self._meta_values["repo"]
+            repo_lbl.setText(url or "未填写")
+            repo_lbl.setToolTip(url or "未填写")
+            ver_lbl = self._meta_values["version"]
+            ver_lbl.setText(ver_text)
+            ver_lbl.setToolTip(ver_text)
+            path_lbl = self._meta_values["path"]
+            path_lbl.setText(pdir or "未填写")
+            path_lbl.setToolTip(pdir or "未填写")
+            cfg_list_lbl = self._meta_values["configs"]
+            cfg_list_lbl.setText(cfg_summary)
+            cfg_list_lbl.setToolTip(cfg_summary)
+
+            cfg_dir_display = str(spec.get("config_dir") or cfg_dir)
+            self.display_name_edit.setText(name)
+            self.display_name_edit.setToolTip(name)
+            self.nav_name_edit.setText(str(spec.get("nav_name") or ""))
+            self.nav_name_edit.setToolTip(project_ops.project_nav_name(key, spec))
+            self.config_dir_edit.setText(cfg_dir_display)
+            self.config_dir_edit.setToolTip(str(cfg_dir))
+            self.runner_edit.setText(runner)
+            self.runner_edit.setToolTip(runner or "未配置解释器 / 程序")
+            self.args_edit.setText(args_text)
+            self.args_edit.setToolTip(args_text or "未配置启动参数")
+
+            self._open_repo_row_btn.setEnabled(bool(url))
+            self._open_project_dir_btn.setEnabled(bool(pdir) and Path(pdir).exists())
+            self._open_config_dir_btn.setEnabled(cfg_dir.exists())
+
+            # -- 可编辑运行配置 ------------------------------------------------
             self.enabled_check.setChecked(enabled)
             self.retry_spin.setValue(int(spec.get("retry", 1) or 0))
             self.hang_spin.setValue(max(60, int(spec.get("hang_timeout", 900) or 900)))
@@ -687,34 +1020,34 @@ class ProjectConfigPage(QWidget):
             self.stop_err_check.setChecked(bool(spec.get("stop_on_error", False)))
             self.win_finish_check.setChecked(bool(spec.get("window_finish", False)))
 
-            uses_instance = key == "MaaEnd" or any("{instance}" in str(a) for a in (spec.get("args") or []))
+            base_key = project_ops._base_key(key, spec)
+            uses_instance = base_key == "MaaEnd" or any("{instance}" in str(a) for a in (spec.get("args") or []))
             cur_cfg = str(spec.get("instance" if uses_instance else "config_name") or "")
             self.default_cfg_cap.setText("默认实例" if uses_instance else "默认配置文件")
-            self.default_cfg_combo.blockSignals(True)
-            self.default_cfg_combo.clear()
-            self.default_cfg_combo.addItem("", "")
-            for lbl, val in discovered:
-                self.default_cfg_combo.addItem(val, val)
-            if cur_cfg and self.default_cfg_combo.findData(cur_cfg) < 0:
-                self.default_cfg_combo.addItem(cur_cfg, cur_cfg)
-            self.default_cfg_combo.setEditText(cur_cfg)
-            self.default_cfg_combo.blockSignals(False)
+            self._fill_default_cfg_combo(discovered, cur_cfg)
         finally:
             self._loading_form = False
 
     def refresh_theme(self):
         self._rendered_snapshot = None
+        self.sub_nav.refresh_scale()
+        self._sync_meta_cap_widths()
+        self._apply_output_font()
+        self._rerender_output()
         for btn in (
             self.install_btn,
-            self.refresh_ver_btn,
             self.repo_btn,
             self.gui_btn,
             self.doctor_btn,
             self.update_btn,
-            self.reinstall_btn,
             self.delete_btn,
+            self._open_repo_row_btn,
             self._open_project_dir_btn,
+            self._browse_config_dir_btn,
             self._open_config_dir_btn,
+            self._browse_runner_btn,
+            self._refresh_configs_btn,
+            self._import_config_btn,
             self.save_params_btn,
             self.clear_output_btn,
         ):
@@ -722,6 +1055,146 @@ class ProjectConfigPage(QWidget):
         self.reload()
 
     # -- 操作与后台任务 -------------------------------------------------------
+    def _effective_config_dir(self, key, spec=None):
+        spec = spec if spec is not None else (self._projects().get(key) or {})
+        raw = self.config_dir_edit.text().strip() if hasattr(self, "config_dir_edit") else ""
+        if raw:
+            temp = dict(spec)
+            temp["config_dir"] = raw
+            return config.config_dir_for(key, temp)
+        return config.config_dir_for(key, spec)
+
+    def _on_config_dir_edited(self):
+        if self._loading_form or not self._current_key:
+            return
+        cfg_dir = self._effective_config_dir(self._current_key)
+        self.config_dir_edit.setToolTip(str(cfg_dir))
+        self._open_config_dir_btn.setEnabled(cfg_dir.exists())
+
+    def _fill_default_cfg_combo(self, discovered, selected=None):
+        cur = selected if selected is not None else self.default_cfg_combo.currentText().strip()
+        self.default_cfg_combo.blockSignals(True)
+        self.default_cfg_combo.clear()
+        self.default_cfg_combo.addItem("", "")
+        for _lbl, val in discovered:
+            self.default_cfg_combo.addItem(val, val)
+        if cur and self.default_cfg_combo.findData(cur) < 0:
+            self.default_cfg_combo.addItem(cur, cur)
+        self.default_cfg_combo.setEditText(cur)
+        self.default_cfg_combo.blockSignals(False)
+
+    def _reload_discovered_configs(self, log_feedback=False, select_name=None):
+        key = self._current_key
+        if not key:
+            return []
+        spec = dict(self._projects().get(key) or {})
+        raw_dir = self.config_dir_edit.text().strip()
+        if raw_dir:
+            spec["config_dir"] = raw_dir
+        else:
+            spec.pop("config_dir", None)
+        cfg_dir = config.config_dir_for(key, spec)
+        discovered = project_ops.discover_project_configs(key, spec)
+        cfg_summary = "、".join(lbl for lbl, _v in discovered) if discovered else "未发现（使用默认配置）"
+        lbl = self._meta_values["configs"]
+        lbl.setText(cfg_summary)
+        lbl.setToolTip(cfg_summary)
+        self._open_config_dir_btn.setEnabled(cfg_dir.exists())
+        self._fill_default_cfg_combo(discovered, selected=select_name)
+        if log_feedback:
+            if not cfg_dir.exists():
+                msg = "[warn] {0:<26} 配置目录不存在：{1}".format(key, cfg_dir)
+                self.output_summary.setText("配置目录不存在")
+            elif discovered:
+                msg = "[ok  ] {0:<26} 已读取 {1} 个配置：{2}".format(
+                    key, len(discovered), "、".join(x[0] for x in discovered[:8])
+                )
+                self.output_summary.setText("已读取 {0} 个配置".format(len(discovered)))
+            else:
+                msg = "[warn] {0:<26} 目录中未发现新配置：{1}".format(key, cfg_dir)
+                self.output_summary.setText("未发现新配置")
+            self._append_op_line(msg)
+        return discovered
+
+    def _browse_config_dir(self):
+        key = self._current_key
+        if not key:
+            return
+        cur_dir = self._effective_config_dir(key)
+        start = str(cur_dir if cur_dir.exists() else config.ROOT)
+        picked = QFileDialog.getExistingDirectory(self, "选择配置目录", start)
+        if not picked:
+            return
+        self.config_dir_edit.setText(_rel_or_abs(picked, config.ROOT))
+        self._reload_discovered_configs(log_feedback=True)
+
+    def _browse_runner(self):
+        key = self._current_key
+        if not key:
+            return
+        spec = self._projects().get(key) or {}
+        pdir = self._project_path(key, spec)
+        cur_raw = self.runner_edit.text().strip()
+        start_dir = pdir if (pdir and Path(pdir).exists()) else str(config.ROOT)
+        if cur_raw:
+            cand = Path(cur_raw.replace("\\", "/") if os.name != "nt" and ":" not in cur_raw else cur_raw)
+            if not cand.is_absolute() and pdir:
+                cand = Path(pdir) / cand
+            if cand.exists():
+                start_dir = str(cand.parent if cand.is_file() else cand)
+        picked, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择解释器或启动程序",
+            start_dir,
+            "可执行文件 / 脚本 (*.exe *.bat *.cmd *.py);;所有文件 (*)",
+        )
+        if not picked:
+            return
+        self.runner_edit.setText(_rel_or_abs(picked, pdir))
+
+    def _import_config_file(self):
+        key = self._current_key
+        if not key or self._op_busy:
+            return
+        spec = dict(self._projects().get(key) or {})
+        cfg_dir = self._effective_config_dir(key, spec)
+        picked, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入新配置文件",
+            str(cfg_dir if cfg_dir.exists() else config.ROOT),
+            "配置文件 (*.json *.yaml *.yml);;所有文件 (*)",
+        )
+        if not picked:
+            return
+        src = Path(picked)
+        base = str(spec.get("_base_project") or spec.get("base") or key)
+        target_dir = cfg_dir
+        if base == "BetterGI":
+            onedragon = cfg_dir / "User" / "OneDragon"
+            if onedragon.exists() or not list(cfg_dir.glob("*.json")):
+                target_dir = onedragon
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            dest = target_dir / src.name
+            if dest.exists() and dest.resolve() != src.resolve():
+                ans = QMessageBox.question(
+                    self,
+                    "覆盖确认",
+                    "配置目录中已存在「{0}」，是否覆盖？".format(dest.name),
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ans != QMessageBox.Yes:
+                    return
+            if not dest.exists() or dest.resolve() != src.resolve():
+                shutil.copy2(str(src), str(dest))
+        except Exception as exc:
+            QMessageBox.critical(self, "导入配置失败", str(exc))
+            return
+        chosen = dest.stem if base == "BetterGI" else dest.name
+        self._reload_discovered_configs(log_feedback=True, select_name=chosen)
+        self._log("core", "info", "已导入配置 {0} -> {1}".format(key, dest.name))
+
     def _emit_dir(self, kind):
         spec = self._projects().get(self._current_key) or {}
         if kind == "project":
@@ -729,7 +1202,7 @@ class ProjectConfigPage(QWidget):
             if pdir:
                 self.open_path_requested.emit(Path(pdir))
         else:
-            self.open_path_requested.emit(config.config_dir_for(self._current_key, spec))
+            self.open_path_requested.emit(self._effective_config_dir(self._current_key, spec))
 
     def _open_repo(self):
         spec = self._projects().get(self._current_key) or {}
@@ -742,6 +1215,12 @@ class ProjectConfigPage(QWidget):
         if not key or self._loading_form:
             return
         try:
+            args_list = _parse_launch_args(self.args_edit.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, "启动参数格式错误", "请检查引号是否配对：\n{0}".format(exc))
+            return
+
+        try:
             data = config.load_yaml(config.PROJECTS_YAML, {}) or {}
         except Exception as exc:
             QMessageBox.critical(self, "读取失败", str(exc))
@@ -751,6 +1230,46 @@ class ProjectConfigPage(QWidget):
         if not isinstance(spec, dict):
             QMessageBox.warning(self, "未找到项目", "afk_projects.yaml 中没有 {0}".format(key))
             return
+
+        display_val = self.display_name_edit.text().strip()
+        spec["display_name"] = display_val or key
+        nav_val = self.nav_name_edit.text().strip()
+        if nav_val:
+            spec["nav_name"] = nav_val
+        else:
+            spec.pop("nav_name", None)
+
+        raw_cfg_dir = self.config_dir_edit.text().strip()
+        default_dir = config.config_dir_for(key, {k: v for k, v in spec.items() if k != "config_dir"})
+        if not raw_cfg_dir:
+            spec.pop("config_dir", None)
+        else:
+            eff_dir = self._effective_config_dir(key, spec)
+            try:
+                same_as_default = eff_dir.resolve() == default_dir.resolve()
+            except OSError:
+                same_as_default = str(eff_dir) == str(default_dir)
+            if same_as_default and "config_dir" not in spec:
+                spec.pop("config_dir", None)
+            else:
+                spec["config_dir"] = _rel_or_abs(raw_cfg_dir, config.ROOT)
+
+        runner_val = self.runner_edit.text().strip()
+        use_exe = spec.get("launch_type") == "exe" or ("exe" in spec and "python" not in spec)
+        runner_field = "exe" if use_exe else "python"
+        other_field = "python" if runner_field == "exe" else "exe"
+        pdir_str = self._project_path(key, spec)
+        if runner_val:
+            spec[runner_field] = _rel_or_abs(runner_val, pdir_str) if pdir_str else runner_val
+            spec.pop(other_field, None)
+        else:
+            spec.pop(runner_field, None)
+
+        if args_list:
+            spec["args"] = args_list
+        else:
+            spec.pop("args", None)
+
         spec["enabled"] = bool(self.enabled_check.isChecked())
         spec["retry"] = int(self.retry_spin.value())
         spec["hang_timeout"] = int(self.hang_spin.value())
@@ -768,7 +1287,8 @@ class ProjectConfigPage(QWidget):
             elif field in spec:
                 spec[field] = False
 
-        uses_instance = key == "MaaEnd" or any("{instance}" in str(a) for a in (spec.get("args") or []))
+        base_key = project_ops._base_key(key, spec)
+        uses_instance = base_key == "MaaEnd" or any("{instance}" in str(a) for a in (spec.get("args") or []))
         cfg_field = "instance" if uses_instance else "config_name"
         cfg_val = self.default_cfg_combo.currentText().strip()
         if cfg_val:
@@ -788,7 +1308,14 @@ class ProjectConfigPage(QWidget):
 
     def _set_op_busy(self, busy):
         self._op_busy = bool(busy)
-        for btn in (self.doctor_btn, self.update_btn, self.reinstall_btn, self.delete_btn, self.save_params_btn):
+        for btn in (
+            self.doctor_btn,
+            self.update_btn,
+            self.delete_btn,
+            self.save_params_btn,
+            self._import_config_btn,
+            self._refresh_configs_btn,
+        ):
             btn.setEnabled(not busy)
         if self._current_key:
             spec = self._projects().get(self._current_key) or {}
@@ -798,8 +1325,13 @@ class ProjectConfigPage(QWidget):
         self._sync_install_button()
 
     def _append_op_line(self, text):
-        if text:
-            self.output_view.appendPlainText(str(text))
+        if not text:
+            return
+        line = str(text)
+        self._output_lines.append(line)
+        if len(self._output_lines) > 2000:
+            self._output_lines = self._output_lines[-2000:]
+        self.output_view.appendHtml(_format_log_html(line, current_theme()))
 
     def _on_op_done(self, kind, ok, summary):
         self._set_op_busy(False)
@@ -808,7 +1340,7 @@ class ProjectConfigPage(QWidget):
         self._log("core", "info" if ok else "error", summary)
         self._rendered_snapshot = None
         self.reload(force_versions=True)
-        if kind in ("install", "reinstall"):
+        if kind in ("install",):
             self.projects_changed.emit()
 
     def _on_install_clicked(self):
@@ -817,55 +1349,47 @@ class ProjectConfigPage(QWidget):
         key = str(self.install_combo.currentData() or "")
         if not key:
             return
-        if project_ops.is_project_installed(key, self._registry_getter()):
-            self._sync_install_button()
-            return
+        registry = self._registry_getter() or {}
+        installed_cnt = project_ops.count_installed_copies(key, registry)
+        target_folder = None
+        reg_key = key
+        if installed_cnt > 0:
+            item = project_ops.supported_project(key) or {}
+            short = str(item.get("display_name") or key).split("（")[0]
+            default_folder, _n = project_ops.next_install_folder(key, registry)
+            projects = (registry.get("projects") or {})
+            existing_names = set(projects.keys())
+            for spec in projects.values():
+                if isinstance(spec, dict) and spec.get("path"):
+                    existing_names.add(Path(str(spec["path"]).replace("\\", "/")).name)
+            dlg = _MultiInstallDialog(
+                key, short, installed_cnt, default_folder, existing_names, parent=self
+            )
+            if dlg.exec() != QDialog.Accepted:
+                return
+            target_folder = dlg.folder_name()
+            reg_key = target_folder
+
         self._set_op_busy(True)
-        self._current_key = key
-        self.output_title.setText("安装项目：{0}".format(key))
+        self._current_key = reg_key
+        self.output_title.setText("安装项目：{0}".format(reg_key))
         self.output_summary.setText("正在安装…")
-        self.output_view.setPlainText("开始安装 {0}...\n".format(key))
+        self._set_output_lines(["开始安装 {0}...".format(reg_key)])
 
         def worker():
             try:
                 ok, msg = project_ops.install_project(
-                    key, bus=self._bus, log_cb=self._op_line.emit
+                    key,
+                    bus=self._bus,
+                    log_cb=self._op_line.emit,
+                    target_folder=target_folder,
+                    instance_key=reg_key if target_folder else None,
                 )
             except Exception as exc:
                 ok, msg = False, str(exc)
-            self._op_done.emit("install", bool(ok), "{0} {1}".format(key, msg))
+            self._op_done.emit("install", bool(ok), "{0} {1}".format(reg_key, msg))
 
-        threading.Thread(target=worker, daemon=True, name="afk-install-" + key).start()
-
-    def _on_reinstall_clicked(self):
-        key = self._current_key
-        if not key or self._op_busy:
-            return
-        choice = QMessageBox.question(
-            self,
-            "重装项目",
-            "将删除 {0} 的源码目录并重新克隆与构建。\n用户配置（configs/{0}）会完整保留，确定继续吗？".format(key),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if choice != QMessageBox.Yes:
-            return
-        spec = copy.deepcopy(self._projects().get(key) or {})
-        self._set_op_busy(True)
-        self.output_title.setText("重装项目：{0}".format(key))
-        self.output_summary.setText("正在重装…")
-        self.output_view.setPlainText("开始重装 {0}...\n".format(key))
-
-        def worker():
-            try:
-                ok, msg = project_ops.reinstall_project(
-                    key, spec=spec, bus=self._bus, log_cb=self._op_line.emit
-                )
-            except Exception as exc:
-                ok, msg = False, str(exc)
-            self._op_done.emit("reinstall", bool(ok), "{0} {1}".format(key, msg))
-
-        threading.Thread(target=worker, daemon=True, name="afk-reinstall-" + key).start()
+        threading.Thread(target=worker, daemon=True, name="afk-install-" + reg_key).start()
 
     def _on_delete_clicked(self):
         key = self._current_key
@@ -907,9 +1431,9 @@ class ProjectConfigPage(QWidget):
             return
         spec = copy.deepcopy(self._projects().get(key) or {})
         self._set_op_busy(True)
-        self.output_title.setText("更新项目：{0}".format(key))
+        self.output_title.setText("更新版本：{0}".format(key))
         self.output_summary.setText("正在检查并拉取更新…")
-        self.output_view.setPlainText("开始更新 {0}...\n".format(key))
+        self._set_output_lines(["开始更新版本 {0}...".format(key)])
 
         def worker():
             try:
@@ -938,7 +1462,7 @@ class ProjectConfigPage(QWidget):
         self._set_op_busy(True)
         self.output_title.setText("环境检测：{0}".format(key))
         self.output_summary.setText("正在检测…")
-        self.output_view.setPlainText("正在对 {0} 执行环境检测...\n".format(key))
+        self._set_output_lines(["正在对 {0} 执行环境检测...".format(key)])
 
         def worker():
             try:
@@ -964,7 +1488,7 @@ class ProjectConfigPage(QWidget):
         text = "通过 {ok} · 告警 {warn} · 失败 {fail}（共 {total} 项）".format(**summary)
         self.output_title.setText("环境检测：{0}".format(key))
         self.output_summary.setText(text)
-        self.output_view.setPlainText("\n".join(lines))
+        self._set_output_lines(lines)
 
     # -- 后台 git 版本扫描 ----------------------------------------------------
     def _start_version_scan(self, projects, force=False):

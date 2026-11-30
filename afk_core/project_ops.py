@@ -43,6 +43,7 @@ SUPPORTED_PROJECTS = [
             "hang_timeout": 900,
             "require_admin": True,
             "require_finish": True,
+            "allow_nonzero_on_finish": True,
             "min_runtime_sec": 120,
             "config_dir": "configs\\March7thAssistant",
             "links": [
@@ -191,6 +192,54 @@ SUPPORTED_PROJECTS = [
             "finish_patterns": ["一条龙和配置组任务结束"],
         },
     },
+    {
+        "key": "OK-AzurPromilia",
+        "display_name": "OK-AzurPromilia（蓝色星原：旅谣 / ok-ap）",
+        "repo": "longer-sausage/OK-AzurPromilia",
+        "clone_url": "https://github.com/longer-sausage/OK-AzurPromilia.git",
+        "clone_args": [],
+        "build_script": None,
+        "uv_args": ["--python", "3.12"],
+        "default_spec": {
+            "display_name": "OK-AzurPromilia（蓝色星原：旅谣 / ok-ap）",
+            "repo": "longer-sausage/OK-AzurPromilia",
+            "enabled": True,
+            "launch_type": "python",
+            "path": "OK-AzurPromilia",
+            "python": ".venv\\Scripts\\python.exe",
+            "args": ["main.py", "-t", "{config_name}", "-e"],
+            "config_name": "1",
+            "gui": {"args": ["main.py"]},
+            "retry": 1,
+            "hang_timeout": 900,
+            "require_admin": True,
+            "require_finish": False,
+            "min_runtime_sec": 30,
+            "window_keywords": ["蓝色星原", "AzurPromilia", "Azur Promilia"],
+            "config_dir": "configs\\OK-AzurPromilia",
+            "links": [
+                {"link": "configs", "store": "configs"},
+                {"link": "logs", "store": "logs"},
+            ],
+            "sync_files": [],
+            "log_files": ["logs\\ok-script*.log", "logs\\*.log"],
+            "update_hooks": [{"label": "同步依赖 (uv sync)", "cmd": ["uv", "sync", "--python", "3.12"]}],
+            "success_patterns": ["task finished", "任务完成", "All tasks completed"],
+            "error_patterns": ["Traceback \\(most recent call last\\)", "CRITICAL", "ERROR.*Task failed", "start game failed"],
+            "finish_patterns": ["task finished", "任务完成", "exit after task"],
+        },
+    },
+]
+
+# OK-AzurPromilia src/config.py 中的 1-based onetime_tasks 业务任务编号
+OK_AP_TASKS = [
+    ("1 - 日常一条龙 (DailyTask)", "1"),
+    ("2 - 家园日常 (HomeDailyTask)", "2"),
+    ("3 - 委托日常 (CommissionDailyTask)", "3"),
+    ("4 - 奖励领取 (ClaimDailyTask)", "4"),
+    ("5 - 自动叠叠乐 (AutoJengaTask)", "5"),
+    ("6 - 自动音游 (AutoRhythmTask)", "6"),
+    ("7 - 宝箱解锁 (TreasureUnlockTask)", "7"),
 ]
 
 SUPPORTED_BY_KEY = {item["key"]: item for item in SUPPORTED_PROJECTS}
@@ -216,9 +265,89 @@ def is_project_installed(key, registry=None):
         return False
 
 
+def project_nav_name(key, spec=None):
+    """返回标签栏 / 任务卡片展示用的项目短名（优先取自定义 nav_name）。"""
+    spec = spec or {}
+    custom = str(spec.get("nav_name") or "").strip()
+    if custom:
+        return custom
+    display = str(spec.get("display_name") or key).strip()
+    return display.split("（")[0].strip() or str(key)
+
+
+def count_installed_copies(template_key, registry=None):
+    """统计属于指定模板项目且磁盘目录已存在的已安装副本数。"""
+    template_key = str(template_key)
+    item = supported_project(template_key)
+    repo = item["repo"] if item else None
+    count = 0
+    for key, spec in _projects(registry).items():
+        if not isinstance(spec, dict):
+            continue
+        matched = (
+            key == template_key
+            or str(spec.get("template") or "") == template_key
+            or (repo and str(spec.get("repo") or "") == repo)
+        )
+        if not matched:
+            continue
+        try:
+            if config.project_dir(spec).exists():
+                count += 1
+        except OSError:
+            pass
+    return count
+
+
+_INVALID_FOLDER_CHARS = set('<>:"/\\|?*')
+
+
+def validate_folder_name(name):
+    """校验用户自定义项目文件夹名称（单个目录名，不含路径分隔符与非法字符）。"""
+    text = str(name or "").strip()
+    if not text:
+        return False, "", "文件夹名称不能为空"
+    if text in (".", ".."):
+        return False, "", "不能使用 . 或 .. 作为文件夹名称"
+    if any(ch in _INVALID_FOLDER_CHARS or ord(ch) < 32 for ch in text):
+        return False, "", '不能包含 / \\ : * ? " < > | 等非法字符'
+    if text.endswith("."):
+        return False, "", "文件夹名称不能以点号结尾"
+    return True, text, ""
+
+
+def next_install_folder(template_key, registry=None):
+    """为已安装项目的下一次安装生成默认目录名：「原名称(n)」，n 为第几个。"""
+    template_key = str(template_key)
+    item = supported_project(template_key) or {}
+    default_path = str((item.get("default_spec") or {}).get("path") or template_key)
+    base_name = Path(default_path.replace("\\", "/")).name or template_key
+    projects = _projects(registry)
+    used_keys = set(projects.keys())
+    used_paths = set()
+    for spec in projects.values():
+        if isinstance(spec, dict) and spec.get("path"):
+            used_paths.add(str(spec["path"]).replace("\\", "/").strip("/").lower())
+    n = max(2, count_installed_copies(template_key, registry) + 1)
+    while True:
+        cand = "{0}({1})".format(base_name, n)
+        if (
+            cand not in used_keys
+            and cand.lower() not in used_paths
+            and not (config.ROOT / cand).exists()
+        ):
+            return cand, n
+        n += 1
+
+
 # -- 配置发现 -----------------------------------------------------------------
 def _base_key(key, spec):
-    return str((spec or {}).get("_base_project") or (spec or {}).get("base") or key)
+    return str(
+        (spec or {}).get("_base_project")
+        or (spec or {}).get("base")
+        or (spec or {}).get("template")
+        or key
+    )
 
 
 def discover_project_configs(key, spec=None):
@@ -239,20 +368,38 @@ def discover_project_configs(key, spec=None):
 
     try:
         if base == "MaaEnd":
-            path = store / "mxu" / "config" / "mxu-MaaEnd.json"
-            if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8-sig"))
-                for inst in data.get("instances") or []:
-                    if isinstance(inst, dict) and inst.get("name"):
-                        _add(inst["name"])
+            candidates = [
+                store / "mxu" / "config" / "mxu-MaaEnd.json",
+                store / "mxu-MaaEnd.json",
+            ]
+            for path in candidates:
+                if path.is_file():
+                    data = json.loads(path.read_text(encoding="utf-8-sig"))
+                    for inst in data.get("instances") or []:
+                        if isinstance(inst, dict) and inst.get("name"):
+                            _add(inst["name"])
+                    break
+            if not found:
+                for pattern in ("*.json", "*.yaml", "*.yml"):
+                    for item in sorted(store.glob(pattern)):
+                        if item.name != "mxu-MaaEnd.json":
+                            _add(item.stem)
         elif base == "BAAH":
             for item in sorted(store.glob("*.json")):
                 _add(item.name)
         elif base == "BetterGI":
             for item in sorted((store / "User" / "OneDragon").glob("*.json")):
                 _add(item.stem)
+            for item in sorted(store.glob("*.json")):
+                _add(item.stem)
         elif base == "March7thAssistant":
             for pattern in ("*.yaml", "*.yml"):
+                for item in sorted(store.glob(pattern)):
+                    _add(item.name)
+        elif base == "OK-AzurPromilia":
+            for label, val in OK_AP_TASKS:
+                _add(label, val)
+            for pattern in ("*.json", "*.yaml", "*.yml"):
                 for item in sorted(store.glob(pattern)):
                     _add(item.name)
         else:
@@ -472,25 +619,54 @@ def _stream(cmd, cwd, log_cb, timeout=3600):
         return -1
 
 
-def _ensure_spec(item):
+def _ensure_spec(item, reg_key=None, target_folder=None):
     data = config.load_yaml(config.PROJECTS_YAML, {}) or {}
     projects = data.setdefault("projects", {})
-    if item["key"] not in projects:
-        projects[item["key"]] = copy.deepcopy(item["default_spec"])
+    key = reg_key or item["key"]
+    if key not in projects:
+        spec = copy.deepcopy(item["default_spec"])
+        if target_folder:
+            spec["path"] = target_folder
+            if target_folder != item["key"]:
+                spec["template"] = item["key"]
+                spec["nav_name"] = target_folder
+                raw_dn = str(spec.get("display_name") or item["key"])
+                if "（" in raw_dn:
+                    spec["display_name"] = "{0}（{1}".format(target_folder, raw_dn.split("（", 1)[1])
+                else:
+                    spec["display_name"] = target_folder
+                orig_cfg_dir = str(spec.get("config_dir") or "")
+                prefix = item["key"] + "\\"
+                prefix_slash = item["key"] + "/"
+                if orig_cfg_dir.startswith(prefix):
+                    spec["config_dir"] = target_folder + "\\" + orig_cfg_dir[len(prefix):]
+                elif orig_cfg_dir.startswith(prefix_slash):
+                    spec["config_dir"] = target_folder + "/" + orig_cfg_dir[len(prefix_slash):]
+                else:
+                    spec["config_dir"] = "configs\\{0}".format(target_folder)
+        projects[key] = spec
         config.save_yaml(config.PROJECTS_YAML, data)
         return True
     return False
 
 
-def install_project(key, bus=None, log_cb=None):
-    """克隆 + 构建 + 打监测补丁 + 建配置链接。返回 (ok, message)。"""
+def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key=None):
+    """克隆 + 构建 + 打监测补丁 + 建配置链接。支持多次安装到自定义文件夹。返回 (ok, message)。"""
     log_cb = log_cb or (lambda text: None)
     item = supported_project(key)
     if item is None:
         return False, "不支持安装的项目：{0}".format(key)
-    if _ensure_spec(item):
-        log_cb("已把 {0} 写入项目注册表".format(key))
-    spec = _projects().get(key) or item["default_spec"]
+
+    clean_folder = None
+    if target_folder is not None:
+        ok, clean_folder, err = validate_folder_name(target_folder)
+        if not ok:
+            return False, err
+    reg_key = str(instance_key or clean_folder or key)
+
+    if _ensure_spec(item, reg_key=reg_key, target_folder=clean_folder):
+        log_cb("已把 {0} 写入项目注册表".format(reg_key))
+    spec = _projects().get(reg_key) or item["default_spec"]
     project_dir = config.project_dir(spec)
     if project_dir.exists() and not (project_dir / ".git").exists() and any(project_dir.iterdir()):
         log_cb("目录已存在且不是 git 仓库，跳过克隆：{0}".format(project_dir))
@@ -507,13 +683,28 @@ def install_project(key, bus=None, log_cb=None):
     if script:
         script_path = config.ROOT / script
         log_cb("运行构建脚本 {0}".format(script))
-        code = _stream(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_path],
-                       config.ROOT, log_cb)
+        code = _stream(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_path,
+                "-ProjectDir",
+                str(project_dir),
+                "-ProjectKey",
+                reg_key,
+            ],
+            config.ROOT,
+            log_cb,
+        )
         if code != 0:
             return False, "构建失败（退出码 {0}）".format(code)
     elif spec.get("launch_type", "python") == "python":
-        log_cb("uv sync")
-        code = _stream(["uv", "sync"], project_dir, log_cb)
+        uv_cmd = ["uv", "sync"] + list(item.get("uv_args") or [])
+        log_cb(" ".join(uv_cmd))
+        code = _stream(uv_cmd, project_dir, log_cb)
         if code != 0:
             return False, "uv sync 失败（退出码 {0}）".format(code)
 
@@ -523,19 +714,19 @@ def install_project(key, bus=None, log_cb=None):
         s = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
         module = importlib.util.module_from_spec(s)
         s.loader.exec_module(module)
-        module.cmd_apply(config.ROOT, [key])
+        module.cmd_apply(config.ROOT, [reg_key])
         log_cb("监测补丁已应用")
     except Exception as exc:
         log_cb("监测补丁应用出现问题：{0}".format(exc))
     try:
         from . import configsync
 
-        for line in configsync.ensure_links(key, spec):
+        for line in configsync.ensure_links(reg_key, spec):
             log_cb(line)
     except Exception as exc:
         log_cb("配置链接建立失败：{0}".format(exc))
     if bus is not None:
-        bus.emit({"project": key, "kind": "project", "level": "info", "message": "project installed"})
+        bus.emit({"project": reg_key, "kind": "project", "level": "info", "message": "project installed"})
     return True, "安装完成"
 
 

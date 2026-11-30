@@ -34,12 +34,14 @@ March7thAssistant/
 BAAH/
 MaaEnd/
 BetterGI/
+OK-AzurPromilia/
 
 # per-machine user configs
 configs/BAAH/
 configs/BetterGI/
 configs/MaaEnd/
 configs/March7thAssistant/
+configs/OK-AzurPromilia/
 configs/core/backups/
 configs/core/config/
 configs/core/github_token.txt

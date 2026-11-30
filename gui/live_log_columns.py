@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui.modern import AnimatedButton, ElidedLabel, enable_smooth_scroll, fade_in_widget
+from gui.modern import AnimatedButton, ElidedLabel, current_ui_scale, enable_smooth_scroll, fade_in_widget
 
 CORE_KEY = "core"
 CORE_TITLE = "系统日志"
@@ -31,7 +31,7 @@ LIVE_STATUSES = ("running", "hang")
 
 
 def _mono_font():
-    font = QFont("Cascadia Mono", 9)
+    font = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
     font.setStyleHint(QFont.Monospace)
     return font
 
@@ -143,6 +143,7 @@ class LogColumn(QFrame):
 
     def refresh_theme(self, color):
         self.set_color(color)
+        self.view.setFont(_mono_font())
         for btn in (self.clear_btn, self.close_btn):
             btn.set_variant(btn.variant_name)
 
@@ -160,6 +161,9 @@ class MultiColumnLogBoard(QFrame):
         self._columns = {}
         self._catalog = []  # [(key, title)]
         self._user_closed_runs = {}
+        self._manual_columns = set()
+        self._core_user_closed_idle = False
+        self._core_user_opened_live = False
         self._live_runs = {}
         self._color_fn = None
         self._backfill_fn = None
@@ -219,7 +223,7 @@ class MultiColumnLogBoard(QFrame):
         hint.setObjectName("pagePlaceholder")
         hint.setAlignment(Qt.AlignCenter)
         open_core = AnimatedButton("打开系统日志", variant="mini")
-        open_core.clicked.connect(lambda: self.open_column(CORE_KEY, CORE_TITLE, None))
+        open_core.clicked.connect(lambda: self.open_column(CORE_KEY, CORE_TITLE, None, manual=True))
         hint_layout.addWidget(hint)
         hint_layout.addWidget(open_core, 0, Qt.AlignCenter)
         outer.addWidget(self.empty_hint, 1)
@@ -296,9 +300,16 @@ class MultiColumnLogBoard(QFrame):
         key = self.add_combo.currentData()
         if key:
             self._user_closed_runs.pop(key, None)
-            self.open_column(key, self._title_for(key), None, focus=True)
+            self.open_column(key, self._title_for(key), None, focus=True, manual=True)
 
-    def open_column(self, key, title, color, backfill_lines=None, focus=False):
+    def open_column(self, key, title, color, backfill_lines=None, focus=False, manual=False):
+        if manual:
+            if key == CORE_KEY:
+                self._core_user_closed_idle = False
+                if self._live_runs:
+                    self._core_user_opened_live = True
+            else:
+                self._manual_columns.add(key)
         col = self._columns.get(key)
         if col is not None:
             if focus:
@@ -323,6 +334,12 @@ class MultiColumnLogBoard(QFrame):
 
     def close_column(self, key, user_initiated=False):
         col = self._columns.pop(key, None)
+        self._manual_columns.discard(key)
+        if user_initiated and key == CORE_KEY:
+            if self._live_runs:
+                self._core_user_opened_live = False
+            else:
+                self._core_user_closed_idle = True
         if col is None:
             return
         if user_initiated:
@@ -381,8 +398,14 @@ class MultiColumnLogBoard(QFrame):
             )
 
     # -- 运行态同步 -------------------------------------------------------------
-    def sync_running_projects(self, runs, info_fn, status_fn, backfill_fn=None):
-        """runs: supervisor 快照里的 runs；info_fn(key)->(title,color)；status_fn(status)->(text,color)。"""
+    def sync_running_projects(self, runs, info_fn, status_fn, backfill_fn=None, chain_running=False):
+        """runs: supervisor 快照里的 runs；info_fn(key)->(title,color)；status_fn(status)->(text,color)。
+
+        自动开关规则：
+        - 项目开始运行时自动打开该项目日志列；项目不再运行时自动关闭（用户手动点开的不强制关闭）；
+        - 有项目任务运行时自动关闭「系统日志」（除非期间用户手动重新点开）；
+        - 所有任务都结束后自动重新开启「系统日志」，非运行项目列收起。
+        """
         live = {}
         for key, run in (runs or {}).items():
             if not isinstance(run, dict):
@@ -402,6 +425,22 @@ class MultiColumnLogBoard(QFrame):
                 title, color = info_fn(key)
                 lines = backfill_fn(key) if backfill_fn is not None else None
                 self.open_column(key, title, color, backfill_lines=lines)
+            for key in list(self._columns.keys()):
+                if key == CORE_KEY or key in live or key in self._manual_columns:
+                    continue
+                self.close_column(key, user_initiated=False)
+
+        if live:
+            self._core_user_closed_idle = False
+            if CORE_KEY in self._columns and not self._core_user_opened_live:
+                self.close_column(CORE_KEY, user_initiated=False)
+        elif not chain_running:
+            self._core_user_opened_live = False
+            if CORE_KEY not in self._columns and not self._core_user_closed_idle:
+                title, color = info_fn(CORE_KEY)
+                lines = backfill_fn(CORE_KEY) if backfill_fn is not None else None
+                self.open_column(CORE_KEY, title, color, backfill_lines=lines)
+
         for key, col in self._columns.items():
             if key == CORE_KEY:
                 continue

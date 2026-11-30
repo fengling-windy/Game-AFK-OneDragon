@@ -47,8 +47,10 @@ from gui.modern import (
     add_shadow,
     apply_theme,
     current_theme,
+    current_ui_scale,
     fade_in_widget,
     fade_in_window,
+    normalize_ui_scale,
 )
 from gui.idle_prompt import (
     DECISION_BACKGROUND,
@@ -257,6 +259,7 @@ class MainWindow(QMainWindow):
         custom_colors = (self.settings.get("gui") or {}).get("project_colors") or {}
         # 按开窗时读到的主题取色板（main() 已经在建窗口前 apply_theme 过）
         self._applied_theme = self._active_theme()
+        self._applied_ui_scale = normalize_ui_scale((self.settings.get("gui") or {}).get("ui_scale", 1.0))
         self.project_colors = _theme_project_colors(custom_colors, self._applied_theme)
         self.setWindowTitle("Auto-AFK 一键挂机")
         # 默认尺寸按屏幕可用区域收敛：写死 1360x900 在 1366x768 的笔记本上
@@ -280,6 +283,7 @@ class MainWindow(QMainWindow):
         self._ts_cache_sec = -1
         self._ts_cache_str = ""
         self._narrow_mode = False
+        self._last_auto_compact = None
         # 懒加载的次级页面实例（「运行顺序」「项目配置」「设置 + 高级设置」首屏不实例化，
         # 切页或访问对应 property 时才挂载进 stack，降低冷启动耗时与控件树体积）
         self._order_slot = None
@@ -292,7 +296,6 @@ class MainWindow(QMainWindow):
         self.event_buffer = deque(maxlen=5000)
         self._skipped_since_notice = 0
         self._skip_notice_at = 0.0
-        self._bad_schedule_time = None
         self._build_ui()
         self._build_tray()
 
@@ -330,16 +333,6 @@ class MainWindow(QMainWindow):
         self._widget_pos_timer.timeout.connect(self._flush_widget_pos)
         if not self.no_widget:
             self._build_widget()
-
-        # 定时启动的时间框：按住小时/分钟的箭头连点、或滚轮拖动时，
-        # QTimeEdit 每变一格就发一次 timeChanged。原本直连 _toggle_schedule，
-        # 实测拖动 30 格就是 30 次整份写 settings.yaml、30 行实时日志，
-        # 把用户要看的运行日志冲掉。改成合并到「停下 400ms 后」落盘一次
-        # （与设置页数值框、桌面小组件拖动同一套思路）。
-        self._schedule_timer = QTimer(self)
-        self._schedule_timer.setSingleShot(True)
-        self._schedule_timer.setInterval(400)
-        self._schedule_timer.timeout.connect(self._flush_schedule)
 
         # 窗口尺寸同样合并落盘：拖边框时 resizeEvent 每帧都触发，逐帧写 yaml
         # 会有几十次磁盘写入（与小组件拖动、数值框防抖同一套思路）。
@@ -402,9 +395,13 @@ class MainWindow(QMainWindow):
         self.nav.add_item("overview", "总览", icon="home")
         self.nav.add_item("order", "运行顺序", icon="order")
         self.nav.add_item("projects", "项目配置", icon="status")
-        self.nav.add_item("settings", "设置", icon="settings")
+        self.nav.add_item("settings", "设置", icon="settings", bottom=True)
         self.nav.finish()
+        nav_collapsed = bool((self.settings.get("gui") or {}).get("nav_collapsed", False))
+        self.nav.set_user_collapsed(nav_collapsed, emit=False, animate=False)
+        self.nav.apply_ui_scale(current_ui_scale(), animate=False)
         self.nav.navigate.connect(self._navigate)
+        self.nav.collapsed_changed.connect(self._on_nav_collapsed_changed)
         root_layout.addWidget(self.nav)
 
         # -- 右侧页面堆栈 --------------------------------------------------------
@@ -464,60 +461,6 @@ class MainWindow(QMainWindow):
         primary_actions.addWidget(self.stop_all_btn)
         top.addLayout(primary_actions)
         header_layout.addLayout(top)
-
-        def _divider():
-            line = QFrame()
-            line.setObjectName("toolbarDivider")
-            line.setFixedHeight(16)
-            return line
-
-        controls = QHBoxLayout()
-        controls.setSpacing(6)
-        self._header_controls_layout = controls
-        tools_group = QHBoxLayout()
-        tools_group.setSpacing(6)
-        self.doctor_btn = AnimatedButton("环境自检")
-        self.patch_btn = AnimatedButton("校验补丁")
-        self.open_logs_btn = AnimatedButton("打开日志")
-        self.open_configs_btn = AnimatedButton("打开配置")
-        self.update_btn = AnimatedButton("立即更新")
-        self.mumu_btn = AnimatedButton("更新MuMu")
-        div1, div2 = _divider(), _divider()
-        self._toolbar_dividers = (div1, div2)
-        for widget in (
-            self.doctor_btn,
-            self.patch_btn,
-            div1,
-            self.open_logs_btn,
-            self.open_configs_btn,
-            div2,
-            self.update_btn,
-            self.mumu_btn,
-        ):
-            tools_group.addWidget(widget)
-        tools_group.addStretch(1)
-        controls.addLayout(tools_group, 1)
-
-        switches_group = QHBoxLayout()
-        switches_group.setSpacing(8)
-        self.pre_run_check = QCheckBox("运行前更新")
-        pre_cfg = self.settings.get("pre_run", {}) or {}
-        self.pre_run_check.setChecked(bool(pre_cfg.get("enabled", True)))
-        self.pre_run_check.toggled.connect(self._toggle_pre_run)
-        self.schedule_check = QCheckBox("定时启动")
-        self.schedule_time = QTimeEdit()
-        self.schedule_time.setDisplayFormat("HH:mm")
-        schedule_cfg = self.settings.get("schedule", {}) or {}
-        self.schedule_check.setChecked(bool(schedule_cfg.get("enabled")))
-        self.schedule_time.setTime(self._parse_schedule_time(schedule_cfg.get("time", "04:00")))
-        self._sync_schedule_tooltip()
-        self.schedule_check.toggled.connect(self._toggle_schedule)
-        self.schedule_time.timeChanged.connect(self._toggle_schedule)
-        switches_group.addWidget(self.pre_run_check)
-        switches_group.addWidget(self.schedule_check)
-        switches_group.addWidget(self.schedule_time)
-        controls.addLayout(switches_group)
-        header_layout.addLayout(controls)
         root.addWidget(header)
 
         stage_title = QLabel("运行状态")
@@ -569,12 +512,6 @@ class MainWindow(QMainWindow):
 
         self.chain_btn.clicked.connect(self.start_chain)
         self.stop_all_btn.clicked.connect(self.supervisor.stop_all)
-        self.doctor_btn.clicked.connect(self.run_doctor)
-        self.patch_btn.clicked.connect(self.verify_patches)
-        self.open_logs_btn.clicked.connect(lambda: self._open_path(config.LOGS_DIR))
-        self.open_configs_btn.clicked.connect(lambda: self._open_path(config.ROOT / "configs"))
-        self.update_btn.clicked.connect(self.run_updates)
-        self.mumu_btn.clicked.connect(self.run_mumu_updater)
 
     # -- 路由级懒加载属性访问器（兼容直接取 window.order_page / projects_page / settings_page / advanced） --
     def _ensure_order_page(self):
@@ -586,6 +523,7 @@ class MainWindow(QMainWindow):
             color_getter=self._project_color,
             log_fn=self._append_log,
             runs_getter=lambda: (self.supervisor.status_snapshot().get("runs") or {}),
+            parent=self.stack,
         )
         page.order_changed.connect(self._on_order_changed)
         page.start_requested.connect(self.start_project)
@@ -613,6 +551,7 @@ class MainWindow(QMainWindow):
             color_getter=self._project_color,
             log_fn=self._append_log,
             bus=self.bus,
+            parent=self.stack,
         )
         page.projects_changed.connect(self._reload_registry)
         page.open_gui_requested.connect(self.open_project_page)
@@ -644,11 +583,15 @@ class MainWindow(QMainWindow):
         if self._settings_page_inst is not None:
             return self._settings_page_inst
         adv = self._ensure_advanced()
-        page = SettingsPage(log_fn=self._append_log, advanced=adv, bus=self.bus)
+        page = SettingsPage(log_fn=self._append_log, advanced=adv, bus=self.bus, parent=self.stack)
         page.changed.connect(self._on_settings_changed)
         page.theme_changed.connect(self._on_theme_changed)
+        page.ui_scale_changed.connect(self._on_ui_scale_changed)
         page.open_path_requested.connect(self._open_path)
         page.reset_window_size_requested.connect(self._reset_window_size)
+        page.run_updates_requested.connect(self.run_updates)
+        page.run_mumu_updater_requested.connect(self.run_mumu_updater)
+        page.verify_patches_requested.connect(self.verify_patches)
         self._settings_page_inst = page
         if self._settings_slot is not None:
             idx = self.stack.indexOf(self._settings_slot)
@@ -795,7 +738,7 @@ class MainWindow(QMainWindow):
         entry = next((t for t in tasks if t["id"] == task_id), None)
         base = entry["project"] if entry is not None else self._base_project_for(task_id)
         spec = projects.get(base) or {}
-        short = str(spec.get("display_name", base)).split("（")[0] or base
+        short = project_ops.project_nav_name(base, spec)
         cfg = (entry or {}).get("config") or ""
         if not cfg:
             uses_inst = base == "MaaEnd" or any("{instance}" in str(a) for a in (spec.get("args") or []))
@@ -833,7 +776,7 @@ class MainWindow(QMainWindow):
             if key in seen:
                 continue
             seen.add(key)
-            short = str((spec or {}).get("display_name", key)).split("（")[0] or key
+            short = project_ops.project_nav_name(key, spec)
             items.append((key, short))
         board.set_catalog(items)
 
@@ -955,9 +898,12 @@ class MainWindow(QMainWindow):
             action.setChecked(want)
             action.blockSignals(False)
         self._reload_project_colors()
-        self._sync_header_settings()
         self._sync_settings_editor()
-        self._apply_theme(self._theme_name(), persist=False)
+        self._apply_theme(
+            self._theme_name(),
+            persist=False,
+            ui_scale=normalize_ui_scale(gui_cfg.get("ui_scale", 1.0)),
+        )
         self._sync_log_catalog()
         self._update_run_stage(self.supervisor.status_snapshot())
         if self._order_page_inst is not None:
@@ -970,14 +916,15 @@ class MainWindow(QMainWindow):
     def _active_theme(self):
         return getattr(self, "_current_theme", None) or self._theme_name()
 
-    def _apply_theme(self, name, persist=True):
+    def _apply_theme(self, name, persist=True, ui_scale=None):
         name = themes.normalize_theme(name)
+        gui_cfg = self.settings.get("gui") or {}
+        scale = normalize_ui_scale(gui_cfg.get("ui_scale", 1.0) if ui_scale is None else ui_scale)
         self._current_theme = name
         app = QApplication.instance()
         if app is not None:
-            apply_theme(app, name)
+            apply_theme(app, name, ui_scale=scale)
         background = getattr(self, "background", None)
-        gui_cfg = self.settings.get("gui") or {}
         if background is not None:
             background.set_fill(themes.resolve(name)["window"])
             background.set_image(str(gui_cfg.get("background_image") or "").strip())
@@ -990,21 +937,31 @@ class MainWindow(QMainWindow):
                     what="gui.background_opacity",
                 )
             )
+        scale_changed = abs(getattr(self, "_applied_ui_scale", 1.0) - scale) > 0.005
+        theme_changed = getattr(self, "_applied_theme", None) != name
+        self._applied_theme = name
+        self._applied_ui_scale = scale
+
         nav = getattr(self, "nav", None)
         if nav is not None and hasattr(nav, "set_icon_color"):
             token = themes.resolve(name)
             nav.set_icon_color(token["nav_text"], accent=token["accent"])
+        if scale_changed and nav is not None and hasattr(nav, "apply_ui_scale"):
+            nav.apply_ui_scale(scale, animate=False)
+        if scale_changed and getattr(self, "chain_pill", None) is not None:
+            self.chain_pill.refresh_scale()
+
         self.setWindowIcon(make_icon(name))
         header_logo = getattr(self, "_header_logo", None)
         if header_logo is not None:
-            header_logo.setPixmap(make_icon(name).pixmap(36, 36))
+            logo_px = max(28, int(round(36 * scale)))
+            header_logo.setPixmap(make_icon(name).pixmap(logo_px, logo_px))
         if getattr(self, "tray", None) is not None:
             self.tray.setIcon(make_icon(name))
         custom_colors = (self.settings.get("gui") or {}).get("project_colors") or {}
         self.project_colors = _theme_project_colors(custom_colors, name)
-        changed = getattr(self, "_applied_theme", None) != name
-        self._applied_theme = name
-        if changed:
+
+        if theme_changed or scale_changed:
             self._refresh_button_variants()
             runs = {}
             try:
@@ -1020,6 +977,7 @@ class MainWindow(QMainWindow):
                     self._rerender_log()
             if self._order_page_inst is not None:
                 self._order_page_inst.refresh_theme(self._project_color, runs)
+                self._order_page_inst._sync_cards_height()
             if getattr(self, "widget", None) is not None:
                 self.widget.refresh_theme()
             if self._advanced_inst is not None:
@@ -1028,6 +986,10 @@ class MainWindow(QMainWindow):
                 self._projects_page_inst.refresh_theme()
             if self._settings_page_inst is not None:
                 self._settings_page_inst.refresh_theme()
+
+    def _on_ui_scale_changed(self, scale):
+        self.settings = config.settings()
+        self._apply_theme(self._active_theme(), persist=False, ui_scale=scale)
 
     def _refresh_button_variants(self):
         for button in self.findChildren(AnimatedButton):
@@ -1141,7 +1103,6 @@ class MainWindow(QMainWindow):
                 self.supervisor.settings = self.settings
                 if self._settings_page_inst is not None:
                     self.settings_page.reload_from_disk()
-                self._sync_header_settings()
                 # 托盘勾选、桌面小组件可见性也要跟着文件走。
                 self._on_settings_changed()
                 # 刚写进去的就是编辑器里这一份，脏标记清掉，后续外部改动可以再同步
@@ -1233,102 +1194,11 @@ class MainWindow(QMainWindow):
             label.setToolTip(text)
         self._append_log("core", "info", "项目注册表已重新加载：{0} 个项目".format(len(projects)))
 
-    def _sync_header_settings(self):
-        """把「设置」tab 里手改 yaml 的结果同步回头部控件。
-
-        历史缺陷：在「设置」tab 直接改 settings.yaml 并保存后，self.settings 会被
-        重读，但总览页头部的「运行前更新 / 定时启动 / 时间」三个控件只在构造时
-        读过一次，界面显示与文件内容不一致——用户会以为改动没生效而去重复操作。
-        阻塞信号避免 setChecked 反过来触发一次写盘。
-        """
-        pre_cfg = self.settings.get("pre_run") or {}
-        schedule_cfg = self.settings.get("schedule") or {}
-        pairs = [
-            (getattr(self, "pre_run_check", None), bool(pre_cfg.get("enabled", True))),
-            (getattr(self, "schedule_check", None), bool(schedule_cfg.get("enabled"))),
-        ]
-        for widget, want in pairs:
-            if widget is None or widget.isChecked() == want:
-                continue
-            widget.blockSignals(True)
-            widget.setChecked(want)
-            widget.blockSignals(False)
-        time_edit = getattr(self, "schedule_time", None)
-        if time_edit is not None:
-            target = self._parse_schedule_time(schedule_cfg.get("time", "04:00"))
-            if time_edit.time() != target:
-                time_edit.blockSignals(True)
-                time_edit.setTime(target)
-                time_edit.blockSignals(False)
-            self._sync_schedule_tooltip()
-
-    def _parse_schedule_time(self, raw):
-        """把 `schedule.time` 解析成 QTime；写坏了退回 04:00，但留下线索。
-
-        历史缺陷：写成 "abc" / "25:99" / 空值时只能退回 04:00，界面上就是一个
-        正常的 04:00 —— 用户以为自己那条定时生效了，等到「八点没起来」时早忘了
-        改过什么。所以坏值要同时留给日志（warning）与控件 tooltip，并且把原始
-        文本记在 `self._bad_schedule_time` 里，恢复成合法值后再清掉。
-        """
-        try:
-            hour, minute = [int(x) for x in str(raw).split(":")[:2]]
-            if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                raise ValueError("out of range: {0!r}".format(raw))
-            parsed = QTime(hour, minute)
-        except Exception as exc:
-            logging.getLogger("afk.gui").warning("invalid schedule.time %r: %s", raw, exc)
-            self._bad_schedule_time = str(raw)
-            return QTime(4, 0)
-        self._bad_schedule_time = None
-        return parsed
-
-    def _sync_schedule_tooltip(self):
-        """按 `_bad_schedule_time` 给时间控件挂/摘提示（两处调用点共用）。"""
-        time_edit = getattr(self, "schedule_time", None)
-        if time_edit is None:
-            return
-        bad = getattr(self, "_bad_schedule_time", None)
-        if bad is not None:
-            time_edit.setToolTip(
-                "settings.yaml 里 schedule.time 写的是 {0!r}，不是 HH:MM，"
-                "已按 04:00 处理".format(bad)
-            )
-        else:
-            time_edit.setToolTip("")
-
-    def _toggle_schedule(self, *_):
-        self._schedule_timer.start()
-
-    def _flush_schedule(self):
-        """把定时启动开关与时间落盘（合并防抖后的真正写盘动作）。
-
-        历史缺陷：这里直接改 `self.settings`（开窗时读进内存的那份）再整份写回。
-        只要期间有别的地方改过 settings.yaml（CLI、另一进程、用户手改文件），
-        这次保存就会把那些改动一起抹掉。改成先重读磁盘再改（与设置页同一套）。
-        """
-        enabled = bool(self.schedule_check.isChecked())
-        when = self.schedule_time.time().toString("HH:mm")
-
+    def _on_nav_collapsed_changed(self, collapsed):
         def mutate(settings):
-            schedule = settings.setdefault("schedule", {})
-            schedule["enabled"] = enabled
-            schedule["time"] = when
+            settings.setdefault("gui", {})["nav_collapsed"] = bool(collapsed)
 
         self._mutate_settings(mutate)
-        # 落盘的是界面上的值，写坏了也被写成了合法的 HH:MM，坏值标记与提示
-        # 必须跟着清掉，否则文件已经修好了、控件还在提示「写的是 abc」。
-        self._bad_schedule_time = None
-        self._sync_schedule_tooltip()
-        self._append_log("core", "info", "定时启动: {0} {1}".format("开" if enabled else "关", when))
-
-    def _toggle_pre_run(self, checked):
-        def mutate(settings):
-            settings.setdefault("pre_run", {})["enabled"] = bool(checked)
-
-        # 同样先重读磁盘：直接改 self.settings 再整份写回会覆盖掉期间的外部改动
-        # （实测把 idle.minutes 改成 77 后点一下这个开关，文件又变回 30）。
-        self._mutate_settings(mutate)
-        self._append_log("core", "info", "运行前更新: {0}".format("开" if checked else "关"))
 
     def run_updates(self):
         from afk_core.emulator import MuMuController
@@ -1402,6 +1272,7 @@ class MainWindow(QMainWindow):
             color,
             backfill_lines=self._backfill_lines_for(key),
             focus=True,
+            manual=True,
         )
 
     def _open_project_logs(self, key):
@@ -1522,8 +1393,7 @@ class MainWindow(QMainWindow):
             registry = getattr(self, "_registry_cache", None) or config.registry()
         names = []
         for key, spec in (registry.get("projects", {}) or {}).items():
-            label = str(spec.get("display_name", key))
-            names.append(label.split("（")[0].strip())
+            names.append(project_ops.project_nav_name(key, spec))
         if not names:
             return "一键挂机 · 统一编排"
         return "一键挂机 · {0} 统一编排".format(" + ".join(names))
@@ -1584,6 +1454,7 @@ class MainWindow(QMainWindow):
                 self._log_col_info,
                 self._status_pair,
                 backfill_fn=self._backfill_lines_for,
+                chain_running=(snapshot.get("chain_status") == "running"),
             )
         self._update_run_stage(snapshot)
         if self._order_page_inst is not None:
@@ -1678,17 +1549,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="afk-doctor").start()
 
     def _begin_task(self, kind):
-        """标记一个长任务开始，期间禁用对应按钮并挡住重复触发。
-
-        历史缺陷：更新 / 自检 / MuMu 更新按钮点下去只是起一个后台线程，
-        按钮不禁用也不去重。连点三下就起三个线程，同一批 git 工作树被并发
-        操作（实测三线程并发 clone/pull 同一目录），用户还看不出它到底在
-        干什么、点了有没有反应。
-        """
-        buttons = {
-            "update": ("update_btn", "mumu_btn"),
-            "doctor": ("doctor_btn",),
-        }.get(kind, ())
+        """标记一个长任务开始，期间防止重复并发触发并同步禁用对应设置页按钮。"""
         running = getattr(self, "_running_tasks", None)
         if running is None:
             running = self._running_tasks = set()
@@ -1696,24 +1557,16 @@ class MainWindow(QMainWindow):
             self._append_log("core", "info", "已有同类任务在运行，忽略这次点击")
             return False
         running.add(kind)
-        for name in buttons:
-            button = getattr(self, name, None)
-            if button is not None:
-                button.setEnabled(False)
+        if self._settings_page_inst is not None:
+            self._settings_page_inst.set_action_busy(kind, True)
         return True
 
     def _end_task(self, kind):
         running = getattr(self, "_running_tasks", None)
         if running is not None:
             running.discard(kind)
-        buttons = {
-            "update": ("update_btn", "mumu_btn"),
-            "doctor": ("doctor_btn",),
-        }.get(kind, ())
-        for name in buttons:
-            button = getattr(self, name, None)
-            if button is not None:
-                button.setEnabled(True)
+        if self._settings_page_inst is not None:
+            self._settings_page_inst.set_action_busy(kind, False)
 
     def _chain_is_busy(self):
         """链或任一项目正在跑时，空闲检测不弹提示框。
@@ -2002,13 +1855,6 @@ class MainWindow(QMainWindow):
         timer = getattr(self, "_widget_pos_timer", None)
         if timer is not None and timer.isActive():
             self._flush_widget_pos()
-        # 定时启动的防抖写盘同理：改完时间立刻关窗口不能丢
-        sched_timer = getattr(self, "_schedule_timer", None)
-        if sched_timer is not None and sched_timer.isActive():
-            try:
-                self._flush_schedule()
-            except Exception as exc:
-                logging.getLogger("afk.gui").warning("flush schedule on quit failed: %s", exc)
         # 设置页的数值框走 400ms 防抖，关窗口时同样要补一次落盘（仅已加载时处理）
         settings_page = self._settings_page_inst
         if settings_page is not None:
@@ -2172,8 +2018,12 @@ class MainWindow(QMainWindow):
         if width <= 0:
             return
         nav = getattr(self, "nav", None)
-        if nav is not None and hasattr(nav, "set_compact"):
-            nav.set_compact(width < self.COMPACT_NAV_WIDTH)
+        want_auto_compact = width < self.COMPACT_NAV_WIDTH
+        if want_auto_compact != getattr(self, "_last_auto_compact", None):
+            initial = self._last_auto_compact is None
+            self._last_auto_compact = want_auto_compact
+            if nav is not None and hasattr(nav, "set_compact"):
+                nav.set_compact(want_auto_compact, animate=not initial)
 
         narrow = width < self.MOBILE_BREAKPOINT
         if narrow != self._narrow_mode:
@@ -2187,14 +2037,9 @@ class MainWindow(QMainWindow):
                     overview_layout.setContentsMargins(16, 12, 16, 10)
                     overview_layout.setSpacing(12)
             direction = QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight
-            for box in (
-                getattr(self, "_header_top_layout", None),
-                getattr(self, "_header_controls_layout", None),
-            ):
-                if box is not None:
-                    box.setDirection(direction)
-            for div in getattr(self, "_toolbar_dividers", ()):
-                div.setVisible(not narrow)
+            box = getattr(self, "_header_top_layout", None)
+            if box is not None:
+                box.setDirection(direction)
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -2306,10 +2151,10 @@ def main():
     app = QApplication(sys.argv)
     # 主题在开窗前就要生效：MainWindow 的卡片、按钮、背景底板都是按当前主题
     # 取色构造的，先建窗口再换肤会有一帧旧配色（且 AnimatedButton 的快照已定）。
-    _startup_theme = themes.normalize_theme(
-        (config.settings().get("gui") or {}).get("theme")
-    )
-    apply_theme(app, _startup_theme)
+    _startup_gui = config.settings().get("gui") or {}
+    _startup_theme = themes.normalize_theme(_startup_gui.get("theme"))
+    _startup_scale = normalize_ui_scale(_startup_gui.get("ui_scale", 1.0))
+    apply_theme(app, _startup_theme, ui_scale=_startup_scale)
     app.setQuitOnLastWindowClosed(False)
     window = MainWindow()
     if window.start_in_tray:

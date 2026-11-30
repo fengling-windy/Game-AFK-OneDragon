@@ -1,7 +1,7 @@
-"""左侧导航栏：滑动指示条 + 分组导航项。"""
+"""左侧导航栏：Material Design 3（Gemini App 风格）左对齐变形胶囊与滑动指示条。"""
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -15,14 +15,116 @@ from PySide6.QtWidgets import (
 )
 
 from gui import icons, themes
-from gui.modern import current_theme
+from gui.modern import current_theme, current_ui_scale, md3_emphasized_decelerate, md3_standard
+
+
+def _mix_color(a, b, t):
+    t = max(0.0, min(1.0, float(t)))
+    return QColor(
+        int(a.red() + (b.red() - a.red()) * t),
+        int(a.green() + (b.green() - a.green()) * t),
+        int(a.blue() + (b.blue() - a.blue()) * t),
+    )
+
+
+class _FadingLabel(QLabel):
+    """支持纯透明度的左侧品牌标题：收起动画时随进度丝滑淡出、不压扁换行。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self._opacity = 1.0
+
+    def set_opacity(self, alpha):
+        val = max(0.0, min(1.0, float(alpha)))
+        if abs(val - self._opacity) > 0.005:
+            self._opacity = val
+            self.update()
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+    def paintEvent(self, ev):
+        if self._opacity <= 0.01:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.setOpacity(self._opacity)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, max(0, self.width() - 2))
+        painter.drawText(self.rect(), int(Qt.AlignLeft | Qt.AlignVCenter), text)
+
+
+class _CollapseButton(QPushButton):
+    """右侧导航收起按钮：支持随抽屉宽度平滑淡入/淡出，避免动画途中跳闪。"""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self.setObjectName("navCollapseBtn")
+        self.setCursor(Qt.PointingHandCursor)
+        self._opacity = 1.0
+        self._hover = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(150)
+        self._anim.setEasingCurve(md3_standard())
+        self._anim.valueChanged.connect(self._on_hover)
+
+    def _on_hover(self, v):
+        self._hover = float(v)
+        self.update()
+
+    def set_opacity(self, alpha):
+        val = max(0.0, min(1.0, float(alpha)))
+        if abs(val - self._opacity) > 0.005:
+            self._opacity = val
+            self.update()
+
+    def enterEvent(self, ev):
+        if self.isEnabled():
+            self._anim.stop()
+            self._anim.setStartValue(self._hover)
+            self._anim.setEndValue(1.0)
+            self._anim.start()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._anim.stop()
+        self._anim.setStartValue(self._hover)
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, ev):
+        if self._opacity <= 0.01:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setOpacity(self._opacity)
+        if self._hover > 0.01:
+            tok = themes.resolve(current_theme())
+            bg = QColor(tok["nav_checked_bg"])
+            bg.setAlpha(int(175 * self._hover))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0), self.height() * 0.5, self.height() * 0.5)
+        icon = self.icon()
+        if not icon.isNull():
+            sz = self.iconSize()
+            pix = icon.pixmap(sz)
+            pw = pix.width() / max(1.0, pix.devicePixelRatio())
+            ph = pix.height() / max(1.0, pix.devicePixelRatio())
+            painter.drawPixmap(int(round((self.width() - pw) * 0.5)), int(round((self.height() - ph) * 0.5)), pix)
 
 
 class NavItem(QPushButton):
-    # 图标与文字的间距、图标尺寸；_apply_elide 里算可用文字宽度时要一并扣掉
-    ICON_SIZE = 17
-    ICON_GAP = 9
-    HOVER_MS = 150
+    """Material Design 3 导航项：图标固定左对齐锚点 + 全圆角变形胶囊 + 涟漪 + 文字渐显。"""
+
+    ICON_SIZE = 18
+    BASE_PILL_W = 44
+    BASE_PILL_H = 40
+    HOVER_MS = 160
+    RIPPLE_MS = 380
 
     def __init__(self, key, label, parent=None):
         super().__init__("", parent)
@@ -31,28 +133,58 @@ class NavItem(QPushButton):
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumHeight(36)
+        self._scale = current_ui_scale()
+        self._pill_w = max(36, int(round(self.BASE_PILL_W * self._scale)))
+        self._pill_h = max(34, int(round(self.BASE_PILL_H * self._scale)))
+        self.setFixedHeight(self._pill_h)
+
         self._dot = None
         self._icon_name = ""
         self._compact = False
+        self._expand_progress = 1.0
         self._hover = 0.0
+        self._ripple = -1.0
+        self._ripple_center = QPointF()
+        self._icon_color = themes.icon_color(current_theme())
+        self._full_label = str(label)
+        self._text_drawn = str(label)
+        self.setToolTip(self._full_label)
+
         self._anim_hover = QVariantAnimation(self)
         self._anim_hover.setDuration(self.HOVER_MS)
-        self._anim_hover.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim_hover.setEasingCurve(md3_standard())
         self._anim_hover.valueChanged.connect(self._on_hover_value)
-        # 默认图标色按当前主题取（写死 #8b97ad 时浅色主题的白侧栏上只有 2.95:1）
-        self._icon_color = themes.icon_color(current_theme())
-        # 文本自己裁：QPushButton 的 minimumSizeHint 等于整段文字宽度，注册表里
-        # 写一个长 display_name，侧栏最小宽度就被顶到 1176px（实测），整个窗口
-        # 的最小宽度跟着爆到 1927px。这里把 minimumSizeHint 压到下限，显示时
-        # 按当前宽度加省略号，完整文本留在 text()/tooltip 里。
-        self._full_label = ""
-        self._text_drawn = ""
-        self.setText(label)
+
+        self._anim_ripple = QVariantAnimation(self)
+        self._anim_ripple.setDuration(self.RIPPLE_MS)
+        self._anim_ripple.setEasingCurve(md3_emphasized_decelerate())
+        self._anim_ripple.valueChanged.connect(self._on_ripple_value)
 
     def _on_hover_value(self, value):
         self._hover = float(value)
         self.update()
+
+    def _on_ripple_value(self, value):
+        self._ripple = float(value)
+        if self._ripple >= 0.99:
+            self._ripple = -1.0
+        self.update()
+
+    def apply_ui_scale(self, scale):
+        self._scale = float(scale)
+        self._pill_w = max(36, int(round(self.BASE_PILL_W * self._scale)))
+        self._pill_h = max(34, int(round(self.BASE_PILL_H * self._scale)))
+        self.setFixedHeight(self._pill_h)
+        if self._icon_name:
+            self.set_icon(self._icon_name, self._icon_color)
+        self.update()
+
+    def set_expand_progress(self, progress):
+        """动画帧同步：0.0=纯图标紧凑态，1.0=完整展开态（图标锚点始终左对齐不动）。"""
+        val = max(0.0, min(1.0, float(progress)))
+        if abs(val - self._expand_progress) > 0.002:
+            self._expand_progress = val
+            self.update()
 
     def enterEvent(self, ev):
         if self.isEnabled():
@@ -69,189 +201,351 @@ class NavItem(QPushButton):
         self._anim_hover.start()
         super().leaveEvent(ev)
 
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.isEnabled():
+            self._ripple_center = QPointF(ev.position())
+            self._anim_ripple.stop()
+            self._anim_ripple.setStartValue(0.0)
+            self._anim_ripple.setEndValue(1.0)
+            self._anim_ripple.start()
+        super().mousePressEvent(ev)
+
     def set_compact(self, compact):
-        """切换紧凑纯图标模式（窄屏/移动端宽度下收起文字，完整名称保留在 tooltip）。"""
         compact = bool(compact)
-        if compact == self._compact:
-            return
         self._compact = compact
-        if compact:
-            self.setStyleSheet("padding: 8px 0px; text-align: center;")
-        else:
-            self.setStyleSheet("")
-        self._apply_elide()
-        self.update()
+        self.set_expand_progress(0.0 if compact else 1.0)
 
     def setText(self, text):
         self._full_label = str(text)
+        self._text_drawn = self._full_label
         self.setToolTip(self._full_label)
-        self._apply_elide()
+        self.update()
 
     def text(self):
         return self._full_label
 
     def display_text(self):
-        """屏幕上真正画出来的那段（可能带省略号）。测试用它判断有没有裁。"""
         return self._text_drawn
 
     def set_icon(self, name, color=None):
-        """设置导航图标（gui/icons.py 里的名字）；名字为空就只显示文字。"""
         self._icon_name = str(name or "")
-        new_color = str(color or themes.icon_color(current_theme()))
-        if self._icon_name:
-            self._icon_color = new_color
-            self.setIcon(icons.make(self._icon_name, self._icon_color, self.ICON_SIZE))
-            self.setIconSize(QSize(self.ICON_SIZE, self.ICON_SIZE))
-        else:
-            self._icon_color = new_color
-            self.setIcon(QIcon())
-        self._apply_elide()
+        self._icon_color = str(color or themes.icon_color(current_theme()))
+        self.update()
 
     def set_icon_color(self, color):
-        """主题切换后重画图标（图标是位图，不能靠 QSS 换色）。"""
         if not self._icon_name:
             return
         self.set_icon(self._icon_name, color)
 
-    def _apply_elide(self):
-        if self._compact and self._icon_name:
-            self._text_drawn = ""
-            super().setText("")
-            return
-        # QSS 里 QPushButton#navItem 的左右内边距是 16px / 12px
-        width = self.width() - 16 - 12 - 8
-        if self._icon_name:
-            width -= self.ICON_SIZE + self.ICON_GAP
-        if width <= 0 or not self._full_label:
-            self._text_drawn = self._full_label
-            super().setText(self._full_label)
-            return
-        metrics = self.fontMetrics()
-        self._text_drawn = metrics.elidedText(self._full_label, Qt.ElideRight, width)
-        super().setText(self._text_drawn)
-
-    def resizeEvent(self, ev):
-        super().resizeEvent(ev)
-        self._apply_elide()
+    def icon_center_x(self):
+        """图标中心 X 坐标：始终固定在左侧 _pill_w/2，收缩或展开永不偏移。"""
+        return self._pill_w * 0.5
 
     def minimumSizeHint(self):
-        hint = super().minimumSizeHint()
-        return QSize(40 if self._compact else 64, hint.height())
+        return QSize(self._pill_w, self._pill_h)
 
     def set_dot(self, color):
-        """右侧状态点（None 隐藏）。"""
         target = QColor(color) if color else None
         if target != self._dot:
             self._dot = target
             self.update()
 
     def paintEvent(self, ev):
-        if not self.isChecked() and self._hover > 0.01:
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.Antialiasing)
-            painter.setPen(Qt.NoPen)
-            bg = QColor(themes.resolve(current_theme())["nav_checked_bg"])
-            bg.setAlpha(int(145 * self._hover))
-            painter.setBrush(bg)
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0), 8.0, 8.0)
-            painter.end()
-        super().paintEvent(ev)
-        if self._dot is None or not self._dot.alpha():
-            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(self._dot)
-        dot_x = self.width() - 10.0 if self._compact else self.width() - 20.0
-        dot_y = 10.0 if self._compact else self.height() / 2.0
-        painter.drawEllipse(QPointF(dot_x, dot_y), 3.6, 3.6)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        tok = themes.resolve(current_theme())
+        checked = self.isChecked()
+        progress = self._expand_progress
+
+        w = float(self.width())
+        h = float(self.height())
+        pill_w = max(float(self._pill_w), min(w, self._pill_w + (w - self._pill_w) * progress))
+        # 全圆角胶囊：与背后滑动指示胶囊保持完全一致的像素几何
+        pill_rect = QRectF(0.5, 0.5, max(1.0, pill_w - 1.0), max(1.0, h - 1.0))
+        radius = pill_rect.height() * 0.5
+        pill_path = QPainterPath()
+        pill_path.addRoundedRect(pill_rect, radius, radius)
+
+        if not checked and self._hover > 0.01:
+            hover_bg = QColor(tok["nav_checked_bg"])
+            hover_bg.setAlpha(int(165 * self._hover))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(hover_bg)
+            painter.drawPath(pill_path)
+
+        # MD3 涟漪（裁剪在当前变形胶囊内）
+        if 0.0 <= self._ripple < 1.0:
+            r_col = QColor(tok["accent"])
+            r_col.setAlpha(int(72 * (1.0 - self._ripple) ** 1.4))
+            painter.save()
+            painter.setClipPath(pill_path)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(r_col)
+            max_r = max(pill_w, h) * 0.95
+            painter.drawEllipse(self._ripple_center, 4.0 + self._ripple * max_r, 4.0 + self._ripple * max_r)
+            painter.restore()
+
+        # 1) 图标：严格锚定左侧 icon_center_x = _pill_w * 0.5（彻底消除缩放右偏/晃动）
+        icon_px = max(15, int(round(self.ICON_SIZE * self._scale)))
+        if self._icon_name:
+            ic_color = tok["accent_hover"] if checked else self._icon_color
+            pix = icons.make(self._icon_name, ic_color, icon_px).pixmap(icon_px, icon_px)
+            pw = pix.width() / max(1.0, pix.devicePixelRatio())
+            ph = pix.height() / max(1.0, pix.devicePixelRatio())
+            ix = self.icon_center_x() - pw * 0.5
+            iy = (h - ph) * 0.5
+            painter.drawPixmap(int(round(ix)), int(round(iy)), pix)
+
+        # 2) 文字：从固定左起偏移向右平滑渐显，绝不挤占图标锚点
+        label_alpha = max(0.0, min(1.0, (progress - 0.14) / 0.62))
+        text_x = float(self._pill_w) + 6.0
+        right_pad = 22.0 if (self._dot is not None and self._dot.alpha()) else 10.0
+        avail_w = int(pill_w - text_x - right_pad)
+        if label_alpha > 0.01 and avail_w > 8 and self._full_label:
+            font = QFont(self.font())
+            font.setPixelSize(max(11, int(round(14 * self._scale))))
+            font.setWeight(QFont.Bold if checked else QFont.DemiBold)
+            painter.setFont(font)
+            fm = painter.fontMetrics()
+            shown = fm.elidedText(self._full_label, Qt.ElideRight, avail_w)
+            self._text_drawn = shown
+            if checked:
+                t_col = QColor(tok["nav_text_checked"])
+            else:
+                t_col = _mix_color(QColor(tok["nav_text"]), QColor(tok["nav_text_hover"]), self._hover)
+            t_col.setAlphaF(label_alpha)
+            painter.setPen(t_col)
+            painter.drawText(QRectF(text_x, 0.0, float(avail_w), h), int(Qt.AlignLeft | Qt.AlignVCenter), shown)
+        elif label_alpha <= 0.01:
+            self._text_drawn = ""
+
+        # 3) 状态点：位置随 expand_progress 在紧凑角标与展开右端间平滑插值
+        if self._dot is not None and self._dot.alpha():
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(self._dot)
+            compact_dx = float(self._pill_w) - 9.0
+            compact_dy = 10.0
+            full_dx = pill_w - 14.0
+            full_dy = h * 0.5
+            dot_x = compact_dx + (full_dx - compact_dx) * progress
+            dot_y = compact_dy + (full_dy - compact_dy) * progress
+            painter.drawEllipse(QPointF(dot_x, dot_y), 3.6, 3.6)
 
 
 class _NavIndicator(QWidget):
-    """导航项左侧的滑动高亮条。
-
-    注意：不能一构造就 show()。QWidget 子对象的默认几何是 100x30 @ (0,0)，
-    在任何导航项被选中之前就可见，会画出一块蓝色压在左上角的品牌 Logo 上
-    （真实启动时的首帧、以及离屏预览截图里都能看到）。改为由
-    NavRail._move_indicator() 在拿到真实位置后再 show。
-    """
+    """当前选中项背后滑动的 MD3 Tonal 激活胶囊（无外露竖条杂边）。"""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._color = QColor(themes.resolve(themes.DEFAULT_THEME)["accent"])
+        self._expand_progress = 1.0
         self.hide()
 
     def set_color(self, color):
-        """主题切换时改指示条颜色（QSS 管不到自绘控件）。"""
         self._color = QColor(str(color or themes.resolve(themes.DEFAULT_THEME)["accent"]))
         self.update()
+
+    def set_expand_progress(self, progress):
+        val = max(0.0, min(1.0, float(progress)))
+        if abs(val - self._expand_progress) > 0.002:
+            self._expand_progress = val
+            self.update()
+
+    def paintEvent(self, ev):
+        if self.width() <= 2 or self.height() <= 2:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        tok = themes.resolve(current_theme())
+        rect = QRectF(0.5, 0.5, max(1.0, float(self.width()) - 1.0), max(1.0, float(self.height()) - 1.0))
+        radius = rect.height() * 0.5
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+
+        accent = QColor(self._color)
+        base_bg = QColor(tok["nav_checked_bg"])
+        fill = _mix_color(base_bg, accent, 0.14 if self._expand_progress > 0.5 else 0.20)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(fill)
+        painter.drawPath(path)
+
+        border = QColor(accent)
+        border.setAlpha(68)
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(path)
+
+
+class _BrandLogoButton(QPushButton):
+    """左侧固定的品牌图标按钮：任何宽度下都保持与下方 NavItem 图标同轴左对齐；收缩后悬停渐显展开图标。"""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self.setObjectName("navLogoBtn")
+        self._compact = False
+        self._hover = 0.0
+        self._icon_px = 32
+        self._pixmap = None
+        self._expand_icon = QIcon()
+        self.setFixedSize(44, 40)
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(170)
+        self._anim.setEasingCurve(md3_standard())
+        self._anim.valueChanged.connect(self._on_hover_step)
+        self.refresh_assets()
+
+    def _on_hover_step(self, value):
+        self._hover = float(value)
+        self.update()
+
+    def refresh_assets(self, scale=None):
+        scale = float(scale if scale is not None else current_ui_scale())
+        btn_w = max(36, int(round(NavItem.BASE_PILL_W * scale)))
+        btn_h = max(34, int(round(NavItem.BASE_PILL_H * scale)))
+        self._icon_px = max(26, int(round(32 * scale)))
+        self.setFixedSize(btn_w, btn_h)
+        from gui.main import make_icon
+
+        self._pixmap = make_icon().pixmap(self._icon_px, self._icon_px)
+        col = themes.resolve(current_theme())["text_strong"]
+        expand_px = max(18, int(round(22 * scale)))
+        self._expand_icon = icons.make("sidebar_expand", col, expand_px)
+        self.update()
+
+    def set_compact(self, compact):
+        compact = bool(compact)
+        self._compact = compact
+        if compact:
+            self.setCursor(Qt.PointingHandCursor)
+            self.setToolTip("点击展开导航栏")
+        else:
+            self._anim.stop()
+            self._hover = 0.0
+            self.setCursor(Qt.ArrowCursor)
+            self.setToolTip("")
+        self.update()
+
+    def enterEvent(self, ev):
+        if self._compact:
+            self._anim.stop()
+            self._anim.setStartValue(self._hover)
+            self._anim.setEndValue(1.0)
+            self._anim.start()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        if self._compact or self._hover > 0.0:
+            self._anim.stop()
+            self._anim.setStartValue(self._hover)
+            self._anim.setEndValue(0.0)
+            self._anim.start()
+        super().leaveEvent(ev)
 
     def paintEvent(self, ev):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(self._color)
-        painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 1.5, 1.5)
+        if self._pixmap is not None and not self._pixmap.isNull():
+            pw = self._pixmap.width() / max(1.0, self._pixmap.devicePixelRatio())
+            ph = self._pixmap.height() / max(1.0, self._pixmap.devicePixelRatio())
+            x = (self.width() - pw) * 0.5
+            y = (self.height() - ph) * 0.5
+            painter.drawPixmap(int(round(x)), int(round(y)), self._pixmap)
+
+        if self._compact and self._hover > 0.01:
+            token = themes.resolve(current_theme())
+            rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+            bg = QColor(token["panel"])
+            bg.setAlpha(int(215 * self._hover))
+            border = QColor(token["control_border_hover"])
+            border.setAlpha(int(210 * self._hover))
+            path = QPainterPath()
+            path.addRoundedRect(rect, rect.height() * 0.45, rect.height() * 0.45)
+            painter.fillPath(path, bg)
+            painter.setPen(QPen(border, 1.1))
+            painter.drawPath(path)
+
+            exp_sz = max(18, int(round(self.height() * 0.55)))
+            pix = self._expand_icon.pixmap(exp_sz, exp_sz)
+            painter.setOpacity(min(1.0, self._hover))
+            pw = pix.width() / max(1.0, pix.devicePixelRatio())
+            ph = pix.height() / max(1.0, pix.devicePixelRatio())
+            painter.drawPixmap(int(round((self.width() - pw) * 0.5)), int(round((self.height() - ph) * 0.5)), pix)
 
 
 class NavRail(QWidget):
-    """应用左侧导航。点击项发出 navigate(key)；set_active(key) 切换高亮。
+    """Material Design 3 左侧导航抽屉：图标恒定左对齐 + 平滑变形胶囊 + 底部设置。"""
 
-    支持响应式紧凑模式（set_compact）：桌面端保持 196px 完整导航栏，窄窗口/移动端
-    尺寸下自动收缩为 56px 纯图标侧栏，给右侧卡片与日志留出充足空间。
-    """
-
-    EXPANDED_WIDTH = 196
-    COMPACT_WIDTH = 56
+    EXPANDED_WIDTH = 204
+    COMPACT_WIDTH = 64
+    BASE_H_MARGIN = 10
+    EXPAND_ANIM_MS = 280
+    COLLAPSE_ANIM_MS = 230
 
     navigate = Signal(str)
+    collapsed_changed = Signal(bool)
 
     def __init__(self, title="Auto-AFK", parent=None):
         super().__init__(parent)
         self.setObjectName("sidebar")
-        self.setFixedWidth(self.EXPANDED_WIDTH)
+        self._ui_scale = current_ui_scale()
+        self.setFixedWidth(self._expanded_width())
         self._items = {}
+        self._bottom_items = []
+        self._bottom_divider = None
         self._sections = []
         self._compact = False
+        self._user_collapsed = False
+        self._auto_compact = False
         self._indicator_y = 0.0
         self._finished = False
-        # 图标颜色（主题切换时由 set_icon_color 更新并重画所有导航项图标）
         self._icon_color = themes.icon_color(current_theme())
-        # finish() 之后新增的导航项要插到尾部弹性空隙之前，这里记下它的位置
         self._stretch_index = 0
 
+        self._width_anim = QVariantAnimation(self)
+        self._width_anim.setDuration(self.EXPAND_ANIM_MS)
+        self._width_anim.setEasingCurve(md3_emphasized_decelerate())
+        self._width_anim.valueChanged.connect(self._on_width_step)
+        self._width_anim.finished.connect(self._on_width_finished)
+
+        h_margin = self._h_margin()
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 16, 12, 14)
-        root.setSpacing(4)
+        root.setContentsMargins(h_margin, 14, h_margin, 14)
+        root.setSpacing(6)
         self._root_layout = root
 
+        # 品牌行：Logo 永远紧贴左缘，与下面所有 NavItem 图标同轴（x = h_margin + pill_w/2）
         brand = QHBoxLayout()
-        brand.setSpacing(9)
-        from gui.main import make_icon
+        brand.setContentsMargins(0, 0, 0, 0)
+        brand.setSpacing(6)
+        self._brand_layout = brand
 
-        logo = QLabel()
-        logo.setPixmap(make_icon().pixmap(30, 30))
-        # 记下 logo 控件：主题切换要重画（图标是位图，QSS 换不掉底色）
-        self._logo = logo
-        brand_label = QLabel(title)
+        logo_btn = _BrandLogoButton(self)
+        logo_btn.clicked.connect(self._on_logo_clicked)
+        self._logo_btn = logo_btn
+
+        brand_label = _FadingLabel(title, self)
         brand_label.setObjectName("navBrand")
         self._brand_label = brand_label
-        brand.addWidget(logo)
-        brand.addWidget(brand_label)
-        brand.addStretch(1)
+
+        collapse_btn = _CollapseButton(self)
+        collapse_btn.setFixedSize(34, 34)
+        collapse_btn.setToolTip("收起导航栏")
+        collapse_btn.clicked.connect(self.toggle_collapsed)
+        self._collapse_btn = collapse_btn
+
+        brand.addWidget(logo_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
+        brand.addWidget(brand_label, 1)
+        brand.addWidget(collapse_btn, 0, Qt.AlignVCenter)
         root.addLayout(brand)
-        root.addSpacing(12)
+        root.addSpacing(8)
 
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._group.buttonClicked.connect(lambda btn: self.navigate.emit(btn.key))
         self._anim = None
 
-        # 导航项放在可滚动区域里。用普通布局时，侧栏的最小高度等于所有导航项
-        # 高度之和，项目一多就把主窗口最小高度顶上去——实测注册表里有 25 个
-        # 带界面的项目时 minimumSizeHint 变成 1122px，1080p 屏上「设置」入口
-        # 直接跑到屏幕外点不到。套滚动区后最小高度不再随项目数增长。
         self._scroll = QScrollArea()
         self._scroll.setObjectName("navScroll")
         self._scroll.setWidgetResizable(True)
@@ -263,33 +557,42 @@ class NavRail(QWidget):
         self._list.setObjectName("navList")
         self._list_layout = QVBoxLayout(self._list)
         self._list_layout.setContentsMargins(0, 0, 0, 0)
-        self._list_layout.setSpacing(4)
+        self._list_layout.setSpacing(5)
         self._scroll.setWidget(self._list)
+        self._scroll.viewport().installEventFilter(self)
         root.addWidget(self._scroll, 1)
-        # 指示条挂在滚动内容上（不是侧栏本身）：item.y() 是内容坐标系，
-        # 挂在外面的话滚动之后就指错位置了。
         self._indicator = _NavIndicator(self._list)
+        self._refresh_collapse_button()
+
+    def _h_margin(self):
+        return max(8, int(round(self.BASE_H_MARGIN * self._ui_scale)))
+
+    def _compact_width(self):
+        pill_w = max(36, int(round(NavItem.BASE_PILL_W * self._ui_scale)))
+        return self._h_margin() * 2 + pill_w
+
+    def _expanded_width(self):
+        return max(self._compact_width() + 110, int(round(self.EXPANDED_WIDTH * self._ui_scale)))
+
+    def _on_logo_clicked(self):
+        if self._compact:
+            self.toggle_collapsed()
 
     def _layout(self):
-        """导航项所在的布局（滚动区里的那一层）。"""
         return self._list_layout
 
-    def add_item(self, key, label, section=False, icon=""):
-        """按添加顺序追加导航项；section=True 渲染为分组小标题。
-
-        icon 取 gui/icons.py 里的名字（"home"/"status"/"settings" …）；
-        名字不认识时不显示图标，只留文字，不影响点击。
-        """
+    def add_item(self, key, label, section=False, icon="", bottom=False):
         layout = self._layout()
         if section:
             cap = QLabel(label)
             cap.setObjectName("navSection")
-            cap.setVisible(not self._compact)
             self._sections.append(cap)
             layout.addSpacing(8)
             layout.addWidget(cap)
+            cap.setVisible(not self._compact)
             return
         item = NavItem(key, label)
+        item.apply_ui_scale(self._ui_scale)
         if icon:
             item.set_icon(icon, self._icon_color)
         if self._compact:
@@ -297,39 +600,51 @@ class NavRail(QWidget):
         self._items[key] = item
         self._group.addButton(item)
         if self._finished:
-            # finish() 之后动态追加（如运行中在注册表里新增了项目）。
-            # 必须插到尾部弹性空隙之前：直接 addWidget 会落到 stretch 后面，
-            # 新项被顶到侧栏最底部、和分组内容脱节。项目入口还要排到「设置」
-            # 前面——用户新加的项目出现在「设置」下方会让人以为它不属于项目列表。
-            anchor = self._items.get("settings") if key.startswith("page:") else None
+            anchor = self._bottom_divider or self._items.get("settings") if key.startswith("page:") else None
             index = self._index_of(anchor) if anchor is not None else -1
             if index < 0:
                 index = self._stretch_index
             layout.insertWidget(index, item)
-            self._stretch_index = layout.count() - 1
-            # 注意这里不能再次 connect buttonClicked：__init__ 里已经连过一次，
-            # 重复连接会让一次点击发出两遍 navigate。
+            self._stretch_index = self._find_stretch_index()
+            if getattr(self, "_indicator", None) is not None:
+                self._indicator.lower()
             if self._group.checkedButton() is item:
                 self._move_indicator(float(item.y()))
+        elif bottom:
+            self._bottom_items.append(item)
         else:
             layout.addWidget(item)
+            if getattr(self, "_indicator", None) is not None:
+                self._indicator.lower()
+
+    def _find_stretch_index(self):
+        layout = self._layout()
+        for idx in range(layout.count()):
+            entry = layout.itemAt(idx)
+            if entry is not None and entry.spacerItem() is not None:
+                return idx
+        return max(0, layout.count() - 1)
 
     def finish(self):
-        """在所有导航项之后补上尾部弹性空隙；必须最后调用。"""
-        self._layout().addStretch(1)
-        self._stretch_index = self._layout().count() - 1
+        layout = self._layout()
+        layout.addStretch(1)
+        self._stretch_index = layout.count() - 1
+        if self._bottom_items:
+            divider = QFrame()
+            divider.setObjectName("navDivider")
+            divider.setFixedHeight(1)
+            self._bottom_divider = divider
+            layout.addWidget(divider)
+            for item in self._bottom_items:
+                layout.addWidget(item)
         self._finished = True
         active = self._group.checkedButton()
         if active is not None:
             self._indicator_y = float(active.y())
             self._move_indicator(self._indicator_y)
+        QTimer.singleShot(0, self._snap_indicator_to_active)
 
     def _index_of(self, item):
-        """导航项在当前布局里的下标（找不到返回 -1）。
-
-        不用 QLayout.indexOf(widget)：PySide6 里它对 QWidget 重载的返回不可靠
-        （实测已有的导航项也返回 -1，新增项会被插到「设置」后面）。
-        """
         if item is None:
             return -1
         layout = self._layout()
@@ -340,7 +655,6 @@ class NavRail(QWidget):
         return -1
 
     def remove_item(self, key):
-        """移除一个导航项（注册表里删除了某个项目）。"""
         item = self._items.pop(key, None)
         if item is None:
             return
@@ -350,9 +664,8 @@ class NavRail(QWidget):
         item.setParent(None)
         item.deleteLater()
         if self._finished:
-            self._stretch_index = self._layout().count() - 1
+            self._stretch_index = self._find_stretch_index()
         if was_checked:
-            # 选中项被删掉了：指示条无处可落，先藏起来，等 set_active 重新定位
             self._indicator.hide()
             self._stop_indicator_anim()
 
@@ -360,28 +673,24 @@ class NavRail(QWidget):
         return list(self._items.keys())
 
     def set_icon_color(self, color, accent=None):
-        """主题切换后重画全部导航图标（QIcon 是位图，QSS 管不到）。
-
-        accent 一并传进来改左边那条滑动指示条：它也是自绘控件，QSS 里的
-        $accent 换不到它身上，不跟着改就会在浅色主题下留一条深蓝。
-        """
         self._icon_color = str(color or themes.icon_color(current_theme()))
         for item in self._items.values():
             item.set_icon_color(self._icon_color)
         indicator = getattr(self, "_indicator", None)
         if indicator is not None and accent:
             indicator.set_color(accent)
-        logo = getattr(self, "_logo", None)
-        if logo is not None:
-            from gui.main import make_icon
-
-            logo.setPixmap(make_icon().pixmap(30, 30))
+        logo_btn = getattr(self, "_logo_btn", None)
+        if logo_btn is not None:
+            logo_btn.refresh_assets(self._ui_scale)
+        self._refresh_collapse_button()
 
     def set_active(self, key, animate=True):
         item = self._items.get(key)
         if item is None:
             return
         item.setChecked(True)
+        for it in self._items.values():
+            it.update()
         y = float(item.y())
         if animate and self._finished:
             self._animate_indicator_to(y)
@@ -390,19 +699,11 @@ class NavRail(QWidget):
         self._ensure_item_visible(item)
 
     def _ensure_item_visible(self, item):
-        """把选中的导航项滚进视口。
-
-        历史缺陷：导航项放进 QScrollArea（项目一多时不再顶高窗口最小高度）之后，
-        选中一个靠后的项目，侧栏滚动位置仍停在顶部，高亮和指示条都落在视口外，
-        用户只看得到「项目00…项目15」——看起来像点了没反应。实测注册表 25 个
-        带界面项目时导航到 P20，scroll value 仍是 0，item 在视口内 y=882。
-        """
         if item is None:
             return
         try:
             self._scroll.ensureWidgetVisible(item, 0, 8)
         except RuntimeError:
-            # 项刚被 deleteLater 的情况，忽略即可
             return
 
     def active_key(self):
@@ -415,33 +716,39 @@ class NavRail(QWidget):
     def item_for_key(self, key):
         return self._items.get(key)
 
+    def _indicator_width(self, item):
+        if item is None:
+            return 0
+        w = item.width()
+        if w <= 0:
+            return item._pill_w
+        return max(
+            item._pill_w,
+            min(w, int(round(item._pill_w + (w - item._pill_w) * item._expand_progress))),
+        )
+
     def _move_indicator(self, y):
         self._indicator_y = y
         item = self._group.checkedButton()
-        # 高度必须跟着导航项走，但 item.height() 在布局跑过之前是不可信的
-        # （QWidget 默认高度可能几百像素，实测一次进来是 480，指示条就被画成
-        # 464px 一根贯穿整个侧栏的竖条）。超过 minimumHeight 太多就退回最小高度。
-        target = item.minimumHeight() if item is not None else 24
-        if item is not None and 0 < item.height() <= target + 8:
-            target = item.height()
-        height = max(16.0, float(target) - 16.0)
-        self._indicator.setGeometry(
-            QRectF(4, y + 8, 3.0, height).toAlignedRect()
-        )
-        # 拿到真实位置后才显示（见 _NavIndicator 的说明）
-        if item is not None and not self._indicator.isVisible():
+        if item is None:
+            self._indicator.hide()
+            return
+        pill_h = item.height() if item.height() > 0 else item._pill_h
+        pill_w = self._indicator_width(item)
+        self._indicator.setGeometry(item.x(), int(round(y)), pill_w, pill_h)
+        self._indicator.set_expand_progress(item._expand_progress)
+        self._indicator.lower()
+        if not self._indicator.isVisible():
             self._indicator.show()
 
     def _animate_indicator_to(self, y):
         if abs(y - self._indicator_y) < 0.5:
             self._move_indicator(y)
             return
-        # 同一时间只留一个动画：快速连点导航项时，旧动画还在跑并被 valueChanged
-        # 持续推进，新动画也从 _indicator_y 起步，两条交错会让指示条抖动/跳回。
         self._stop_indicator_anim()
         anim = QVariantAnimation(self)
-        anim.setDuration(220)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.setDuration(260)
+        anim.setEasingCurve(md3_emphasized_decelerate())
         anim.setStartValue(self._indicator_y)
         anim.setEndValue(y)
         anim.valueChanged.connect(lambda v: self._move_indicator(float(v)))
@@ -455,21 +762,12 @@ class NavRail(QWidget):
         self._anim = None
         if anim is not None:
             anim.stop()
-            # stop() 不会发 finished（finished 只在自然跑到终点时发），
-            # 所以这里要自己回收，否则快速连点会攒下一堆孤儿动画对象。
             anim.deleteLater()
 
     def _clear_indicator_anim(self):
         self._anim = None
 
     def _snap_indicator_to_active(self):
-        """动画结束时把指示条对齐到当前选中项的**实际**位置。
-
-        valueChanged 的终点是动画启动那一刻记下的 item.y()，而导航项在动画
-        运行期间还会因为布局重排（窗口 resize、分组标题出现）改变位置：实测
-        出现过动画停在 182、选中项实际已在 132——指示条落在两个导航项之间，
-        看起来像「高亮错了」。收尾时按当前几何重新定位一次。
-        """
         self._clear_indicator_anim()
         active = self._group.checkedButton()
         if active is None:
@@ -479,26 +777,140 @@ class NavRail(QWidget):
     def is_compact(self):
         return self._compact
 
-    def set_compact(self, compact):
-        """响应式切换紧凑图标栏（窄窗口自动收缩，宽窗口自动展开）。"""
-        compact = bool(compact)
+    def is_user_collapsed(self):
+        return self._user_collapsed
+
+    def _refresh_collapse_button(self):
+        btn = getattr(self, "_collapse_btn", None)
+        if btn is None:
+            return
+        scale = float(getattr(self, "_ui_scale", 1.0))
+        box_sz = max(28, int(round(34 * scale)))
+        icon_sz = max(17, int(round(20 * scale)))
+        btn.setFixedSize(box_sz, box_sz)
+        col = themes.icon_color(current_theme(), subtle=False)
+        btn.setIcon(icons.make("sidebar_collapse", col, icon_sz))
+        btn.setIconSize(QSize(icon_sz, icon_sz))
+        btn.setToolTip("收起导航栏")
+
+    def toggle_collapsed(self):
+        """用户点击收起/展开按钮或 Logo 时切换折叠态（总能即时响应用户意图）并发出持久化信号。"""
+        target = not self._compact
+        if not target:
+            self._auto_compact = False
+        self.set_user_collapsed(target, emit=True, animate=True)
+
+    def set_user_collapsed(self, collapsed, emit=False, animate=True):
+        collapsed = bool(collapsed)
+        changed = collapsed != self._user_collapsed
+        self._user_collapsed = collapsed
+        self._apply_compact_state(animate=animate)
+        if emit and changed:
+            self.collapsed_changed.emit(self._user_collapsed)
+
+    def set_compact(self, compact, animate=True):
+        self._auto_compact = bool(compact)
+        self._apply_compact_state(animate=animate)
+
+    def apply_ui_scale(self, scale, animate=False):
+        self._ui_scale = float(scale)
+        h_margin = self._h_margin()
+        self._root_layout.setContentsMargins(h_margin, 14, h_margin, 14)
+        for item in self._items.values():
+            item.apply_ui_scale(self._ui_scale)
+        logo_btn = getattr(self, "_logo_btn", None)
+        if logo_btn is not None:
+            logo_btn.refresh_assets(self._ui_scale)
+        self._refresh_collapse_button()
+        self._apply_visual_progress(0.0 if self._compact else 1.0, settled=True)
+        if not animate:
+            self._width_anim.stop()
+            self.setFixedWidth(self._compact_width() if self._compact else self._expanded_width())
+        QTimer.singleShot(0, self._snap_indicator_to_active)
+
+    def _apply_visual_progress(self, progress, settled=False):
+        p = max(0.0, min(1.0, float(progress)))
+        brand_alpha = max(0.0, min(1.0, (p - 0.15) / 0.65))
+        self._brand_label.set_opacity(brand_alpha)
+        self._collapse_btn.set_opacity(brand_alpha)
+        for item in self._items.values():
+            item.set_expand_progress(p)
+        indicator = getattr(self, "_indicator", None)
+        if indicator is not None:
+            indicator.set_expand_progress(p)
+            active = self._group.checkedButton()
+            if active is not None:
+                self._move_indicator(self._indicator_y)
+        if settled:
+            compact = p < 0.5
+            self._brand_label.setVisible(not compact)
+            self._collapse_btn.setVisible(not compact)
+            self._logo_btn.set_compact(compact)
+            for cap in self._sections:
+                cap.setVisible(not compact)
+
+    def _apply_compact_state(self, animate=True):
+        compact = self._user_collapsed or self._auto_compact
+        self._refresh_collapse_button()
         if compact == self._compact:
             return
         self._compact = compact
-        self.setFixedWidth(self.COMPACT_WIDTH if compact else self.EXPANDED_WIDTH)
+        target_w = self._compact_width() if compact else self._expanded_width()
+        can_animate = bool(animate and self.isVisible())
+
+        if not can_animate:
+            self._width_anim.stop()
+            self.setFixedWidth(target_w)
+            self._apply_visual_progress(0.0 if compact else 1.0, settled=True)
+            active = self._group.checkedButton()
+            if active is not None:
+                self._indicator_y = float(active.y())
+                self._move_indicator(self._indicator_y)
+            QTimer.singleShot(0, self._snap_indicator_to_active)
+            return
+
+        self._width_anim.stop()
         if compact:
-            self._root_layout.setContentsMargins(8, 14, 8, 12)
+            # 收起：使用 MD3 标准缓动；Logo 切为悬停可展开，区块小标题先收起
+            self._logo_btn.set_compact(True)
+            for cap in self._sections:
+                cap.setVisible(False)
+            self._width_anim.setDuration(self.COLLAPSE_ANIM_MS)
+            self._width_anim.setEasingCurve(md3_standard())
         else:
-            self._root_layout.setContentsMargins(12, 16, 12, 14)
-        self._brand_label.setVisible(not compact)
-        for cap in self._sections:
-            cap.setVisible(not compact)
-        for item in self._items.values():
-            item.set_compact(compact)
+            # 展开：使用 MD3 Emphasized Decelerate；文字和收起按钮随宽度淡入，不发生挤扁跳变
+            self._logo_btn.set_compact(False)
+            self._brand_label.setVisible(True)
+            self._collapse_btn.setVisible(True)
+            self._width_anim.setDuration(self.EXPAND_ANIM_MS)
+            self._width_anim.setEasingCurve(md3_emphasized_decelerate())
+        self._width_anim.setStartValue(float(self.width()))
+        self._width_anim.setEndValue(float(target_w))
+        self._width_anim.start()
+
+    def _on_width_step(self, value):
+        cw = self._compact_width()
+        ew = self._expanded_width()
+        w = max(cw, min(ew, int(round(float(value)))))
+        self.setFixedWidth(w)
+        span = max(1, ew - cw)
+        progress = (w - cw) / float(span)
+        self._apply_visual_progress(progress, settled=False)
         active = self._group.checkedButton()
         if active is not None:
             self._indicator_y = float(active.y())
             self._move_indicator(self._indicator_y)
+
+    def _on_width_finished(self):
+        self.setFixedWidth(self._compact_width() if self._compact else self._expanded_width())
+        self._apply_visual_progress(0.0 if self._compact else 1.0, settled=True)
+        QTimer.singleShot(0, self._snap_indicator_to_active)
+
+    def eventFilter(self, obj, ev):
+        scroll = getattr(self, "_scroll", None)
+        if scroll is not None and obj is scroll.viewport() and ev.type() == QEvent.Resize:
+            QTimer.singleShot(0, self._snap_indicator_to_active)
+        return super().eventFilter(obj, ev)
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -506,3 +918,4 @@ class NavRail(QWidget):
         if active is not None:
             self._indicator_y = float(active.y())
             self._move_indicator(self._indicator_y)
+        QTimer.singleShot(0, self._snap_indicator_to_active)

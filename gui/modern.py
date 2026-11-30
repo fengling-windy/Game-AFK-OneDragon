@@ -15,6 +15,7 @@
 
 import logging
 import math
+import re
 import time
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QObject,
+    QParallelAnimationGroup,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRect,
@@ -56,7 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui import themes
-from gui.spring import spring_step
+from gui.spring import compute_tab_slots, pick_tab_drop_index, spring_step
 
 
 class ElidedLabel(QLabel):
@@ -172,6 +175,14 @@ class FlowLayout(QLayout):
         self._slot_rects = []
         self._floating_slot_rect = None
         self._anim_step_hook = None
+        self._column_groups = None
+
+    def set_column_groups(self, groups):
+        """设置列分组 ``[[w1, w2], [w3], ...]``；同一列内的并行卡片将上下竖排堆叠。"""
+        if not groups:
+            self._column_groups = None
+            return
+        self._column_groups = [[w for w in g if w is not None] for g in groups if g]
 
     # -- QLayout 要求的接口 ------------------------------------------------
     def addItem(self, item):
@@ -384,40 +395,11 @@ class FlowLayout(QLayout):
             return margins.top() + margins.bottom()
 
         max_cell = max(float(widest) * self.MAX_CELL_SCALE, float(widest) + 24.0)
-        per_row = max(
-            1,
-            min(
-                len(visible),
-                int((effective.width() + self._h_spacing) // (max_cell + self._h_spacing)),
-            ),
-        )
-        if per_row > 2 and len(visible) % per_row == 1:
-            per_row -= 1
-        cell = (effective.width() - (per_row - 1) * self._h_spacing) / per_row
-        if per_row == 1 and effective.width() < widest:
-            floor_w = float(max(120, min_widest))
-            cell = max(floor_w, float(effective.width()))
+        if self._column_groups:
+            planned, total_h = self._plan_column_layout(effective, visible, widest, min_widest, max_cell)
         else:
-            cell = max(min(cell, max_cell), float(widest))
+            planned, total_h = self._plan_flat_layout(effective, visible, widest, min_widest, max_cell)
 
-        y_rel = 0.0
-        row_height = 0.0
-        placed = 0
-        planned = []
-        for item, _width, height in visible:
-            column = placed % per_row
-            if placed and column == 0:
-                y_rel += row_height + self._v_spacing
-                row_height = 0.0
-            in_row = min(per_row, len(visible) - (placed - column))
-            row_width = in_row * cell + max(0, in_row - 1) * self._h_spacing
-            offset = max(0.0, (effective.width() - row_width) / 2.0)
-            x = effective.x() + offset + column * (cell + self._h_spacing)
-            planned.append((item, x, y_rel, cell, height))
-            row_height = max(row_height, height)
-            placed += 1
-
-        total_h = y_rel + row_height
         v_offset = (
             (effective.height() - total_h) / 2.0
             if (self._vertical_center and not test_only and effective.height() > total_h)
@@ -448,6 +430,110 @@ class FlowLayout(QLayout):
                 except Exception as exc:
                     logging.getLogger("afk.gui").warning("anim hook failed: %s", exc)
         return total_h + margins.top() + margins.bottom()
+
+    def _compute_grid_cell(self, effective_width, item_count, widest, min_widest, max_cell):
+        per_row = max(
+            1,
+            min(
+                item_count,
+                int((effective_width + self._h_spacing) // (max_cell + self._h_spacing)),
+            ),
+        )
+        if per_row > 2 and item_count % per_row == 1:
+            per_row -= 1
+        cell = (effective_width - (per_row - 1) * self._h_spacing) / per_row
+        if per_row == 1 and effective_width < widest:
+            floor_w = float(max(120, min_widest))
+            cell = max(floor_w, float(effective_width))
+        else:
+            cell = max(min(cell, max_cell), float(widest))
+        return per_row, cell
+
+    def _plan_flat_layout(self, effective, visible, widest, min_widest, max_cell):
+        per_row, cell = self._compute_grid_cell(
+            effective.width(), len(visible), widest, min_widest, max_cell
+        )
+        y_rel = 0.0
+        row_height = 0.0
+        placed = 0
+        planned = []
+        for item, _width, height in visible:
+            column = placed % per_row
+            if placed and column == 0:
+                y_rel += row_height + self._v_spacing
+                row_height = 0.0
+            in_row = min(per_row, len(visible) - (placed - column))
+            row_width = in_row * cell + max(0, in_row - 1) * self._h_spacing
+            offset = max(0.0, (effective.width() - row_width) / 2.0)
+            x = effective.x() + offset + column * (cell + self._h_spacing)
+            planned.append((item, x, y_rel, cell, height))
+            row_height = max(row_height, height)
+            placed += 1
+        return planned, y_rel + row_height
+
+    def _plan_column_layout(self, effective, visible, widest, min_widest, max_cell):
+        """按执行步骤分列布局：同列并行卡片上下堆叠，步骤列从左到右（超宽自动折行）。"""
+        by_widget = {}
+        vis_index = {}
+        for idx, (item, width, height) in enumerate(visible):
+            w = item.widget()
+            if w is not None:
+                by_widget[id(w)] = (idx, item, width, height)
+                vis_index[id(w)] = idx
+
+        columns = []
+        used = set()
+        for group in self._column_groups or []:
+            col = []
+            for w in group:
+                entry = by_widget.get(id(w))
+                if entry is not None and id(w) not in used:
+                    used.add(id(w))
+                    col.append(entry)
+            if col:
+                columns.append(col)
+        for idx, (item, width, height) in enumerate(visible):
+            w = item.widget()
+            wid = id(w) if w is not None else -idx - 1
+            if wid not in used:
+                used.add(wid)
+                columns.append([(idx, item, width, height)])
+
+        if not columns:
+            return [], 0.0
+
+        per_row, cell = self._compute_grid_cell(
+            effective.width(), len(columns), widest, min_widest, max_cell
+        )
+        visual_rows = [
+            columns[i : i + per_row] for i in range(0, len(columns), per_row)
+        ]
+
+        y_rel = 0.0
+        placed_by_vis = [None] * len(visible)
+        for r_idx, row_cols in enumerate(visual_rows):
+            col_heights = [
+                sum(entry[3] for entry in col) + max(0, len(col) - 1) * self._v_spacing
+                for col in row_cols
+            ]
+            row_h = max(col_heights) if col_heights else 0.0
+            in_row = len(row_cols)
+            row_width = in_row * cell + max(0, in_row - 1) * self._h_spacing
+            offset = max(0.0, (effective.width() - row_width) / 2.0)
+
+            for c_idx, col in enumerate(row_cols):
+                x = effective.x() + offset + c_idx * (cell + self._h_spacing)
+                col_h = col_heights[c_idx]
+                card_y = y_rel + max(0.0, (row_h - col_h) * 0.5)
+                for idx, item, _w, h in col:
+                    placed_by_vis[idx] = (item, x, card_y, cell, h)
+                    card_y += h + self._v_spacing
+
+            y_rel += row_h
+            if r_idx < len(visual_rows) - 1:
+                y_rel += self._v_spacing
+
+        return [p for p in placed_by_vis if p is not None], y_rel
 
 
 class FlowHost(QWidget):
@@ -632,14 +718,23 @@ class FlowHost(QWidget):
         """拖动期间让某个卡片脱离排版、跟随光标，同时保留目标空槽。"""
         self._flow.set_floating(widget)
         self.relayout(animate=False)
+        hook = self._flow._anim_step_hook
+        if hook is not None:
+            hook()
 
     def clear_floating(self, animate=True):
         """松手后恢复卡片归属，并同步触发一次带弹簧动画的重排。"""
         self._flow.clear_floating()
         self.relayout(animate=animate)
+        hook = self._flow._anim_step_hook
+        if hook is not None:
+            hook()
 
     def floating(self):
         return self._flow.floating()
+
+    def floating_slot_rect(self):
+        return self._flow.floating_slot_rect()
 
     def paintEvent(self, ev):
         super().paintEvent(ev)
@@ -682,6 +777,10 @@ class FlowHost(QWidget):
 
     def set_order(self, widgets):
         """按给定顺序重排控件（未列出的保持在尾部原顺序）。"""
+        self._apply_order_only(widgets)
+        self.relayout(animate=False)
+
+    def _apply_order_only(self, widgets):
         wanted = [w for w in widgets if w is not None]
         pool = set(id(w) for w in wanted)
         rest = [w for w in self.ordered_widgets() if id(w) not in pool]
@@ -698,27 +797,35 @@ class FlowHost(QWidget):
         self._flow.clear_items()
         for item in rebuilt:
             self._flow.addItem(item)
-        self.relayout(animate=False)
+
+    def set_column_groups(self, groups, animate=False):
+        """更新并行分列组并重新布局。"""
+        self._flow.set_column_groups(groups)
+        self.relayout(animate=animate)
+
+    def set_order_and_columns(self, widgets, column_groups, animate=True):
+        """在单次重排里同步更新列表顺序与并行列分组（拖动中不损耗动画帧）。"""
+        self._apply_order_only(widgets)
+        self._flow.set_column_groups(column_groups)
+        self.relayout(animate=animate)
 
 
 class ParallelLinks(QWidget):
-    """在相邻的并行卡片之间画连接线。
+    """在执行步骤之间画顺序箭头，在上下并行的卡片之间画发光连线。
 
     为什么单独一层：卡片自己是 QFrame（HoverGlowCard 还有发光 paintEvent），
     在卡片上画跨卡片的线会被卡片边界裁掉。这里用一张与卡片容器等大的透明
     覆盖层，鼠标事件穿透（WA_TransparentForMouseEvents），只在 paintEvent 里
-    按当前卡片几何画曲线——卡片被拖到别处、窗口变窄折行，线都跟着走。
+    按当前卡片几何画连线与箭头——卡片被拖到别处、窗口变窄折行，都会实时跟着走。
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WA_NoSystemBackground, True)
-        self._groups = []          # [[QWidget, QWidget, ...], ...]
+        self.setAutoFillBackground(False)
+        self._groups = []          # [[QWidget, QWidget, ...], ...] 并行上下连线组
+        self._steps = []           # [[QWidget, ...], ...] 有序步骤列（列间画箭头）
         # 默认色只作兜底：main.py 建完就 set_color(links_color()) 覆盖。
-        # 之前写死深色主题的 #3d7dfa，浅色主题下若哪条路径漏了 set_color，
-        # 连线会在白底上留一条几乎看不见的深蓝。_current_theme 在模块后面
-        # 才定义，但这里只在构造时求值，届时模块早已初始化完毕。
         self._color = QColor(themes.resolve(_current_theme)["accent"])
         self._active = None        # 正在编辑（还没成为正式一组）的那一组，画虚线
         self._flow = 0.0           # 流动光效相位（0..1），有组时由 _tick 推进
@@ -732,8 +839,17 @@ class ParallelLinks(QWidget):
         self._color = QColor(color)
         self.update()
 
+    def set_steps(self, steps):
+        """steps: 按执行顺序排列的步骤列 ``[[w1, w2], [w3], ...]``，相邻列之间画顺序箭头。"""
+        self._steps = [
+            [w for w in col if w is not None]
+            for col in (steps or [])
+            if any(w is not None for w in col)
+        ]
+        self.update()
+
     def set_groups(self, groups, active=None):
-        """groups: 每个并行组一个卡片列表（相邻的两张或多张）。"""
+        """groups: 每个并行组一个卡片列表（同列上下堆叠的两张或多张）。"""
         self._groups = [[w for w in group if w is not None] for group in (groups or [])]
         self._active = [w for w in (active or []) if w is not None]
         self._sync_flow_timer()
@@ -764,6 +880,15 @@ class ParallelLinks(QWidget):
         self._flow = (self._flow + self.FLOW_SPEED) % 1.0
         self.update()
 
+    def _widget_rect(self, widget):
+        """若卡片正在拖拽浮起，连线与箭头锚定在它所占目标虚线槽位，避免追随光标拖拽断裂。"""
+        parent = self.parentWidget()
+        if parent is not None and hasattr(parent, "floating") and parent.floating() is widget:
+            slot = parent.floating_slot_rect() if hasattr(parent, "floating_slot_rect") else None
+            if slot is not None and slot.isValid():
+                return QRectF(slot)
+        return QRectF(widget.geometry())
+
     def _centers(self):
         """返回 [(widget, QRectF)] —— 用卡片在覆盖层坐标系里的几何。"""
         out = []
@@ -771,26 +896,140 @@ class ParallelLinks(QWidget):
             for widget in group:
                 if widget is None:
                     continue
-                out.append((widget, QRectF(widget.geometry())))
+                out.append((widget, self._widget_rect(widget)))
         return out
 
     def paintEvent(self, ev):
-        if not self._groups:
+        if not self._groups and len(self._steps) < 2:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        if len(self._steps) >= 2:
+            self._draw_step_arrows(painter)
         for group in self._groups:
-            rects = [QRectF(w.geometry()) for w in group if w is not None]
+            rects = [self._widget_rect(w) for w in group if w is not None]
             if len(rects) < 2:
                 continue
             is_active = bool(self._active) and all(w in self._active for w in group)
-            for left, right in zip(rects, rects[1:]):
-                self._draw_link(painter, left, right, is_active)
+            for first, second in zip(rects, rects[1:]):
+                self._draw_link(painter, first, second, is_active)
 
-    # -- 连线几何：卡片右缘中点 → 下一张左缘中点 ------------------------------
-    # 端点只往卡片内侧收一点点（几像素），让接口环压住卡片边缘、看起来是
-    # 「插进卡片里」。收多了会横穿卡片内容区——卡片间距只有 12px，而连线层
-    # 是后建的兄弟控件，绘制在卡片之上。
+    def _draw_arrowhead(self, painter, tip, ux, uy, color, size=7.5):
+        """沿单位方向 (ux, uy) 在 tip 处画一个紧凑清晰的实心箭头。"""
+        nx, ny = -uy, ux
+        base_x = tip.x() - ux * size
+        base_y = tip.y() - uy * size
+        wing = size * 0.56
+        poly = QPainterPath(tip)
+        poly.lineTo(QPointF(base_x + nx * wing, base_y + ny * wing))
+        poly.lineTo(QPointF(tip.x() - ux * (size * 0.72), tip.y() - uy * (size * 0.72)))
+        poly.lineTo(QPointF(base_x - nx * wing, base_y - ny * wing))
+        poly.closeSubpath()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawPath(poly)
+
+    def _draw_step_arrows(self, painter):
+        """在相邻步骤列之间画有序箭头（支持 1→1、并行汇聚 N→1、并行分叉 1→N 与折行）。"""
+        token = themes.resolve(_current_theme)
+        arrow_col = _mix(QColor(token["text_muted"]), QColor(self._color), 0.45)
+        arrow_col.setAlpha(220)
+        glow_col = QColor(self._color)
+        glow_col.setAlpha(45)
+
+        for prev_col, next_col in zip(self._steps, self._steps[1:]):
+            prev_rects = [self._widget_rect(w) for w in prev_col if w is not None and not w.isHidden()]
+            next_rects = [self._widget_rect(w) for w in next_col if w is not None and not w.isHidden()]
+            if not prev_rects or not next_rects:
+                continue
+
+            prev_max_r = max(r.right() for r in prev_rects)
+            next_min_l = min(r.left() for r in next_rects)
+            same_row = next_min_l >= prev_max_r - 8.0
+
+            if same_row:
+                gap_mid_x = (prev_max_r + next_min_l) * 0.5
+                prev_ys = [r.center().y() for r in prev_rects]
+                next_ys = [r.center().y() for r in next_rects]
+
+                if len(prev_rects) == 1 and len(next_rects) == 1:
+                    r0, r1 = prev_rects[0], next_rects[0]
+                    start = QPointF(r0.right() + 5.0, r0.center().y())
+                    end = QPointF(r1.left() - 5.0, r1.center().y())
+                    path = QPainterPath(start)
+                    if abs(end.y() - start.y()) < 2.0:
+                        path.lineTo(end)
+                    else:
+                        h = max(14.0, abs(end.x() - start.x()) * 0.5)
+                        path.cubicTo(
+                            QPointF(start.x() + h, start.y()),
+                            QPointF(end.x() - h, end.y()),
+                            end,
+                        )
+                    self._stroke_arrow_path(painter, path, arrow_col, glow_col)
+                    self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col)
+                else:
+                    hub_y = (sum(prev_ys) / len(prev_ys) + sum(next_ys) / len(next_ys)) * 0.5
+                    hub = QPointF(gap_mid_x, hub_y)
+                    for r in prev_rects:
+                        start = QPointF(r.right() + 5.0, r.center().y())
+                        path = QPainterPath(start)
+                        h = max(10.0, abs(hub.x() - start.x()) * 0.55)
+                        path.cubicTo(
+                            QPointF(start.x() + h, start.y()),
+                            QPointF(hub.x() - h, hub.y()),
+                            hub,
+                        )
+                        self._stroke_arrow_path(painter, path, arrow_col, glow_col)
+                    for r in next_rects:
+                        end = QPointF(r.left() - 5.0, r.center().y())
+                        path = QPainterPath(hub)
+                        h = max(10.0, abs(end.x() - hub.x()) * 0.55)
+                        path.cubicTo(
+                            QPointF(hub.x() + h, hub.y()),
+                            QPointF(end.x() - h, end.y()),
+                            end,
+                        )
+                        self._stroke_arrow_path(painter, path, arrow_col, glow_col)
+                        self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(arrow_col)
+                    painter.drawEllipse(hub, 2.5, 2.5)
+            else:
+                # 折行衔接：从前一步右缘绕到下一行首卡左缘
+                src = prev_rects[-1]
+                dst = next_rects[0]
+                start = QPointF(src.right() + 4.0, src.center().y())
+                end = QPointF(dst.left() - 5.0, dst.center().y())
+                mid_y = (src.bottom() + dst.top()) * 0.5
+                path = QPainterPath(start)
+                path.cubicTo(
+                    QPointF(start.x() + 22.0, start.y()),
+                    QPointF(start.x() + 22.0, mid_y),
+                    QPointF((start.x() + end.x()) * 0.5, mid_y),
+                )
+                path.cubicTo(
+                    QPointF(end.x() - 26.0, mid_y),
+                    QPointF(end.x() - 26.0, end.y()),
+                    end,
+                )
+                self._stroke_arrow_path(painter, path, arrow_col, glow_col, dashed=True)
+                self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col)
+
+    def _stroke_arrow_path(self, painter, path, arrow_col, glow_col, dashed=False):
+        painter.setBrush(Qt.NoBrush)
+        glow_pen = QPen(glow_col, 4.5)
+        glow_pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(glow_pen)
+        painter.drawPath(path)
+        pen = QPen(arrow_col, 1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        if dashed:
+            pen.setStyle(Qt.DashLine)
+        painter.setPen(pen)
+        painter.drawPath(path)
+
+    # -- 连线几何：支持上下并行（底缘→顶缘）与横向兜底 -------------------------
     LINK_INSET = 6.0
     LINK_INSET_RATIO = 0.02
 
@@ -801,13 +1040,34 @@ class ParallelLinks(QWidget):
 
     @classmethod
     def _link_path(cls, left, right):
-        """从 left 卡片右侧中点连到 right 卡片左侧中点（端点略向内收）。
+        """生成相邻两张并行卡的发光连线路径：上下堆叠时连接底缘与顶缘，否则左右连接。"""
+        dx_c = right.center().x() - left.center().x()
+        dy_c = right.center().y() - left.center().y()
+        if abs(dy_c) >= abs(dx_c):
+            top_r, bot_r = (left, right) if dy_c >= 0 else (right, left)
+            inset = max(3.0, min(cls.LINK_INSET, min(top_r.height(), bot_r.height()) * 0.03))
+            start = QPointF(top_r.center().x(), top_r.bottom() - inset)
+            end = QPointF(bot_r.center().x(), bot_r.top() + inset)
+            path = QPainterPath(start)
+            dy = end.y() - start.y()
+            dx = end.x() - start.x()
+            if abs(dx) < 4.0:
+                span = max(16.0, abs(dy))
+                handle = span * 0.5
+                path.cubicTo(
+                    QPointF(start.x(), start.y() + handle),
+                    QPointF(end.x(), end.y() - handle),
+                    end,
+                )
+            else:
+                handle = max(14.0, abs(dy) * 0.5)
+                path.cubicTo(
+                    QPointF(start.x(), start.y() + handle),
+                    QPointF(end.x(), end.y() - handle),
+                    end,
+                )
+            return path
 
-        历史：原先走「两张卡底部 - 6px 的水平弧线」，看着像在卡片下面兜了个
-        袋子；用户要求「从中间连接」，于是两个端点都取卡片竖直中点。同行时
-        用水平贝塞尔的 S 形，折行时用一条带竖直切线的 S 形，避免线贴着卡片
-        边缘走。
-        """
         inset = cls._link_inset(left, right)
         start = QPointF(left.right() - inset, left.center().y())
         end = QPointF(right.left() + inset, right.center().y())
@@ -824,7 +1084,6 @@ class ParallelLinks(QWidget):
                 end,
             )
         else:
-            # 折行：从右缘出来先横向走一段，再竖直，最后从左侧进卡片。
             handle = max(28.0, min(abs(dx) * 0.6, 90.0))
             drop = max(18.0, abs(dy) * 0.5)
             path.cubicTo(
@@ -938,6 +1197,8 @@ class ParallelLinks(QWidget):
 APP_QSS_TEMPLATE = """
 * {
     font-family: "Inter", "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-size: 13px;
+    font-weight: 500;
     outline: none;
 }
 QMainWindow {
@@ -965,20 +1226,46 @@ QFrame#toolbarDivider {
     margin-top: 4px;
     margin-bottom: 4px;
 }
+QFrame#navDivider {
+    background: $border;
+    min-height: 1px;
+    max-height: 1px;
+    margin: 6px 6px;
+}
+QPushButton#navCollapseBtn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 0px;
+}
+QPushButton#navCollapseBtn:hover {
+    background: $overlay_nav;
+    border-color: $control_border;
+}
+QPushButton#navCollapseBtn:pressed {
+    background: $nav_checked_bg;
+}
+QPushButton#navLogoBtn {
+    background: transparent;
+    border: none;
+    border-radius: 9px;
+    padding: 0px;
+}
 QLabel#title {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 700;
     letter-spacing: -0.3px;
     color: $text_strong;
 }
 QLabel#subtitle {
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
     color: $text_muted;
 }
 QLabel#sectionTitle {
     color: $text_muted;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 700;
     letter-spacing: 0.4px;
     padding-left: 2px;
 }
@@ -988,22 +1275,24 @@ QFrame#card {
     border-radius: 12px;
 }
 QLabel#cardName {
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 700;
     letter-spacing: -0.1px;
     color: $text_strong;
 }
 QLabel#cardStatus {
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 13px;
+    font-weight: 700;
 }
 QLabel#cardDetail {
     color: $text_muted;
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 500;
 }
 QLabel#cardAttempt {
     color: $text_dim;
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 500;
 }
 QLabel#cardGrip {
     background: transparent;
@@ -1015,8 +1304,9 @@ QPushButton#cardClose {
     background: transparent;
 }
 QPushButton#parallel {
-    padding: 4px 9px;
-    font-size: 11px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
     border-radius: 6px;
 }
 QPushButton {
@@ -1024,9 +1314,9 @@ QPushButton {
     color: $text_control;
     border: 1px solid $control_border;
     border-radius: 8px;
-    padding: 5px 12px;
-    font-size: 12px;
-    font-weight: 500;
+    padding: 6px 13px;
+    font-size: 13px;
+    font-weight: 600;
 }
 QPushButton:hover {
     background: $control_bg_hover;
@@ -1043,7 +1333,7 @@ QPushButton#primary {
     background: $accent;
     border: 1px solid $accent;
     color: $on_accent;
-    font-weight: 600;
+    font-weight: 700;
     padding: 6px 18px;
 }
 QPushButton#primary:hover {
@@ -1054,14 +1344,15 @@ QPushButton#danger {
     background: $danger_bg;
     border: 1px solid $danger_border;
     color: $danger_text;
-    font-weight: 500;
+    font-weight: 600;
 }
 QPushButton#danger:hover {
     background: $danger_bg_hover;
 }
 QPushButton#mini {
-    padding: 4px 8px;
-    font-size: 11px;
+    padding: 4px 9px;
+    font-size: 12px;
+    font-weight: 600;
     border-radius: 6px;
 }
 /* 页签条那一行的底色不能用 QSS 给（Qt 的 QTabWidget 本体不画背景，QTabBar 也
@@ -1083,7 +1374,7 @@ QTabBar::tab {
     padding: 8px 15px;
     margin-right: 4px;
     border-radius: 8px;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
 }
 QTabBar::tab:hover {
@@ -1092,6 +1383,7 @@ QTabBar::tab:hover {
 }
 QTabBar::tab:selected {
     color: $text_strong;
+    font-weight: 700;
 }
 QPlainTextEdit, QTextEdit {
     background: $input_bg_deep;
@@ -1100,6 +1392,8 @@ QPlainTextEdit, QTextEdit {
     color: $text;
     selection-background-color: $selection;
     padding: 7px 9px;
+    font-size: 13px;
+    font-weight: 500;
 }
 QLineEdit {
     background: $input_bg;
@@ -1108,7 +1402,8 @@ QLineEdit {
     padding: 5px 10px;
     color: $text_control;
     selection-background-color: $selection;
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
 }
 QLineEdit:hover {
     border-color: $input_border_hover;
@@ -1123,7 +1418,8 @@ QProgressBar {
     border-radius: 4px;
     color: $text_control;
     text-align: center;
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 600;
 }
 QProgressBar::chunk {
     background: $accent;
@@ -1135,6 +1431,7 @@ QListWidget {
     border-radius: 9px;
     color: $text_control;
     padding: 4px;
+    font-size: 13px;
 }
 QListWidget::item {
     padding: 7px 10px;
@@ -1154,7 +1451,8 @@ QComboBox, QTimeEdit {
     padding: 4px 10px;
     color: $text_control;
     min-width: 76px;
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
 }
 QComboBox:hover, QTimeEdit:hover {
     border-color: $input_border_hover;
@@ -1182,15 +1480,30 @@ QComboBox::down-arrow {
 QComboBox QAbstractItemView {
     background: $card;
     border: 1px solid $control_border;
-    border-radius: 8px;
-    padding: 4px;
+    border-radius: 12px;
+    padding: 6px;
     color: $text_control;
     selection-background-color: $selection;
+    selection-color: $on_selection;
     outline: none;
+    font-size: 13px;
+}
+QComboBox QAbstractItemView::item {
+    min-height: 28px;
+    padding: 5px 12px;
+    border-radius: 8px;
+}
+QComboBox QAbstractItemView::item:hover {
+    background: $overlay_nav;
+}
+QComboBox QAbstractItemView::item:selected {
+    background: $selection;
+    color: $on_selection;
 }
 QCheckBox {
     color: $text_control;
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
     spacing: 6px;
 }
 QCheckBox::indicator {
@@ -1219,29 +1532,43 @@ QSplitter::handle:horizontal:hover {
     background: $control_border_hover;
     border-radius: 3px;
 }
-/* 顶部子导航条（项目配置 / 设置共用）：胶囊标签 + 选中态实心填充 */
+/* 顶部子导航条（项目配置 / 设置共用）：独立圆角方框间隔 + 可拖动重排 */
 QFrame#subNavBar {
     background: $panel;
     border: 1px solid $border;
     border-radius: 12px;
 }
 QPushButton#subNavTab {
-    background: transparent;
-    border: none;
+    background-color: $control_bg;
+    border: 1px solid $control_border;
     border-radius: 8px;
-    padding: 6px 13px;
+    padding: 6px 14px;
+    min-height: 22px;
     color: $nav_text;
-    font-size: 12px;
-    font-weight: 500;
+    font-size: 13px;
+    font-weight: 600;
 }
 QPushButton#subNavTab:hover {
-    background: $overlay_nav;
+    background-color: $control_bg_hover;
+    border-color: $control_border_hover;
     color: $nav_text_hover;
 }
 QPushButton#subNavTab:checked {
-    background: $nav_checked_bg;
+    background-color: $nav_checked_bg;
+    border-color: $accent;
     color: $nav_text_checked;
-    font-weight: 600;
+    font-weight: 700;
+}
+QPushButton#subNavTab:checked:hover {
+    background-color: $nav_checked_bg;
+    border-color: $accent_hover;
+    color: $nav_text_checked;
+}
+QPushButton#subNavTab[dragging="true"] {
+    border-style: solid;
+    border-color: $accent_hover;
+    background-color: $selection;
+    color: $on_selection;
 }
 /* 总览「上一个 / 当前 / 下一个」舞台 */
 QFrame#stageHeroCard {
@@ -1256,31 +1583,33 @@ QFrame#stageSideCard {
 }
 QLabel#stageBadge {
     color: $text_dim;
-    font-size: 10px;
-    font-weight: 600;
+    font-size: 11px;
+    font-weight: 700;
     letter-spacing: 0.6px;
 }
 QLabel#stageHeroTitle {
     color: $text_strong;
-    font-size: 17px;
+    font-size: 19px;
     font-weight: 700;
     letter-spacing: -0.3px;
 }
 QLabel#stageSideTitle {
     color: $text_control;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 14px;
+    font-weight: 700;
 }
 QLabel#stageArrow {
     color: $text_dim;
-    font-size: 18px;
+    font-size: 20px;
+    font-weight: 700;
 }
 QLabel#configPill {
     color: $text_muted;
     background: $overlay_subtle;
     border-radius: 6px;
-    padding: 1px 7px;
-    font-size: 10px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
 }
 /* 多列实时日志 */
 QFrame#logColumn {
@@ -1340,7 +1669,8 @@ QToolTip {
     border: 1px solid $input_border_hover;
     padding: 5px 9px;
     border-radius: 6px;
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 500;
 }
 QDialog, QMessageBox {
     background: $panel;
@@ -1348,7 +1678,8 @@ QDialog, QMessageBox {
 }
 QMessageBox QLabel {
     color: $text;
-    font-size: 13px;
+    font-size: 14px;
+    font-weight: 500;
 }
 QMenu {
     background: $card;
@@ -1360,7 +1691,8 @@ QMenu::item {
     color: $text_control;
     padding: 6px 22px 6px 12px;
     border-radius: 6px;
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
 }
 QMenu::item:selected {
     background: $selection;
@@ -1371,20 +1703,20 @@ QWidget#sidebar {
     border-right: 1px solid $border;
 }
 QLabel#navBrand {
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 700;
     letter-spacing: -0.2px;
     color: $text_strong;
 }
 QLabel#navSubBrand {
-    font-size: 10px;
-    font-weight: 500;
+    font-size: 11px;
+    font-weight: 600;
     color: $text_dim;
 }
 QLabel#navSection {
     color: $text_dim;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 700;
     letter-spacing: 0.3px;
     padding-left: 8px;
 }
@@ -1395,8 +1727,8 @@ QPushButton#navItem {
     padding: 8px 12px 8px 16px;
     text-align: left;
     color: $nav_text;
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 600;
 }
 QPushButton#navItem:hover {
     background: $overlay_nav;
@@ -1405,7 +1737,7 @@ QPushButton#navItem:hover {
 QPushButton#navItem:checked {
     background: $nav_checked_bg;
     color: $nav_text_checked;
-    font-weight: 600;
+    font-weight: 700;
 }
 QWidget#pageBar {
     background: $panel;
@@ -1413,28 +1745,56 @@ QWidget#pageBar {
     border-radius: 12px;
 }
 QLabel#pageTitle {
-    font-size: 15px;
-    font-weight: 600;
+    font-size: 16px;
+    font-weight: 700;
     letter-spacing: -0.2px;
     color: $text_strong;
 }
 QLabel#pageState {
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
     color: $text_muted;
 }
 QLabel#pagePlaceholder {
     color: $text_placeholder;
-    font-size: 13px;
+    font-size: 15px;
+    font-weight: 600;
 }
 QLabel#sectionTitleCard {
     color: $section_title;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 700;
     letter-spacing: -0.1px;
 }
 QLabel#hintLabel {
     color: $text_dim;
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 500;
+}
+QLabel#projectHeroTitle {
+    color: $text_strong;
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.2px;
+}
+QLabel#projectBadge {
+    color: $text_strong;
+    background: $overlay_subtle;
+    border: 1px solid $control_border;
+    border-radius: 6px;
+    padding: 2px 9px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QLabel#projectMetaKey {
+    color: $text;
+    font-size: 13px;
+    font-weight: 700;
+}
+QLabel#projectMetaVal {
+    color: $text_strong;
+    font-size: 14px;
+    font-weight: 800;
 }
 QSpinBox {
     background: $input_bg;
@@ -1443,7 +1803,8 @@ QSpinBox {
     padding: 4px 10px;
     color: $text_control;
     min-width: 84px;
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 500;
 }
 QSpinBox:hover {
     border-color: $input_border_hover;
@@ -1494,12 +1855,88 @@ ASSET_DIR = (Path(__file__).resolve().parent / "assets").as_posix()
 # 按主题名缓存编译后的 QSS 字符串：避免切换主题或重复查询时对 40+ 个设计令牌
 # 反复排序并全量扫描 400 行模板。
 _QSS_CACHE = {}
+UI_SCALE_MIN = 0.80
+UI_SCALE_MAX = 1.50
+_current_ui_scale = 1.0
 
 
-def build_qss(theme=None):
-    """按主题把令牌替换成真实颜色，返回可直接 setStyleSheet 的 QSS。"""
+def normalize_ui_scale(value, default=1.0):
+    """夹紧并规范化 UI 缩放倍率（默认 1.0，范围 0.80 ~ 1.50）。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    if math.isnan(v) or math.isinf(v):
+        return float(default)
+    return round(max(UI_SCALE_MIN, min(UI_SCALE_MAX, v)), 2)
+
+
+def current_ui_scale():
+    return float(_current_ui_scale)
+
+
+def scale_qss_metrics(qss_text, scale):
+    """按倍率缩放 QSS 中的字号、内边距、最小宽高、圆角与勾选框尺寸，保留 1px 细线。"""
+    scale = normalize_ui_scale(scale)
+    if abs(scale - 1.0) < 0.01:
+        return qss_text
+
+    def _scale_px(val, floor=1):
+        v = float(val)
+        if v <= 0:
+            return "0px"
+        return "{0}px".format(max(int(floor), int(round(v * scale))))
+
+    def _repl_font(m):
+        return "{0}{1}".format(m.group(1), _scale_px(m.group(2), floor=9))
+
+    def _repl_dim(m):
+        v = float(m.group(2))
+        if v <= 2.0:
+            return m.group(0)
+        return "{0}{1}".format(m.group(1), _scale_px(v, floor=2))
+
+    def _repl_padding(m):
+        body = re.sub(
+            r"(\d+(?:\.\d+)?)px",
+            lambda pm: _scale_px(pm.group(1), floor=0),
+            m.group(2),
+        )
+        return m.group(1) + body
+
+    def _repl_radius(m):
+        v = float(m.group(2))
+        scaled = max(2.0, round(v * scale, 1))
+        txt = "{0:g}px".format(scaled)
+        return m.group(1) + txt
+
+    def _repl_checkbox_indicator(m):
+        block = m.group(1)
+        block = re.sub(
+            r"(width:\s*|height:\s*)(\d+(?:\.\d+)?)px",
+            lambda im: im.group(1) + _scale_px(im.group(2), floor=10),
+            block,
+        )
+        return "QCheckBox::indicator {" + block + "}"
+
+    out = re.sub(r"(font-size:\s*)(\d+(?:\.\d+)?)px", _repl_font, qss_text)
+    out = re.sub(
+        r"((?:min|max)-(?:width|height):\s*|spacing:\s*)(\d+(?:\.\d+)?)px",
+        _repl_dim,
+        out,
+    )
+    out = re.sub(r"(padding(?:-(?:top|right|bottom|left))?:\s*)([^;]+)", _repl_padding, out)
+    out = re.sub(r"(border-radius:\s*)(\d+(?:\.\d+)?)px", _repl_radius, out)
+    out = re.sub(r"QCheckBox::indicator\s*\{([^}]*)\}", _repl_checkbox_indicator, out)
+    return out
+
+
+def build_qss(theme=None, ui_scale=None):
+    """按主题与 UI 缩放倍率把令牌替换成真实颜色和度量，返回可直接 setStyleSheet 的 QSS。"""
     norm = themes.normalize_theme(theme)
-    cached = _QSS_CACHE.get(norm)
+    scale = normalize_ui_scale(_current_ui_scale if ui_scale is None else ui_scale)
+    cache_key = (norm, scale)
+    cached = _QSS_CACHE.get(cache_key)
     if cached is not None:
         return cached
     tokens = themes.resolve(norm)
@@ -1509,7 +1946,8 @@ def build_qss(theme=None):
     # 整条声明被丢掉，表现为按钮悬停色失效）。
     for name in sorted(tokens, key=len, reverse=True):
         text = text.replace("$" + name, tokens[name])
-    _QSS_CACHE[norm] = text
+    text = scale_qss_metrics(text, scale)
+    _QSS_CACHE[cache_key] = text
     return text
 
 
@@ -1546,12 +1984,167 @@ def _mix(a, b, t):
     )
 
 
-def fade_in_widget(widget, duration=200, delay=0):
-    """淡入一个控件；动画结束后移除效果，避免常驻开销。
+def md3_emphasized_decelerate():
+    """Material Design 3 Emphasized Decelerate cubic-bezier(0.05, 0.7, 0.1, 1.0)：入场/弹出/展开。"""
+    curve = QEasingCurve(QEasingCurve.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(0.05, 0.7), QPointF(0.1, 1.0), QPointF(1.0, 1.0))
+    return curve
 
-    快速连续切页时先停掉控件上尚未收尾的旧动画，防止前一次 _cleanup 在半途把
-    新挂载的 QGraphicsOpacityEffect 卸掉导致闪烁或悬空引用。
+
+def md3_emphasized_accelerate():
+    """Material Design 3 Emphasized Accelerate cubic-bezier(0.3, 0.0, 0.8, 0.15)：退场。"""
+    curve = QEasingCurve(QEasingCurve.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(0.3, 0.0), QPointF(0.8, 0.15), QPointF(1.0, 1.0))
+    return curve
+
+
+def md3_standard():
+    """Material Design 3 Standard cubic-bezier(0.2, 0.0, 0.0, 1.0)：悬停/收起/状态层过渡。"""
+    curve = QEasingCurve(QEasingCurve.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(0.2, 0.0), QPointF(0.0, 1.0), QPointF(1.0, 1.0))
+    return curve
+
+
+class ComboPopoverAnimator(QObject):
+    """Gemini App / Material Design 3 风格下拉框 Popover（纯位移 + 淡入，零重排闪烁）。
+
+    修复下拉框二次加载/闪烁/卡顿的三个根源：
+    1. 关闭 Qt 内置 `Qt.UI_AnimateCombo` 卷帘效果，避免与自定义动画打架；
+    2. 在 popup 尚未 show 之前的 Resize/Move 以及 Hide 时预先把 opacity 归 0，
+       防止 ShowEvent 之前原生窗口先闪一帧不透明画面；
+    3. 保持 popup 尺寸不变（仅做 pos + windowOpacity），避免高度缩放迫使 QListView
+       重排及滚动条闪现（即“二次加载”视觉顿挫）。
     """
+
+    POPUP_MS = 175
+    SLIDE_OFFSET = 8
+
+    @staticmethod
+    def _is_combo_popup(obj):
+        if not isinstance(obj, QWidget):
+            return False
+        if obj.inherits("QComboBoxPrivateContainer"):
+            return True
+        from PySide6.QtWidgets import QComboBox
+
+        return isinstance(obj.parent(), QComboBox) and bool(obj.windowFlags() & Qt.Popup)
+
+    def eventFilter(self, obj, ev):
+        etype = ev.type()
+        if etype in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.Hide) and self._is_combo_popup(obj):
+            if etype in (QEvent.Resize, QEvent.Move):
+                if not obj.isVisible():
+                    try:
+                        obj.setWindowOpacity(0.0)
+                    except RuntimeError:
+                        pass
+            elif etype == QEvent.Show:
+                self._animate_open(obj)
+            elif etype == QEvent.Hide:
+                self._stop_popup_anim(obj, restore_opacity=False)
+                try:
+                    obj.setWindowOpacity(0.0)
+                except RuntimeError:
+                    pass
+        return False
+
+    def _stop_popup_anim(self, popup, restore_opacity=True):
+        prev = getattr(popup, "_afk_pop_anim", None)
+        if prev is not None:
+            popup._afk_pop_anim = None
+            try:
+                prev.stop()
+                prev.deleteLater()
+            except RuntimeError:
+                pass
+        if restore_opacity:
+            try:
+                popup.setWindowOpacity(1.0)
+            except RuntimeError:
+                pass
+
+    def _animate_open(self, popup):
+        if getattr(popup, "_afk_pop_anim", None) is not None:
+            return
+        final_rect = QRect(popup.geometry())
+        if final_rect.width() <= 0 or final_rect.height() <= 0:
+            try:
+                popup.setWindowOpacity(1.0)
+            except RuntimeError:
+                pass
+            return
+
+        from PySide6.QtWidgets import QComboBox
+
+        anchor = popup.parent()
+        opening_down = True
+        if isinstance(anchor, QComboBox):
+            anchor_top = anchor.mapToGlobal(QPoint(0, 0)).y()
+            opening_down = final_rect.center().y() >= anchor_top
+            gap = 4 if opening_down else -4
+            shifted = final_rect.translated(0, gap)
+            screen = popup.screen() or anchor.screen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                if avail.contains(shifted):
+                    final_rect = shifted
+
+        final_pos = final_rect.topLeft()
+        start_pos = QPoint(
+            final_pos.x(),
+            final_pos.y() - self.SLIDE_OFFSET if opening_down else final_pos.y() + self.SLIDE_OFFSET,
+        )
+
+        group = QParallelAnimationGroup(popup)
+        pos_anim = QPropertyAnimation(popup, b"pos", group)
+        pos_anim.setDuration(self.POPUP_MS)
+        pos_anim.setEasingCurve(md3_emphasized_decelerate())
+        pos_anim.setStartValue(start_pos)
+        pos_anim.setEndValue(final_pos)
+
+        op_anim = QPropertyAnimation(popup, b"windowOpacity", group)
+        op_anim.setDuration(max(125, self.POPUP_MS - 25))
+        op_anim.setEasingCurve(md3_emphasized_decelerate())
+        op_anim.setStartValue(0.0)
+        op_anim.setEndValue(1.0)
+
+        group.addAnimation(pos_anim)
+        group.addAnimation(op_anim)
+
+        def _cleanup():
+            if getattr(popup, "_afk_pop_anim", None) is group:
+                popup._afk_pop_anim = None
+            try:
+                if popup.isVisible():
+                    popup.setWindowOpacity(1.0)
+            except RuntimeError:
+                pass
+            group.deleteLater()
+
+        group.finished.connect(_cleanup)
+        popup._afk_pop_anim = group
+        popup.setWindowOpacity(0.0)
+        popup.move(start_pos)
+        group.start()
+
+
+def install_combo_animator(app):
+    """幂等地给 QApplication 安装 Gemini 风格下拉框 Popover 动画拦截器。"""
+    if app is None:
+        return None
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.setEffectEnabled(Qt.UI_AnimateCombo, False)
+    existing = getattr(app, "_afk_combo_animator", None)
+    if existing is None:
+        existing = ComboPopoverAnimator(app)
+        app._afk_combo_animator = existing
+        app.installEventFilter(existing)
+    return existing
+
+
+def fade_in_widget(widget, duration=210, delay=0):
+    """淡入一个控件；动画结束后移除效果，避免常驻开销。"""
     prev = getattr(widget, "_afk_fade_anim", None)
     if prev is not None:
         try:
@@ -1568,7 +2161,7 @@ def fade_in_widget(widget, duration=200, delay=0):
     anim.setDuration(duration)
     anim.setStartValue(0.0)
     anim.setEndValue(1.0)
-    anim.setEasingCurve(QEasingCurve.OutCubic)
+    anim.setEasingCurve(md3_emphasized_decelerate())
     widget._afk_fade_anim = anim
 
     def _cleanup():
@@ -1589,12 +2182,12 @@ def fade_in_widget(widget, duration=200, delay=0):
 
 
 def fade_in_window(window, duration=260):
-    """窗口整体淡入（windowOpacity 动画）。"""
+    """窗口整体淡入（MD3 Emphasized Decelerate）。"""
     anim = QPropertyAnimation(window, b"windowOpacity", window)
     anim.setDuration(duration)
     anim.setStartValue(0.0)
     anim.setEndValue(1.0)
-    anim.setEasingCurve(QEasingCurve.OutCubic)
+    anim.setEasingCurve(md3_emphasized_decelerate())
     window.setWindowOpacity(0.0)
     anim.start()
     return anim
@@ -1651,17 +2244,19 @@ def links_color():
     return themes.resolve(_current_theme)["accent_hover"]
 
 
-def apply_theme(app, theme):
-    """切换全局主题：记状态 + 重设 QSS 与调色板。
-
-    已存在的 AnimatedButton 不会自动换色（颜色在 paintEvent 里按构造时的快照
-    画），需要调用方重建控件；MainWindow 在切换后会重建项目卡。
-    """
-    global _current_theme
+def apply_theme(app, theme, ui_scale=None):
+    """切换全局主题与 UI 缩放倍率：记状态 + 重设 QSS 与调色板。"""
+    global _current_theme, _current_ui_scale
     _current_theme = themes.normalize_theme(theme)
+    if ui_scale is not None:
+        _current_ui_scale = normalize_ui_scale(ui_scale)
     if app is not None:
-        app.setStyleSheet(build_qss(_current_theme))
+        base_font = app.font()
+        base_font.setPixelSize(max(10, int(round(13 * _current_ui_scale))))
+        app.setFont(base_font)
+        app.setStyleSheet(build_qss(_current_theme, _current_ui_scale))
         apply_palette(app, _current_theme)
+        install_combo_animator(app)
     return _current_theme
 
 
@@ -1726,7 +2321,7 @@ class AnimatedButton(QPushButton):
     def _make_anim(self, duration, setter):
         anim = QVariantAnimation(self)
         anim.setDuration(duration)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.setEasingCurve(md3_standard())
         anim.valueChanged.connect(lambda v: setter(float(v)))
         return anim
 
@@ -1895,7 +2490,7 @@ class SmoothScroller(QObject):
         anim = self._anims.get(bar)
         if anim is None:
             anim = QPropertyAnimation(bar, b"value", bar)
-            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.setEasingCurve(md3_emphasized_decelerate())
             self._anims[bar] = anim
         # 动画未在跑时以滚动条当前真实位置为起点（否则用户手拖滑块或程序切顶后，
         # 下一次滚轮会跳回上一次滚轮留下的旧 _targets）；连续快速滚轮期间动画仍在
@@ -1938,7 +2533,7 @@ class AnimatedTabBar(QTabBar):
         self._indicator = QRectF()
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(self.SLIDE_MS)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(md3_emphasized_decelerate())
         self._anim.valueChanged.connect(self._on_value)
         self.currentChanged.connect(self._slide_to_current)
 
@@ -2166,17 +2761,20 @@ class AnimatedPill(QWidget):
         color = color or themes.status_color(_current_theme, "pending")
         self._cur = QColor(str(color))
         self._target = QColor(str(color))
-        font = QFont("Microsoft YaHei UI")
-        font.setPixelSize(12)
-        font.setWeight(QFont.DemiBold)
-        self.setFont(font)
-        # 高度必须固定。默认 Preferred 让它在 QVBoxLayout 里被纵向拉满——
-        # 桌面小组件（gui/widget.py）里胶囊就摊成了一个竖向椭圆的怪物。
+        self.refresh_scale()
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(280)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setDuration(300)
+        self._anim.setEasingCurve(md3_emphasized_decelerate())
         self._anim.valueChanged.connect(self._on_value)
+
+    def refresh_scale(self):
+        font = QFont("Microsoft YaHei UI")
+        font.setPixelSize(max(10, int(round(13 * _current_ui_scale))))
+        font.setWeight(QFont.Bold)
+        self.setFont(font)
+        self.updateGeometry()
+        self.update()
 
     def _on_value(self, value):
         self._cur = QColor(value)
@@ -2234,23 +2832,38 @@ class AnimatedPill(QWidget):
 # ---------------------------------------------------------------------------
 
 class SubNavBar(QFrame):
-    """顶部子导航条：一排胶囊标签 + 右侧可放任意控件的尾部槽。
+    """顶部子导航条：独立方框标签（支持横向拖动 + 弹簧物理动画重排）+ 右侧可选控件槽。
 
-    「项目配置」页（每个项目一个标签 + 安装下拉）与「设置」页（分组标签）共用。
+    「项目配置」页（每个项目一个方框标签 + 安装下拉）与「设置」页（分组标签）共用。
     标签太多放不下时整条横向可滚动，不会把窗口最小宽度顶出去。
     """
 
     from PySide6.QtCore import Signal as _Signal
 
     current_changed = _Signal(str)
+    order_changed = _Signal(list)
 
-    def __init__(self, parent=None):
+    DRAG_THRESHOLD = 6
+
+    def __init__(self, draggable=True, parent=None):
         super().__init__(parent)
         from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QScrollArea
 
         self.setObjectName("subNavBar")
+        self._draggable = bool(draggable)
+        self._drag_btn = None
+        self._settling_btn = None
+        self._drag_press_global = None
+        self._drag_grab_x = 0
+        self._dragging = False
+        self._tab_springs = {}
+        self._spring_last_tick = 0.0
+        self._spring_timer = QTimer(self)
+        self._spring_timer.setInterval(16)
+        self._spring_timer.timeout.connect(self._tick_tab_springs)
+
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setContentsMargins(10, 7, 10, 7)
         outer.setSpacing(8)
         self._scroll = QScrollArea()
         self._scroll.setFrameShape(QFrame.NoFrame)
@@ -2258,12 +2871,14 @@ class SubNavBar(QFrame):
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        self._scroll.setFixedHeight(34)
+        self._scroll.setFixedHeight(max(34, int(round(40 * _current_ui_scale))))
         holder = QWidget()
-        holder.setStyleSheet("background: transparent;")
+        holder.setObjectName("subNavHolder")
+        holder.setStyleSheet("QWidget#subNavHolder { background: transparent; }")
+        self._holder = holder
         self._tabs_layout = QHBoxLayout(holder)
-        self._tabs_layout.setContentsMargins(0, 0, 0, 0)
-        self._tabs_layout.setSpacing(4)
+        self._tabs_layout.setContentsMargins(0, 1, 0, 1)
+        self._tabs_layout.setSpacing(6)
         self._tabs_layout.addStretch(1)
         self._scroll.setWidget(holder)
         outer.addWidget(self._scroll, 1)
@@ -2273,9 +2888,109 @@ class SubNavBar(QFrame):
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._tabs = {}
+        self._tab_order = []
         self._group.buttonClicked.connect(lambda btn: self.current_changed.emit(btn.property("tabKey")))
         self._wheel = SmoothScroller(self._scroll, notches=2.0)
         self._scroll.viewport().installEventFilter(self)
+
+    def refresh_scale(self):
+        self._scroll.setFixedHeight(max(34, int(round(40 * _current_ui_scale))))
+        if not self._dragging and not self._tab_springs:
+            self._tabs_layout.invalidate()
+            self._tabs_layout.activate()
+
+    def _repolish_tab(self, btn):
+        style = btn.style()
+        if style is not None:
+            style.unpolish(btn)
+            style.polish(btn)
+        btn.update()
+
+    def _tab_slot_geometry(self):
+        widths = [max(24, self._tabs[k].width(), self._tabs[k].sizeHint().width()) for k in self._tab_order]
+        spacing = float(self._tabs_layout.spacing())
+        left = float(self._tabs_layout.contentsMargins().left())
+        return widths, compute_tab_slots(widths, spacing=spacing, left_margin=left), spacing, left
+
+    def _spring_to_slots(self, exclude_btn=None):
+        if not self._tab_order:
+            return
+        _widths, slots, _spacing, _left = self._tab_slot_geometry()
+        for idx, key in enumerate(self._tab_order):
+            btn = self._tabs.get(key)
+            if btn is None or btn is exclude_btn:
+                continue
+            target_x = float(slots[idx][0])
+            existing = self._tab_springs.get(btn)
+            if existing is not None:
+                existing["tx"] = target_x
+                existing["y"] = int(btn.y())
+            else:
+                cur_x = float(btn.x())
+                if abs(cur_x - target_x) < 0.5:
+                    continue
+                self._tab_springs[btn] = {
+                    "x": cur_x,
+                    "vx": 0.0,
+                    "tx": target_x,
+                    "y": int(btn.y()),
+                }
+        if self._tab_springs and not self._spring_timer.isActive():
+            self._spring_last_tick = time.monotonic()
+            self._spring_timer.start()
+
+    def _tick_tab_springs(self):
+        now = time.monotonic()
+        dt = (now - self._spring_last_tick) if self._spring_last_tick > 0 else 0.016
+        self._spring_last_tick = now
+        finished = []
+        for btn, st in list(self._tab_springs.items()):
+            if btn is self._drag_btn and self._dragging:
+                continue
+            nx, vx, settled = spring_step(st["x"], st["vx"], st["tx"], dt)
+            try:
+                if settled:
+                    btn.move(int(round(st["tx"])), st["y"])
+                    finished.append(btn)
+                else:
+                    st["x"] = nx
+                    st["vx"] = vx
+                    btn.move(int(round(nx)), st["y"])
+            except RuntimeError:
+                finished.append(btn)
+        for btn in finished:
+            self._tab_springs.pop(btn, None)
+        if self._settling_btn is not None:
+            try:
+                self._settling_btn.raise_()
+            except RuntimeError:
+                self._settling_btn = None
+        if not self._tab_springs and self._spring_timer.isActive():
+            self._spring_timer.stop()
+            self._settling_btn = None
+            if not self._dragging:
+                self._sync_layout_order()
+                self._tabs_layout.setEnabled(True)
+                self._tabs_layout.activate()
+
+    def _stop_tab_springs(self):
+        if self._spring_timer.isActive():
+            self._spring_timer.stop()
+        self._tab_springs.clear()
+        self._settling_btn = None
+        self._tabs_layout.setEnabled(True)
+
+    def _sync_layout_order(self):
+        if not self._tab_order:
+            return
+        for key in self._tab_order:
+            btn = self._tabs.get(key)
+            if btn is not None:
+                self._tabs_layout.removeWidget(btn)
+        for idx, key in enumerate(self._tab_order):
+            btn = self._tabs.get(key)
+            if btn is not None:
+                self._tabs_layout.insertWidget(idx, btn)
 
     def eventFilter(self, obj, ev):
         # 鼠标滚轮在这条横向栏上用来横向滚动
@@ -2284,18 +2999,88 @@ class SubNavBar(QFrame):
             if bar.maximum() > 0:
                 bar.setValue(bar.value() - ev.angleDelta().y())
                 return True
+            return super().eventFilter(obj, ev)
+
+        if self._draggable and isinstance(obj, QPushButton) and obj.property("tabKey") in self._tabs:
+            etype = ev.type()
+            if etype == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                self._drag_btn = obj
+                self._drag_press_global = ev.globalPosition().toPoint()
+                self._drag_grab_x = self._holder.mapFromGlobal(self._drag_press_global).x() - obj.x()
+                self._dragging = False
+            elif etype == QEvent.MouseMove and self._drag_btn is obj and self._drag_press_global is not None:
+                cur_global = ev.globalPosition().toPoint()
+                if not self._dragging:
+                    if abs(cur_global.x() - self._drag_press_global.x()) >= self.DRAG_THRESHOLD:
+                        self._dragging = True
+                        self._settling_btn = None
+                        self._tabs_layout.setEnabled(False)
+                        obj.setProperty("dragging", True)
+                        self._repolish_tab(obj)
+                        obj.setCursor(Qt.ClosedHandCursor)
+                        add_shadow(obj, color=QColor("#0f172a"), alpha=52, blur=16, dy=4)
+                        obj.raise_()
+                if self._dragging and len(self._tab_order) > 1:
+                    x_holder = self._holder.mapFromGlobal(cur_global).x()
+                    max_x = max(0, self._holder.width() - obj.width())
+                    new_x = max(0, min(x_holder - self._drag_grab_x, max_x))
+                    obj.move(new_x, obj.y())
+                    obj.raise_()
+
+                    key = obj.property("tabKey")
+                    cur_idx = self._tab_order.index(key)
+                    widths, _slots, spacing, left = self._tab_slot_geometry()
+                    drag_center_x = float(new_x) + obj.width() * 0.5
+                    target_idx = pick_tab_drop_index(
+                        drag_center_x,
+                        widths,
+                        cur_idx,
+                        spacing=spacing,
+                        left_margin=left,
+                        hysteresis=6.0,
+                    )
+                    if target_idx != cur_idx:
+                        self._tab_order.pop(cur_idx)
+                        self._tab_order.insert(target_idx, key)
+                        self._spring_to_slots(exclude_btn=obj)
+                        obj.raise_()
+                    return True
+            elif etype == QEvent.MouseButtonRelease and self._drag_btn is obj:
+                was_dragging = self._dragging
+                self._drag_btn = None
+                self._drag_press_global = None
+                self._dragging = False
+                obj.setProperty("dragging", False)
+                self._repolish_tab(obj)
+                obj.setCursor(Qt.PointingHandCursor)
+                if was_dragging:
+                    obj.setGraphicsEffect(None)
+                    obj.setDown(False)
+                    self._settling_btn = obj
+                    self._sync_layout_order()
+                    self._spring_to_slots(exclude_btn=None)
+                    obj.raise_()
+                    if not self._tab_springs:
+                        self._settling_btn = None
+                        self._tabs_layout.setEnabled(True)
+                        self._tabs_layout.activate()
+                    self.order_changed.emit(self.tab_keys())
+                    return True
         return super().eventFilter(obj, ev)
 
     def add_trailing(self, widget):
         self._trail.addWidget(widget)
 
     def clear_tabs(self):
+        self._stop_tab_springs()
         for btn in list(self._tabs.values()):
+            btn.removeEventFilter(self)
             self._group.removeButton(btn)
             self._tabs_layout.removeWidget(btn)
             btn.setParent(None)
             btn.deleteLater()
         self._tabs = {}
+        self._tab_order = []
 
     def add_tab(self, key, label, icon=None, tooltip=""):
         btn = QPushButton(label)
@@ -2303,17 +3088,33 @@ class SubNavBar(QFrame):
         btn.setCheckable(True)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setProperty("tabKey", key)
+        btn.setProperty("dragging", False)
         if tooltip:
             btn.setToolTip(tooltip)
         if icon is not None:
             btn.setIcon(icon)
+        btn.installEventFilter(self)
         self._group.addButton(btn)
         self._tabs_layout.insertWidget(self._tabs_layout.count() - 1, btn)
         self._tabs[key] = btn
+        self._tab_order.append(key)
         return btn
 
+    def apply_order(self, keys):
+        """按给定顺序重排已有标签（未知键忽略，未提及的键追加在尾部）。"""
+        if not keys or not self._tab_order:
+            return
+        wanted = [k for k in keys if k in self._tabs]
+        seen = set(wanted)
+        final_order = wanted + [k for k in self._tab_order if k not in seen]
+        if final_order == self._tab_order:
+            return
+        self._stop_tab_springs()
+        self._tab_order = final_order
+        self._sync_layout_order()
+
     def tab_keys(self):
-        return list(self._tabs.keys())
+        return list(self._tab_order)
 
     def set_tab_icon(self, key, icon):
         btn = self._tabs.get(key)
@@ -2338,14 +3139,14 @@ class SubNavBar(QFrame):
 class HoverGlowCard(QFrame):
     """悬停时边框与表面微光平滑过渡的卡片容器（Linear / Apple 极简卡片质感）。"""
 
-    HOVER_MS = 170
+    HOVER_MS = 190
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._hover = 0.0
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(self.HOVER_MS)
-        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.setEasingCurve(md3_standard())
         self._anim.valueChanged.connect(self._set_hover)
 
     def _set_hover(self, v):

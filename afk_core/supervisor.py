@@ -1125,8 +1125,18 @@ class Supervisor:
                 what="{0}.min_runtime_sec".format(key),
             ),
             runtime=runtime,
+            allow_nonzero_on_finish=bool(spec.get("allow_nonzero_on_finish", False)),
         )
         run.last_message = (watcher.error_text(500) or "").replace("\n", " ")[:500]
+        if run.status in ("success", "success_unverified"):
+            try:
+                from . import completion
+
+                completion.mark_task_success(key)
+            except Exception as exc:
+                logging.getLogger("afk.supervisor").warning(
+                    "failed to mark task success for %s: %s", key, exc
+                )
         self._emit(
             key,
             "result",
@@ -1508,16 +1518,18 @@ class Supervisor:
         self._chain_thread.start()
         return True
 
-    def _chain_plan(self, groups, chain_order, only_keys=None, parallel_blocks=None):
+    def _chain_plan(self, groups, chain_order, only_keys=None, parallel_blocks=None, skip_keys=None):
         """Build the executable step list for one round.
 
         only_keys=None -> every enabled member (first round); otherwise only the
         listed keys, so a retry round touches exactly the projects that failed.
+        skip_keys -> keys to omit (e.g. tasks already completed today).
 
         每步是 ``{"group": 组, "members": [...], "parallel": bool}``。默认沿用
         分组自己的 ``parallel``；``chain.parallel_blocks``（总览里点「并行」
         连起来的相邻卡片）会在建好步骤后把相邻步骤合成一步并强制并行。
         """
+        skip_set = set(skip_keys or ())
         steps = []
         if self._task_mode:
             allowed = None
@@ -1531,11 +1543,19 @@ class Supervisor:
                     continue
                 if only_keys is not None and tid not in only_keys:
                     continue
+                if tid in skip_set:
+                    continue
                 steps.append({"group": {"id": tid}, "members": [tid], "parallel": False, "merged": False})
             if parallel_blocks:
+                active_members = {m for s in steps for m in s.get("members", [])}
+                effective_blocks = (
+                    [b for b in parallel_blocks if all(str(k) in active_members for k in (b or []))]
+                    if (only_keys is not None or skip_set)
+                    else parallel_blocks
+                )
                 steps = merge_parallel_blocks(
                     steps,
-                    parallel_blocks,
+                    effective_blocks,
                     warn=lambda text: self._emit("core", "chain", text, level="warn"),
                 )
             return steps
@@ -1543,7 +1563,9 @@ class Supervisor:
             members = [
                 m
                 for m in group.get("members", [])
-                if self._projects().get(m, {}).get("enabled", True) and (only_keys is None or m in only_keys)
+                if self._projects().get(m, {}).get("enabled", True)
+                and (only_keys is None or m in only_keys)
+                and m not in skip_set
             ]
             if not members:
                 continue
@@ -1558,9 +1580,15 @@ class Supervisor:
                 }
             )
         if parallel_blocks:
+            active_members = {m for s in steps for m in s.get("members", [])}
+            effective_blocks = (
+                [b for b in parallel_blocks if all(str(k) in active_members for k in (b or []))]
+                if (only_keys is not None or skip_set)
+                else parallel_blocks
+            )
             merged = merge_parallel_blocks(
                 steps,
-                parallel_blocks,
+                effective_blocks,
                 warn=lambda text: self._emit("core", "chain", text, level="warn"),
             )
             # 合并会把原本分属不同分组的项目塞进同一步，顺序也可能和分组表
@@ -1681,6 +1709,7 @@ class Supervisor:
         # in-process retry counter, which stays independent).
         continue_on_failure = bool(chain_cfg.get("continue_on_failure", True))
         retry_failed_at_end = bool(chain_cfg.get("retry_failed_at_end", True))
+        skip_completed_today = bool(chain_cfg.get("skip_completed_today", True))
         cap = as_int(
             chain_cfg.get("max_attempts_per_project", 3),
             3,
@@ -1700,6 +1729,9 @@ class Supervisor:
         self._chain_queue = []
         self._active_step_members = []
 
+        from . import completion
+
+        done_today = completion.completed_tasks_today() if skip_completed_today else set()
         overall_ok = True
         aborted = False
         failed_keys = []
@@ -1707,10 +1739,38 @@ class Supervisor:
             if self._chain_stop.is_set() or self._chain_soft.is_set():
                 break
             if round_index == 1:
-                plan = self._chain_plan(groups, chain_order, None, parallel_blocks)
+                if done_today:
+                    all_planned = [
+                        m
+                        for step in self._chain_plan(groups, chain_order, None, parallel_blocks)
+                        for m in (step.get("members") or [])
+                    ]
+                    skipped_today = [m for m in all_planned if m in done_today]
+                    if skipped_today:
+                        self._emit(
+                            "core",
+                            "chain",
+                            "skipping task(s) already completed today: {0}".format(skipped_today),
+                        )
+                plan = self._chain_plan(
+                    groups, chain_order, None, parallel_blocks, skip_keys=done_today
+                )
                 self._chain_queue = [m for step in plan for m in (step.get("members") or [])]
             else:
                 if not retry_failed_at_end:
+                    break
+                if skip_completed_today:
+                    done_now = completion.completed_tasks_today()
+                    failed_keys = [
+                        k
+                        for k in failed_keys
+                        if k not in done_now
+                        and not (
+                            self.runs.get(k) is not None
+                            and self.runs[k].status in ("success", "success_unverified")
+                        )
+                    ]
+                if not failed_keys:
                     break
                 plan = self._chain_plan(groups, chain_order, failed_keys, parallel_blocks)
                 if not plan:
@@ -1800,11 +1860,15 @@ class Supervisor:
             final_status = "success" if overall_ok else "failed"
         if final_status == "success":
             try:
-                from . import completion
-
-                completion.mark_chain_success(
-                    projects=[key for key, run in self.runs.items() if run.status == "success"]
+                completed_list = sorted(
+                    set(done_today)
+                    | {
+                        key
+                        for key, run in self.runs.items()
+                        if run.status in ("success", "success_unverified")
+                    }
                 )
+                completion.mark_chain_success(projects=completed_list)
             except Exception as exc:
                 self._emit(
                     "core",

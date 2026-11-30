@@ -1,7 +1,8 @@
+param([string]$ProjectDir = '', [string]$ProjectKey = '')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\_common.ps1"
 
-$proj = Join-Path $Root 'MaaEnd'
+$proj = if ($ProjectDir) { $ProjectDir } else { Join-Path $Root 'MaaEnd' }
 if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'MaaEnd source missing, run 20_clone.ps1 first' }
 
 $goDir = Add-GoToPath

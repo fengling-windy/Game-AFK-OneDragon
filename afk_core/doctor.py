@@ -307,7 +307,7 @@ def run_checks():
     except Exception as exc:
         results.append({"group": "runtime", "name": "emulator", "status": "warn", "detail": str(exc)})
 
-    game_tokens = [t.lower() for t in (config.settings().get("doctor", {}) or {}).get("game_processes", ["endfield", "starrail", "bluearchive", "arknights"])]
+    game_tokens = [t.lower() for t in (config.settings().get("doctor", {}) or {}).get("game_processes", ["endfield", "starrail", "bluearchive", "arknights", "azurpromilia"])]
     try:
         import psutil
 
@@ -440,6 +440,14 @@ def run_project_checks(key, spec=None):
             "group": "project", "name": "BetterGI:tasks",
             "status": "ok" if tasks > 0 else "warn",
             "detail": "enabled one-dragon tasks: {0}".format(tasks),
+        })
+    if key == "OK-AzurPromilia":
+        main_py = project_dir / "main.py"
+        cfg_py = project_dir / "src" / "config.py"
+        results.append({
+            "group": "project", "name": "OK-AzurPromilia:entry",
+            "status": "ok" if (main_py.is_file() and cfg_py.is_file()) else "fail",
+            "detail": "main.py={0} src/config.py={1}".format(main_py.is_file(), cfg_py.is_file()),
         })
     if spec.get("manage_emulator"):
         emu_cfg = ((config.settings().get("pre_run") or {}).get("emulator") or {})

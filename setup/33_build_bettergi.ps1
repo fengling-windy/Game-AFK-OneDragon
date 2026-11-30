@@ -1,7 +1,9 @@
+param([string]$ProjectDir = '', [string]$ProjectKey = '')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\_common.ps1"
 
-$proj = Join-Path $Root 'BetterGI'
+$proj = if ($ProjectDir) { $ProjectDir } else { Join-Path $Root 'BetterGI' }
+$targetKey = if ($ProjectKey) { $ProjectKey } else { 'BetterGI' }
 if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'BetterGI source missing, run 20_clone.ps1 first' }
 
 Write-Host '[BetterGI] checking .NET 8 desktop runtime...'
@@ -23,7 +25,7 @@ try {
 
     Write-Host '[BetterGI] linking config/log dirs...'
     Push-Location $Root
-    & (Join-Path $Root '.venv\Scripts\python.exe') (Join-Path $Root 'setup\config_tool.py') link --project BetterGI
+    & (Join-Path $Root '.venv\Scripts\python.exe') (Join-Path $Root 'setup\config_tool.py') link --project $targetKey
     Pop-Location
 
     Write-Host '[BetterGI] done: ' (Join-Path $proj 'publish\BetterGI.exe')

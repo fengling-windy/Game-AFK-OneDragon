@@ -24,6 +24,7 @@ Auto-AFK 的「项目配置」页面支持按需克隆并构建以下优秀社�
 | **MaaEnd** | AGPL-3.0 | https://github.com/MaaEnd/MaaEnd |
 | **ZenlessZoneZero-OneDragon（绝区零一条龙）** | GPL-3.0 | https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon |
 | **BetterGI（更好的原神）** | GPL-3.0 | https://github.com/babalae/better-genshin-impact |
+| **OK-AzurPromilia（蓝色星原：旅谣 / ok-ap）** | AGPL-3.0 | https://github.com/longer-sausage/OK-AzurPromilia |
 
 另外，窗口消失完成判定（`window_finish`）与历史运行耗时统计（`durations.jsonl`）思路借鉴了 [YukinoChan/Anigame-script-manager](https://github.com/yukikino001-ship-it/Anigame-script-manager)（GPL-3.0）。
 

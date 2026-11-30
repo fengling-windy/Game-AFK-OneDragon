@@ -4,17 +4,21 @@
 """
 
 import json
+import platform
+import re
+import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTime, QTimer, QUrl, Signal, qVersion
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QBoxLayout,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -27,15 +31,27 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import autostart, config, listval, numval
+from afk_core import autostart, config, listval, numval, project_ops
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
     HoverGlowCard,
     SubNavBar,
     current_theme,
+    current_ui_scale,
     enable_smooth_scroll,
+    normalize_ui_scale,
 )
+
+UI_SCALE_OPTIONS = [
+    ("85%（紧凑）", 0.85),
+    ("90%（偏小）", 0.90),
+    ("100%（默认）", 1.00),
+    ("110%（偏大）", 1.10),
+    ("125%（大）", 1.25),
+    ("140%（特大）", 1.40),
+    ("150%（超大）", 1.50),
+]
 
 POST_ACTION_LABELS = [
     ("none", "无操作"),
@@ -119,10 +135,16 @@ class SettingsPage(QWidget):
 
     changed = Signal()
     theme_changed = Signal(str)
+    ui_scale_changed = Signal(float)
     open_path_requested = Signal(object)
     reset_window_size_requested = Signal()
+    run_updates_requested = Signal()
+    run_mumu_updater_requested = Signal()
+    verify_patches_requested = Signal()
     _notify_test_done = Signal(bool, str)
     _cleanup_done = Signal(str)
+
+    REPO_URL = "https://github.com/fengling-windy/Auto-AFK"
 
     def __init__(self, log_fn=None, registry=None, advanced=None, bus=None, parent=None):
         super().__init__(parent)
@@ -152,6 +174,7 @@ class SettingsPage(QWidget):
 
         self.sub_nav = SubNavBar()
         self.sub_nav.current_changed.connect(self.select_section)
+        self.sub_nav.order_changed.connect(self._save_tab_order)
         outer.addWidget(self.sub_nav)
 
         self.pages = QStackedWidget()
@@ -159,6 +182,9 @@ class SettingsPage(QWidget):
 
         self._build_tabs()
         self._populate_from_settings(self._settings_snapshot)
+        saved_order = ((self._settings_snapshot.get("gui") or {}).get("settings_tab_order") or [])
+        if saved_order:
+            self.sub_nav.apply_order(saved_order)
         self.sub_nav.set_current("general", emit=False)
         self.pages.setCurrentIndex(0)
         self._loading = False
@@ -205,6 +231,29 @@ class SettingsPage(QWidget):
         theme_row.addWidget(self.theme_combo)
         theme_row.addStretch(1)
         self.appearance_card.body.addLayout(theme_row)
+
+        scale_row = QHBoxLayout()
+        scale_row.setSpacing(8)
+        scale_cap = QLabel("UI 大小")
+        scale_cap.setObjectName("hintLabel")
+        self.ui_scale_minus_btn = AnimatedButton("-", variant="mini")
+        self.ui_scale_minus_btn.setFixedWidth(28)
+        self.ui_scale_minus_btn.setToolTip("缩小界面比例")
+        self.ui_scale_minus_btn.clicked.connect(lambda: self._step_ui_scale(-1))
+        self.ui_scale_combo = QComboBox()
+        for label, val in UI_SCALE_OPTIONS:
+            self.ui_scale_combo.addItem(label, val)
+        self.ui_scale_combo.currentIndexChanged.connect(self._save_appearance)
+        self.ui_scale_plus_btn = AnimatedButton("+", variant="mini")
+        self.ui_scale_plus_btn.setFixedWidth(28)
+        self.ui_scale_plus_btn.setToolTip("放大界面比例")
+        self.ui_scale_plus_btn.clicked.connect(lambda: self._step_ui_scale(1))
+        scale_row.addWidget(scale_cap)
+        scale_row.addWidget(self.ui_scale_minus_btn)
+        scale_row.addWidget(self.ui_scale_combo)
+        scale_row.addWidget(self.ui_scale_plus_btn)
+        scale_row.addStretch(1)
+        self.appearance_card.body.addLayout(scale_row)
 
         bg_row = QHBoxLayout()
         bg_row.setSpacing(8)
@@ -472,6 +521,18 @@ class SettingsPage(QWidget):
         conc_row.addWidget(self.pre_run_concurrency)
         conc_row.addStretch(1)
         self.pre_run_card.body.addLayout(conc_row)
+
+        upd_actions_row = QHBoxLayout()
+        upd_actions_row.setSpacing(8)
+        self.update_all_btn = AnimatedButton("立即更新全部项目", variant="primary")
+        self.update_all_btn.setObjectName("primary")
+        self.update_all_btn.clicked.connect(self.run_updates_requested.emit)
+        self.update_mumu_btn = AnimatedButton("更新 MuMu 模拟器")
+        self.update_mumu_btn.clicked.connect(self.run_mumu_updater_requested.emit)
+        upd_actions_row.addWidget(self.update_all_btn)
+        upd_actions_row.addWidget(self.update_mumu_btn)
+        upd_actions_row.addStretch(1)
+        self.pre_run_card.body.addLayout(upd_actions_row)
         upd_tab.addWidget(self.pre_run_card)
 
         self.emulator_card = _SectionCard(
@@ -604,7 +665,7 @@ class SettingsPage(QWidget):
         self.notify_card.body.addWidget(params_cap)
         self.notify_params_edit = QPlainTextEdit()
         self.notify_params_edit.setFixedHeight(96)
-        mono = QFont("Cascadia Mono", 9)
+        mono = QFont("Cascadia Mono", 10)
         mono.setStyleHint(QFont.Monospace)
         self.notify_params_edit.setFont(mono)
         self.notify_params_edit.setPlaceholderText("{}")
@@ -678,6 +739,8 @@ class SettingsPage(QWidget):
         self.cleanup_now_btn = AnimatedButton("立即清理日志", variant="primary")
         self.cleanup_now_btn.setObjectName("primary")
         self.cleanup_now_btn.clicked.connect(self._on_cleanup_now_clicked)
+        self.verify_patches_btn = AnimatedButton("校验监测补丁")
+        self.verify_patches_btn.clicked.connect(self.verify_patches_requested.emit)
         self.open_logs_dir_btn = AnimatedButton("打开日志目录")
         self.open_logs_dir_btn.clicked.connect(lambda: self.open_path_requested.emit(config.LOGS_DIR))
         self.open_configs_dir_btn = AnimatedButton("打开配置目录")
@@ -685,6 +748,7 @@ class SettingsPage(QWidget):
         self.maint_status_label = QLabel("")
         self.maint_status_label.setObjectName("hintLabel")
         maint_row.addWidget(self.cleanup_now_btn)
+        maint_row.addWidget(self.verify_patches_btn)
         maint_row.addWidget(self.open_logs_dir_btn)
         maint_row.addWidget(self.open_configs_dir_btn)
         maint_row.addWidget(self.maint_status_label, 1)
@@ -723,6 +787,12 @@ class SettingsPage(QWidget):
             adv_tab.addWidget(empty_adv)
         adv_tab.addStretch(1)
 
+        # =====================================================================
+        # 7. 关于
+        # =====================================================================
+        about_tab = self._make_tab("about", "关于", "info")
+        self._build_about_tab(about_tab)
+
         self._responsive_rows = (
             bg_row,
             auto_row,
@@ -732,6 +802,7 @@ class SettingsPage(QWidget):
             done_row,
             chain_row,
             post_row,
+            upd_actions_row,
             emu_checks_row,
             emu_num_row,
             emu_main_row,
@@ -741,6 +812,168 @@ class SettingsPage(QWidget):
             hk_row,
             maint_row,
         )
+
+    @staticmethod
+    def _read_app_version():
+        toml_path = config.ROOT / "pyproject.toml"
+        if toml_path.is_file():
+            try:
+                text = toml_path.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.M)
+                if m:
+                    return m.group(1).strip()
+            except OSError:
+                pass
+        return "2.0.0"
+
+    def _build_about_tab(self, parent_layout):
+        version = self._read_app_version()
+        self.about_app_card = _SectionCard(
+            "关于 Auto-AFK",
+            "面向多游戏自动化脚本的统一桌面编排器：调度、实时监控、自动修复、错误取证与一键挂机。",
+        )
+        hero = QHBoxLayout()
+        hero.setSpacing(14)
+        self._about_logo = QLabel()
+        self._about_logo.setFixedSize(48, 48)
+        self._refresh_about_logo()
+        hero.addWidget(self._about_logo, 0, Qt.AlignTop)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(4)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        name_lbl = QLabel("Auto-AFK")
+        name_lbl.setObjectName("stageHeroTitle")
+        ver_pill = QLabel("v" + version)
+        ver_pill.setObjectName("configPill")
+        lic_pill = QLabel("GPL-3.0")
+        lic_pill.setObjectName("configPill")
+        author_pill = QLabel("作者：fengling-windy")
+        author_pill.setObjectName("configPill")
+        for w in (name_lbl, ver_pill, lic_pill, author_pill):
+            title_row.addWidget(w)
+        title_row.addStretch(1)
+        info_col.addLayout(title_row)
+
+        desc_lbl = QLabel(
+            "开源协议：GNU General Public License v3.0 (GPL-3.0)。"
+            "支持串行 / 上下并行任务流、同项目多配置、自检诊断与错误报告打包。"
+        )
+        desc_lbl.setObjectName("cardDetail")
+        desc_lbl.setWordWrap(True)
+        info_col.addWidget(desc_lbl)
+        hero.addLayout(info_col, 1)
+        self.about_app_card.body.addLayout(hero)
+
+        link_row = QHBoxLayout()
+        link_row.setSpacing(8)
+        repo_btn = AnimatedButton("GitHub 仓库", variant="primary")
+        repo_btn.setObjectName("primary")
+        repo_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.REPO_URL)))
+        rel_btn = AnimatedButton("Releases 发布页")
+        rel_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.REPO_URL + "/releases")))
+        iss_btn = AnimatedButton("反馈 Issues")
+        iss_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.REPO_URL + "/issues")))
+        lic_btn = AnimatedButton("查看 LICENSE")
+        lic_btn.clicked.connect(lambda: self.open_path_requested.emit(config.ROOT / "LICENSE"))
+        notices_btn = AnimatedButton("第三方致谢")
+        notices_btn.clicked.connect(lambda: self.open_path_requested.emit(config.ROOT / "THIRD_PARTY_NOTICES.md"))
+        for b in (repo_btn, rel_btn, iss_btn, lic_btn, notices_btn):
+            link_row.addWidget(b)
+        link_row.addStretch(1)
+        self.about_app_card.body.addLayout(link_row)
+        parent_layout.addWidget(self.about_app_card)
+
+        self.about_env_card = _SectionCard(
+            "运行环境与路径",
+            "排查问题或反馈 Bug 时可对照以下本地环境信息。",
+        )
+        try:
+            import PySide6
+
+            pyside_ver = getattr(PySide6, "__version__", "-")
+        except Exception:
+            pyside_ver = "-"
+        env_grid = QGridLayout()
+        env_grid.setHorizontalSpacing(14)
+        env_grid.setVerticalSpacing(6)
+        env_grid.setColumnStretch(1, 1)
+        env_rows = [
+            ("应用版本", version),
+            ("Python 版本", sys.version.split()[0]),
+            ("GUI 框架", "PySide6 {0} / Qt {1}".format(pyside_ver, qVersion())),
+            ("操作系统", platform.platform()),
+            ("安装目录", str(config.ROOT)),
+            ("配置目录", str(config.ROOT / "configs")),
+        ]
+        for r_idx, (cap_text, val_text) in enumerate(env_rows):
+            cap = QLabel(cap_text)
+            cap.setObjectName("hintLabel")
+            cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            cap.setFixedWidth(96)
+            val = QLabel(val_text)
+            val.setObjectName("cardDetail")
+            val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            val.setWordWrap(True)
+            env_grid.addWidget(cap, r_idx, 0)
+            env_grid.addWidget(val, r_idx, 1)
+        self.about_env_card.body.addLayout(env_grid)
+        parent_layout.addWidget(self.about_env_card)
+
+        self.about_credits_card = _SectionCard(
+            "支持的上游开源项目与致谢",
+            "各挂机项目按其原作者协议独立下载与运行，不包含在 Auto-AFK 发行包源码中。",
+        )
+        for item in project_ops.SUPPORTED_PROJECTS:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            dot = QLabel("●")
+            dot.setStyleSheet("color: {0}; font-size: 12px;".format(themes.project_fallback_color(current_theme(), item["key"])))
+            name_lbl = QLabel(str(item["display_name"]))
+            name_lbl.setObjectName("cardDetail")
+            repo_link = AnimatedButton(item["repo"], variant="mini")
+            url = "https://github.com/" + str(item["repo"]).strip("/")
+            repo_link.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+            row.addWidget(dot)
+            row.addWidget(name_lbl, 1)
+            row.addWidget(repo_link)
+            self.about_credits_card.body.addLayout(row)
+        ack = QLabel("部分完成判定与耗时统计思路借鉴自 Anigame-script-manager (GPL-3.0)。")
+        ack.setObjectName("hintLabel")
+        ack.setWordWrap(True)
+        self.about_credits_card.body.addWidget(ack)
+        parent_layout.addWidget(self.about_credits_card)
+        parent_layout.addStretch(1)
+
+    def _refresh_about_logo(self):
+        lbl = getattr(self, "_about_logo", None)
+        if lbl is None:
+            return
+        try:
+            from gui.main import make_icon
+
+            lbl.setPixmap(make_icon().pixmap(48, 48))
+        except Exception:
+            pass
+
+    def _save_tab_order(self, order):
+        if self._loading:
+            return
+        cleaned = [str(k) for k in (order or []) if k]
+
+        def mutate(settings):
+            gui_cfg = settings.setdefault("gui", {})
+            gui_cfg["settings_tab_order"] = cleaned
+
+        self._mutate_settings(mutate)
+
+    def set_action_busy(self, kind, busy):
+        """任务运行期间禁用设置的对应动作按钮，防止并发触发。"""
+        if kind == "update":
+            for btn in (getattr(self, "update_all_btn", None), getattr(self, "update_mumu_btn", None)):
+                if btn is not None:
+                    btn.setEnabled(not busy)
 
     def _make_exe_row(self, label, placeholder):
         row = QHBoxLayout()
@@ -796,10 +1029,18 @@ class SettingsPage(QWidget):
             "repair_notify": "shield",
             "maintenance": "file",
             "advanced": "tools",
+            "about": "info",
         }
         col = themes.icon_color(theme, subtle=True)
         for key, icon_name in icon_map.items():
             self.sub_nav.set_tab_icon(key, icons.make(icon_name, col, 14))
+        self.sub_nav.refresh_scale()
+        mono = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
+        mono.setStyleHint(QFont.Monospace)
+        for edit in (getattr(self, "notify_params_edit", None), getattr(self, "stats_view", None)):
+            if edit is not None:
+                edit.setFont(mono)
+        self._refresh_about_logo()
         for btn in self.findChildren(AnimatedButton):
             btn.set_variant(btn.variant_name)
 
@@ -908,6 +1149,9 @@ class SettingsPage(QWidget):
         self.report_dedupe_spin.setValue(
             _as_int(settings.get("report_dedupe_hours", 20), 20, 0, 168, what="report_dedupe_hours")
         )
+        saved_order = list(gui_cfg.get("settings_tab_order") or [])
+        if saved_order:
+            self.sub_nav.apply_order(saved_order)
         self._refresh_stats()
 
     # -- 防抖保存公共引擎 -----------------------------------------------------
@@ -955,31 +1199,56 @@ class SettingsPage(QWidget):
         self.theme_combo.blockSignals(True)
         self.theme_combo.setCurrentIndex(max(0, idx))
         self.theme_combo.blockSignals(False)
+
+        ui_scale = normalize_ui_scale(gui_cfg.get("ui_scale", 1.0))
+        best_idx = min(
+            range(self.ui_scale_combo.count()),
+            key=lambda i: abs(float(self.ui_scale_combo.itemData(i)) - ui_scale),
+        )
+        self.ui_scale_combo.blockSignals(True)
+        self.ui_scale_combo.setCurrentIndex(best_idx)
+        self.ui_scale_combo.blockSignals(False)
+        self._sync_scale_step_buttons()
+
         self.bg_edit.setText(str(gui_cfg.get("background_image") or ""))
         opacity = _as_int(gui_cfg.get("background_opacity", 100), 100, 0, 100, what="gui.background_opacity")
         self.bg_opacity.blockSignals(True)
         self.bg_opacity.setValue(opacity)
         self.bg_opacity.blockSignals(False)
 
+    def _sync_scale_step_buttons(self):
+        idx = self.ui_scale_combo.currentIndex()
+        self.ui_scale_minus_btn.setEnabled(idx > 0)
+        self.ui_scale_plus_btn.setEnabled(idx < self.ui_scale_combo.count() - 1)
+
+    def _step_ui_scale(self, delta):
+        idx = max(0, min(self.ui_scale_combo.count() - 1, self.ui_scale_combo.currentIndex() + int(delta)))
+        if idx != self.ui_scale_combo.currentIndex():
+            self.ui_scale_combo.setCurrentIndex(idx)
+
     def _save_appearance(self, *_):
         if self._loading:
             return
         theme = str(self.theme_combo.currentData() or themes.DEFAULT_THEME)
+        ui_scale = normalize_ui_scale(self.ui_scale_combo.currentData())
         image = self.bg_edit.text().strip()
         opacity = int(self.bg_opacity.value())
+        self._sync_scale_step_buttons()
 
         def mutate(settings):
             gui_cfg = settings.setdefault("gui", {})
             gui_cfg["theme"] = theme
+            gui_cfg["ui_scale"] = ui_scale
             gui_cfg["background_image"] = image
             gui_cfg["background_opacity"] = opacity
 
         self._mutate_settings(mutate)
         self.theme_changed.emit(theme)
+        self.ui_scale_changed.emit(ui_scale)
         self._log(
             "core", "info",
-            "外观已保存：主题 {0}，背景图 {1}（不透明度 {2}%）".format(
-                themes.THEME_LABELS.get(theme, theme), image or "无", opacity
+            "外观已保存：主题 {0}，UI 大小 {1}%，背景图 {2}（不透明度 {3}%）".format(
+                themes.THEME_LABELS.get(theme, theme), int(round(ui_scale * 100)), image or "无", opacity
             ),
         )
 

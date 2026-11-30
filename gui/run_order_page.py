@@ -74,7 +74,7 @@ class RunOrderPage(QWidget):
         title_col.setSpacing(2)
         title = QLabel("运行顺序")
         title.setObjectName("sectionTitleCard")
-        hint = QLabel("按住卡片任意区域拖动调整执行先后；点相邻卡片「并行」同时运行；可为同一项目添加多个不同配置的任务。")
+        hint = QLabel("按住卡片任意区域拖动调整执行先后；点相邻卡片「并行」将上下合并同时运行，箭头表示先后顺序。")
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
         title_col.addWidget(title)
@@ -97,7 +97,7 @@ class RunOrderPage(QWidget):
         bar_layout.addLayout(add_box)
         outer.addWidget(bar)
 
-        self.cards_host = FlowHost(h_spacing=20, v_spacing=12, vertical_center=True)
+        self.cards_host = FlowHost(h_spacing=48, v_spacing=24, vertical_center=True)
         self.links = ParallelLinks(self.cards_host)
         self.links.set_color(links_color())
         self.cards_host.set_anim_step_hook(self.links.update)
@@ -123,7 +123,7 @@ class RunOrderPage(QWidget):
         self.add_project_combo.blockSignals(True)
         self.add_project_combo.clear()
         for key, spec in projects.items():
-            short = str((spec or {}).get("display_name", key)).split("（")[0]
+            short = project_ops.project_nav_name(key, spec)
             self.add_project_combo.addItem(short, key)
         idx = self.add_project_combo.findData(current)
         self.add_project_combo.setCurrentIndex(max(0, idx))
@@ -160,6 +160,7 @@ class RunOrderPage(QWidget):
             current_config=task.get("config", ""),
             on_config_change=self._on_config_change,
             base_project=proj,
+            parent=self.cards_host,
         )
         card.drag_started.connect(self._on_card_drag_started)
         card.drag_moved.connect(self._on_card_drag_moved)
@@ -273,8 +274,8 @@ class RunOrderPage(QWidget):
             return abs(visible.index(first) - visible.index(second)) == 1
         return False
 
-    def parallel_groups(self):
-        visible = self.visible_card_keys()
+    def parallel_groups(self, order_keys=None):
+        visible = list(order_keys) if order_keys is not None else self.visible_card_keys()
         visible_set = set(visible)
         groups = []
         claimed = set()
@@ -290,6 +291,34 @@ class RunOrderPage(QWidget):
             claimed |= set(members)
             groups.append(sorted(members, key=visible.index))
         return groups
+
+    def _build_step_columns(self, order_widgets=None):
+        """把当前有序卡片按并行组归并为步骤列：并行卡同列上下排，串行卡各占一列。"""
+        widgets = (
+            list(order_widgets)
+            if order_widgets is not None
+            else [w for w in self.cards_host.ordered_widgets() if hasattr(w, "key")]
+        )
+        keys = [w.key for w in widgets]
+        groups = self.parallel_groups(order_keys=keys)
+        group_by_head = {}
+        in_group = set()
+        for g in groups:
+            if len(g) >= 2:
+                group_by_head[g[0]] = g
+                in_group.update(g)
+        by_key = {w.key: w for w in widgets}
+        steps = []
+        for w in widgets:
+            k = w.key
+            if k in in_group:
+                if k in group_by_head:
+                    cols = [by_key[m] for m in group_by_head[k] if m in by_key]
+                    if cols:
+                        steps.append(cols)
+            else:
+                steps.append([w])
+        return steps, groups
 
     def _write_parallel_blocks(self, log_text=None):
         blocks = [list(b) for b in self._parallel_blocks if len(b) >= 2]
@@ -352,9 +381,10 @@ class RunOrderPage(QWidget):
                 target.sort(key=lambda k: visible.index(k) if k in visible else 999)
             self._parallel_pending = None
             self._write_parallel_blocks(
-                log_text="并行：{0} 与 {1} 将同时运行".format(pending, key)
+                log_text="并行：{0} 与 {1} 将上下合并同时运行".format(pending, key)
             )
-            self._sync_parallel_state()
+            self._sync_parallel_state(animate=True)
+            self._sync_cards_height()
             return
 
         if pending is None:
@@ -366,7 +396,8 @@ class RunOrderPage(QWidget):
                     self._parallel_pending = None
                     self._write_parallel_blocks(log_text="取消并行：{0}".format(key))
                     self._prune_parallel_blocks()
-                    self._sync_parallel_state()
+                    self._sync_parallel_state(animate=True)
+                    self._sync_cards_height()
                     return
             self._parallel_pending = key
             self._sync_parallel_state()
@@ -375,17 +406,23 @@ class RunOrderPage(QWidget):
         self._parallel_pending = None
         self._sync_parallel_state()
 
-    def _sync_parallel_state(self):
-        groups = self.parallel_groups()
+    def _sync_parallel_state(self, animate=False, order_widgets=None, apply_layout=True):
+        steps, groups = self._build_step_columns(order_widgets=order_widgets)
         member_of = {}
         for block in groups:
             for key in block:
                 member_of[key] = block
         for key, card in self.cards.items():
             card.set_parallel(key in member_of, pending=(self._parallel_pending == key))
+        if apply_layout:
+            if order_widgets is not None:
+                self.cards_host.set_order_and_columns(order_widgets, steps, animate=animate)
+            else:
+                self.cards_host.set_column_groups(steps, animate=animate)
         self.links.setGeometry(self.cards_host.rect())
         widgets = [[self.cards.get(k) for k in block] for block in groups]
         active = [self.cards[self._parallel_pending]] if self._parallel_pending in self.cards else []
+        self.links.set_steps(steps)
         self.links.set_groups(widgets, active=active)
         self.links.raise_()
 
@@ -398,7 +435,9 @@ class RunOrderPage(QWidget):
         self._drag_grab = None
         add_shadow(card, color="#000000", alpha=55, blur=24, dy=8)
         self.cards_host.set_floating(card)
+        self.links.raise_()
         card.raise_()
+        self.links.update()
 
     def _grab_offset(self, card, pos):
         if self._drag_grab is not None:
@@ -419,7 +458,11 @@ class RunOrderPage(QWidget):
         y = max(0, min(pos.y() - grab.y(), max(0, self.cards_host.height() - moving.height())))
         if moving.pos() != QPoint(x, y):
             moving.move(x, y)
-        moving.raise_()
+            self.links.raise_()
+            moving.raise_()
+            self.links.update()
+        else:
+            moving.raise_()
 
         order = [w for w in self.cards_host.ordered_widgets() if hasattr(w, "key")]
         slots = self.cards_host.slot_rects()
@@ -438,15 +481,15 @@ class RunOrderPage(QWidget):
         order.remove(moving)
         order.insert(max(0, min(target_index, len(order))), moving)
         self.cards_host.animate_next_layout()
-        self.cards_host.set_order(order)
-        self._sync_parallel_state()
+        self._sync_parallel_state(animate=True, order_widgets=order, apply_layout=True)
+        self.links.raise_()
         moving.raise_()
+        self.links.update()
 
     def _on_card_drag_finished(self, key):
         card = self.cards.get(key)
         if card is not None:
             card.setGraphicsEffect(None)
-        self.cards_host.clear_floating(animate=True)
         self._drag_grab = None
         self._drag_key = None
 
@@ -457,8 +500,10 @@ class RunOrderPage(QWidget):
         ]
         project_ops.save_tasks(self._tasks, self._registry_getter())
         self._prune_parallel_blocks()
-        self._sync_parallel_state()
+        self.cards_host._flow.clear_floating()
+        self._sync_parallel_state(animate=True)
         self._sync_cards_height()
+        self.links.update()
         self._log("core", "info", "运行顺序已更新：{0}".format(" → ".join(keys)))
         self.order_changed.emit()
 

@@ -55,8 +55,8 @@ class IdlePromptDialog(QDialog):
 
         title = QLabel("电脑已空闲，是否开始挂机？")
         title_font = QFont("Microsoft YaHei UI")
-        title_font.setPixelSize(17)
-        title_font.setWeight(QFont.DemiBold)
+        title_font.setPixelSize(18)
+        title_font.setWeight(QFont.Bold)
         title.setFont(title_font)
         outer.addWidget(title)
 

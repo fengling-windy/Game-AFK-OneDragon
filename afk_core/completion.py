@@ -29,6 +29,63 @@ def marker_path():
     return Path(config.LOGS_DIR) / "last_chain_success.json"
 
 
+def daily_tasks_path():
+    return Path(config.LOGS_DIR) / "daily_completed.json"
+
+
+def _load_daily_tasks_raw():
+    try:
+        path = daily_tasks_path()
+        if not path.exists():
+            return None
+        data = json.loads(config.read_text(path))
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        log.warning("read daily completed tasks failed: %s: %s", type(exc).__name__, exc)
+        return None
+
+
+def mark_task_success(task_id, when=None):
+    """记录单个任务/项目今日已完成，避免同一天后续链重复执行已完成任务。"""
+    key = str(task_id or "").strip()
+    if not key:
+        return None
+    today = _today()
+    ts = float(when if when is not None else time.time())
+    try:
+        path = daily_tasks_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _LOCK:
+            data = _load_daily_tasks_raw()
+            if not data or str(data.get("date") or "") != today:
+                tasks = {}
+            else:
+                raw_tasks = data.get("tasks")
+                tasks = dict(raw_tasks) if isinstance(raw_tasks, dict) else {}
+            tasks[key] = {"ts": ts}
+            payload = {"date": today, "tasks": tasks}
+            config.write_text_atomic(
+                path, json.dumps(payload, ensure_ascii=False, indent=2)
+            )
+    except Exception as exc:
+        log.warning("write daily completed task failed: %s: %s", type(exc).__name__, exc)
+        return None
+    return payload
+
+
+def completed_tasks_today():
+    """返回今日已完成过的任务 ID 集合（跨天自动清空）。"""
+    data = _load_daily_tasks_raw()
+    if not data or str(data.get("date") or "") != _today():
+        return set()
+    raw_tasks = data.get("tasks")
+    if isinstance(raw_tasks, dict):
+        return {str(k) for k in raw_tasks.keys() if str(k).strip()}
+    if isinstance(raw_tasks, list):
+        return {str(k) for k in raw_tasks if str(k).strip()}
+    return set()
+
+
 def _today(local=True):
     if local:
         return time.strftime("%Y-%m-%d", time.localtime())
@@ -80,14 +137,16 @@ def load_marker():
 
 def clear():
     """清除标记（GUI/CLI 提供「今天还没完成，恢复自动挂机」时用）。"""
-    try:
-        marker_path().unlink(missing_ok=True)
-        _CACHE["key"] = None
-        _CACHE["value"] = False
-        return True
-    except Exception as exc:
-        log.warning("clear chain success marker failed: %s: %s", type(exc).__name__, exc)
-        return False
+    ok = True
+    for target in (marker_path(), daily_tasks_path()):
+        try:
+            target.unlink(missing_ok=True)
+        except Exception as exc:
+            log.warning("clear completion marker %s failed: %s: %s", target.name, type(exc).__name__, exc)
+            ok = False
+    _CACHE["key"] = None
+    _CACHE["value"] = False
+    return ok
 
 
 def completed_today():
@@ -131,6 +190,7 @@ def completion_info():
         "marker_date": (data or {}).get("date") or "",
         "marker_ts": (data or {}).get("ts"),
         "marker_projects": (data or {}).get("projects") or [],
+        "completed_tasks_today": sorted(completed_tasks_today()),
         "today": today,
         "path": str(marker_path()),
     }

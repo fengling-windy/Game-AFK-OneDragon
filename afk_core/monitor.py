@@ -81,7 +81,16 @@ class RunWatcher:
     def hang_seconds(self):
         return time.time() - self.last_activity
 
-    def classify(self, exit_code, stopped=False, hang=False, require_finish=False, min_runtime_sec=0, runtime=None):
+    def classify(
+        self,
+        exit_code,
+        stopped=False,
+        hang=False,
+        require_finish=False,
+        min_runtime_sec=0,
+        runtime=None,
+        allow_nonzero_on_finish=False,
+    ):
         self.fail_reason = ""
         if stopped:
             return "stopped"
@@ -95,8 +104,13 @@ class RunWatcher:
             self.fail_reason = "error pattern matched: {0}".format(self.error_messages[-1][:300])
             return "failed"
         if exit_code != 0:
-            self.fail_reason = "non-zero exit code: {0}".format(exit_code)
-            return "failed"
+            if allow_nonzero_on_finish and self.finish_hit:
+                self._record_warn(
+                    "process exited with code {0} after finish marker (treated as success)".format(exit_code)
+                )
+            else:
+                self.fail_reason = "non-zero exit code: {0}".format(exit_code)
+                return "failed"
         if min_runtime_sec and runtime is not None and runtime < min_runtime_sec and not self.finish_hit:
             self.fail_reason = "exited after {0:.1f}s (< {1}s) without finish marker".format(runtime, min_runtime_sec)
             return "failed"
