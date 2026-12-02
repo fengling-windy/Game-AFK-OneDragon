@@ -1,4 +1,4 @@
-# Auto-AFK — 多游戏自动化一键挂机编排器
+# Game-AFK-OneDragon — 多游戏自动化一键挂机编排器
 
 [![Release](https://img.shields.io/github/v/release/fengling-windy/Auto-AFK?display_name=tag&color=3d7dfa)](https://github.com/fengling-windy/Auto-AFK/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
@@ -6,7 +6,7 @@
 [![GUI: PySide6](https://img.shields.io/badge/GUI-PySide6-41CD52.svg)](requirements.txt)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#安装方式)
 
-**Auto-AFK** 是一个面向多游戏自动化脚本的统一桌面编排器与无人值守运行守护工具：将 **March7thAssistant**、**BAAH**、**MaaEnd**、**绝区零一条龙**、**BetterGI**、**OK-AzurPromilia（蓝色星原：旅谣）** 等自动化项目整合在同一套调度、监控、自动修复、错误打包与现代极简 PySide6 桌面端中。
+**Game-AFK-OneDragon** 是一个面向多游戏自动化脚本的统一桌面编排器与无人值守运行守护工具：将 **March7thAssistant**、**BAAH**、**MaaEnd**、**绝区零一条龙**、**BetterGI**、**OK-AzurPromilia（蓝色星原：旅谣）** 等自动化项目整合在同一套调度、监控、自动修复、错误打包与现代极简 PySide6 桌面端中。
 
 ---
 
@@ -47,9 +47,9 @@
 
 ### 方式一：下载 Windows `.exe` 安装包 / 绿色便携版（推荐）
 1. 前往 [GitHub Releases](https://github.com/fengling-windy/Auto-AFK/releases) 下载最新版本的：
-   - **`Auto-AFK-Setup-vX.Y.Z.exe`**：标准 Windows 安装向导，支持用户目录安装、桌面/开始菜单快捷方式及完整卸载；升级安装时自动保留 `configs\core\` 已有配置。
-   - **`Auto-AFK-vX.Y.Z-win64-portable.zip`**：解压即可运行的便携版。
-2. 打开 Auto-AFK 后，切到左侧「**项目配置**」页，在顶部右侧下拉框选择需要使用的项目点击「**安装项目**」完成对应脚本的拉取与构建。
+   - **`Game-AFK-OneDragon-Setup-vX.Y.Z.exe`**：标准 Windows 安装向导，支持用户目录安装、桌面/开始菜单快捷方式及完整卸载；升级安装时自动保留 `configs\core\` 已有配置。
+   - **`Game-AFK-OneDragon-vX.Y.Z-win64-portable.zip`**：解压即可运行的便携版。
+2. 打开 Game-AFK-OneDragon 后，切到左侧「**项目配置**」页，在顶部右侧下拉框选择需要使用的项目点击「**安装项目**」完成对应脚本的拉取与构建。
 
 ### 方式二：从源码运行（开发者 / 进阶用户）
 

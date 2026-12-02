@@ -44,7 +44,7 @@ class IdlePromptDialog(QDialog):
         self._remaining = max(0, int(prompt_sec))
         self._total = max(1, int(prompt_sec)) if prompt_sec else 1
 
-        self.setWindowTitle("Auto-AFK 空闲自动挂机")
+        self.setWindowTitle("Game-AFK-OneDragon 空闲自动挂机")
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.setModal(True)
         self.setMinimumWidth(460)

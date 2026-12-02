@@ -486,7 +486,7 @@ class NavRail(QWidget):
     navigate = Signal(str)
     collapsed_changed = Signal(bool)
 
-    def __init__(self, title="Auto-AFK", parent=None):
+    def __init__(self, title="Game-AFK-OneDragon", parent=None):
         super().__init__(parent)
         self.setObjectName("sidebar")
         self._ui_scale = current_ui_scale()

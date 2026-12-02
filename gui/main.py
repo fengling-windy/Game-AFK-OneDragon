@@ -293,7 +293,7 @@ class MainWindow(QMainWindow):
         self._applied_theme = self._active_theme()
         self._applied_ui_scale = normalize_ui_scale((self.settings.get("gui") or {}).get("ui_scale", 1.0))
         self.project_colors = _theme_project_colors(custom_colors, self._applied_theme)
-        self.setWindowTitle("Auto-AFK 一键挂机")
+        self.setWindowTitle("Game-AFK-OneDragon 一键挂机")
         # 默认尺寸按屏幕可用区域收敛：写死 1360x900 在 1366x768 的笔记本上
         # 会矮出屏幕 132px（窗口底边压到任务栏以下，底部按钮点不到），
         # 1280x720/1920x1080+缩放 125% 的机器上同样越界。
@@ -1473,7 +1473,7 @@ class MainWindow(QMainWindow):
             if event.get("kind") == "post_action" and (event.get("data") or {}).get("action") == "exit":
                 if ui_visible:
                     by_project.setdefault(CORE_KEY, []).append(
-                        self._log_html("core", "info", "结束后操作：关闭 Auto-AFK")
+                        self._log_html("core", "info", "结束后操作：关闭 Game-AFK-OneDragon")
                     )
                 QTimer.singleShot(800, self, self._quit)
                 continue
@@ -2177,7 +2177,7 @@ class MainWindow(QMainWindow):
             detail = "挂机链正在运行（项目还没有真正启动）"
         choice = QMessageBox.question(
             self,
-            "退出 Auto-AFK",
+            "退出 Game-AFK-OneDragon",
             "{0}\n\n退出会把它们一起停掉，确定退出吗？".format(detail),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
@@ -2188,7 +2188,7 @@ class MainWindow(QMainWindow):
         if (self.settings.get("gui", {}) or {}).get("minimize_to_tray", False):
             event.ignore()
             self.hide()
-            self.tray.showMessage("Auto-AFK", "已最小化到托盘", QSystemTrayIcon.Information, 2000)
+            self.tray.showMessage("Game-AFK-OneDragon", "已最小化到托盘", QSystemTrayIcon.Information, 2000)
             return
         # 历史缺陷：关窗口无条件 _quit()，正在挂的项目被一声不响地杀掉，
         # 尤其是 minimize_to_tray 关掉之后，用户以为只是关个界面。
@@ -2246,7 +2246,7 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     window = MainWindow()
     if window.start_in_tray:
-        window.tray.showMessage("Auto-AFK", "已在托盘启动，自动挂机进行中", QSystemTrayIcon.Information, 3000)
+        window.tray.showMessage("Game-AFK-OneDragon", "已在托盘启动，自动挂机进行中", QSystemTrayIcon.Information, 3000)
     else:
         window.show()
         _force_show(window)

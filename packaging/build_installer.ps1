@@ -20,8 +20,8 @@ try {
     Write-Host "[pack] 2/4 run PyInstaller (--onedir)..."
     & $py -m PyInstaller --noconfirm --clean packaging\Auto-AFK.spec
     if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
-    if (-not (Test-Path (Join-Path $Root "dist\Auto-AFK\Auto-AFK.exe"))) {
-        throw "dist\Auto-AFK\Auto-AFK.exe was not produced"
+    if (-not (Test-Path (Join-Path $Root "dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe"))) {
+        throw "dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe was not produced"
     }
 
     $outDir = Join-Path $PSScriptRoot "output"
@@ -31,7 +31,7 @@ try {
     $stage = Join-Path $outDir "portable_stage"
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
-    Copy-Item (Join-Path $Root "dist\Auto-AFK\*") $stage -Recurse -Force
+    Copy-Item (Join-Path $Root "dist\Game-AFK-OneDragon\*") $stage -Recurse -Force
     New-Item -ItemType Directory -Force -Path (Join-Path $stage "configs\core") | Out-Null
     Copy-Item (Join-Path $Root "configs\core\*.yaml") (Join-Path $stage "configs\core") -Force
     foreach ($dir in @("monitor_kit", "setup", "tools")) {
@@ -43,7 +43,7 @@ try {
             Copy-Item (Join-Path $Root $f) $stage -Force
         }
     }
-    $zipPath = Join-Path $outDir ("Auto-AFK-v{0}-win64-portable.zip" -f $Version)
+    $zipPath = Join-Path $outDir ("Game-AFK-OneDragon-v{0}-win64-portable.zip" -f $Version)
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
     Remove-Item $stage -Recurse -Force

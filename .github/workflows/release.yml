@@ -49,12 +49,12 @@ jobs:
           python -c "import setup.create_shortcuts as s; p = s.create_icon(); assert p, 'icon generation failed'"
           python -c "from afk_core import config, project_ops, doctor, report; from gui import spring, themes; print('smoke imports ok')"
 
-      - name: Build Auto-AFK.exe with PyInstaller
+      - name: Build Game-AFK-OneDragon.exe with PyInstaller
         shell: pwsh
         run: |
           pyinstaller --noconfirm --clean packaging\Auto-AFK.spec
-          if (-not (Test-Path dist\Auto-AFK\Auto-AFK.exe)) {
-            throw "dist\Auto-AFK\Auto-AFK.exe missing"
+          if (-not (Test-Path dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe)) {
+            throw "dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe missing"
           }
 
       - name: Build Windows Installer (.exe) and Portable ZIP
@@ -82,7 +82,7 @@ jobs:
           $stage = "packaging\output\portable_stage"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "dist\Auto-AFK\*" $stage -Recurse -Force
+          Copy-Item "dist\Game-AFK-OneDragon\*" $stage -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$stage\configs\core" | Out-Null
           Copy-Item "configs\core\*.yaml" "$stage\configs\core" -Force
           foreach ($dir in @("monitor_kit", "setup", "tools")) {
@@ -92,7 +92,7 @@ jobs:
           foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Auto-AFK.bat", "Auto-AFK-Admin.bat", "Auto-AFK-CLI.bat", "一键挂机.bat")) {
             if (Test-Path $f) { Copy-Item $f $stage -Force }
           }
-          Compress-Archive -Path "$stage\*" -DestinationPath "packaging\output\Auto-AFK-v$env:APP_VERSION-win64-portable.zip" -CompressionLevel Optimal
+          Compress-Archive -Path "$stage\*" -DestinationPath "packaging\output\Game-AFK-OneDragon-v$env:APP_VERSION-win64-portable.zip" -CompressionLevel Optimal
           Remove-Item $stage -Recurse -Force
 
           $files = Get-ChildItem packaging\output -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' }
@@ -106,16 +106,16 @@ jobs:
       - name: Upload installer & portable build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Auto-AFK-v${{ env.APP_VERSION }}-windows
+          name: Game-AFK-OneDragon-v${{ env.APP_VERSION }}-windows
           path: packaging/output/*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: Auto-AFK ${{ github.ref_name }}
+          name: Game-AFK-OneDragon ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            packaging/output/Auto-AFK-Setup-*.exe
-            packaging/output/Auto-AFK-*-portable.zip
+            packaging/output/Game-AFK-OneDragon-Setup-*.exe
+            packaging/output/Game-AFK-OneDragon-*-portable.zip
             packaging/output/SHA256SUMS.txt

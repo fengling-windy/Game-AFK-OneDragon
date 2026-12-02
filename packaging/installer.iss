@@ -2,10 +2,10 @@
   #define AppVersion "2.1.0"
 #endif
 
-#define AppName "Auto-AFK"
+#define AppName "Game-AFK-OneDragon"
 #define AppPublisher "fengling-windy"
 #define AppURL "https://github.com/fengling-windy/Auto-AFK"
-#define AppExeName "Auto-AFK.exe"
+#define AppExeName "Game-AFK-OneDragon.exe"
 
 [Setup]
 AppId={{8E2D7D3F-5A18-4D9E-B1F6-4F92C19E7B20}
@@ -21,7 +21,7 @@ DefaultGroupName={#AppName}
 AllowNoIcons=yes
 LicenseFile=..\LICENSE
 OutputDir=output
-OutputBaseFilename=Auto-AFK-Setup-v{#AppVersion}
+OutputBaseFilename=Game-AFK-OneDragon-Setup-v{#AppVersion}
 SetupIconFile=..\gui\afk.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/ultra64
@@ -40,8 +40,8 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut (Auto-AFK)"; GroupDescription: "Additional icons:"; Flags: unchecked
-Name: "desktopadmin"; Description: "Create an administrator desktop shortcut (Auto-AFK Admin)"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut (Game-AFK-OneDragon)"; GroupDescription: "Additional icons:"; Flags: unchecked
+Name: "desktopadmin"; Description: "Create an administrator desktop shortcut (Game-AFK-OneDragon Admin)"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Dirs]
 Name: "{app}\logs"
@@ -49,7 +49,7 @@ Name: "{app}\configs\core"
 
 [Files]
 ; PyInstaller 主程序目录
-Source: "..\dist\Auto-AFK\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\Game-AFK-OneDragon\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; 开源协议与文档
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -71,12 +71,12 @@ Source: "..\Auto-AFK-CLI.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\一键挂机.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Auto-AFK"; Filename: "{app}\{#AppExeName}"
-Name: "{group}\Auto-AFK (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"
-Name: "{group}\Auto-AFK (Auto-Run Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin_autorun.vbs"""; IconFilename: "{app}\{#AppExeName}"
-Name: "{group}\Uninstall Auto-AFK"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Auto-AFK"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
-Name: "{autodesktop}\Auto-AFK (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopadmin
+Name: "{group}\Game-AFK-OneDragon"; Filename: "{app}\{#AppExeName}"
+Name: "{group}\Game-AFK-OneDragon (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"
+Name: "{group}\Game-AFK-OneDragon (Auto-Run Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin_autorun.vbs"""; IconFilename: "{app}\{#AppExeName}"
+Name: "{group}\Uninstall Game-AFK-OneDragon"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Game-AFK-OneDragon"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\Game-AFK-OneDragon (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopadmin
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Launch Auto-AFK"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "Launch Game-AFK-OneDragon"; Flags: nowait postinstall skipifsilent

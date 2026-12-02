@@ -57,7 +57,7 @@ class DesktopWidget(QWidget):
         self._collapsed = False
         self._on_moved = None
 
-        self.setWindowTitle("Auto-AFK 小组件")
+        self.setWindowTitle("Game-AFK-OneDragon 小组件")
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
         )
@@ -79,7 +79,7 @@ class DesktopWidget(QWidget):
         # -- 标题行：应用名 + 折叠按钮 ------------------------------------------
         head = QHBoxLayout()
         head.setSpacing(6)
-        title = QLabel("Auto-AFK")
+        title = QLabel("Game-AFK-OneDragon")
         title_font = QFont("Microsoft YaHei UI")
         title_font.setPixelSize(13)
         title_font.setWeight(QFont.Bold)

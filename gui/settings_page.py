@@ -313,7 +313,7 @@ class SettingsPage(QWidget):
         )
         self.minimize_to_tray_check = QCheckBox("关闭窗口时最小化到系统托盘（不退出挂机）")
         self.minimize_to_tray_check.toggled.connect(self._save_window_gui)
-        self.autostart_chain_check = QCheckBox("Auto-AFK 启动后自动开始一键挂机")
+        self.autostart_chain_check = QCheckBox("Game-AFK-OneDragon 启动后自动开始一键挂机")
         self.autostart_chain_check.toggled.connect(self._save_window_gui)
         self.widget_check = QCheckBox("显示桌面悬浮小组件")
         self.widget_check.toggled.connect(self._save_window_gui)
@@ -505,7 +505,7 @@ class SettingsPage(QWidget):
 
         self.pre_run_card = _SectionCard(
             "运行前与启动更新",
-            "控制启动 Auto-AFK 时或每次「一键挂机」前是否自动拉取项目代码及检查 MuMu 更新。",
+            "控制启动 Game-AFK-OneDragon 时或每次「一键挂机」前是否自动拉取项目代码及检查 MuMu 更新。",
         )
         self.pre_run_enabled_check = QCheckBox("一键挂机开始前执行运行前更新 (pre_run.enabled)")
         self.pre_run_enabled_check.toggled.connect(self._save_pre_run)
@@ -559,7 +559,7 @@ class SettingsPage(QWidget):
         emu_checks_row = QHBoxLayout()
         emu_checks_row.setSpacing(12)
         self.emu_enabled_check = QCheckBox("启用模拟器")
-        self.emu_manage_check = QCheckBox("由 Auto-AFK 托管启停")
+        self.emu_manage_check = QCheckBox("由 Game-AFK-OneDragon 托管启停")
         self.emu_close_after_check = QCheckBox("任务结束后关闭")
         self.emu_minimize_check = QCheckBox("启动后最小化窗口")
         for chk in (
@@ -707,7 +707,7 @@ class SettingsPage(QWidget):
 
         self.housekeeping_card = _SectionCard(
             "日志与错误报告自动清理",
-            "启动 Auto-AFK 时自动清理超过保留天数的项目运行日志与错误报告，并控制 events.jsonl 最大体积。",
+            "启动 Game-AFK-OneDragon 时自动清理超过保留天数的项目运行日志与错误报告，并控制 events.jsonl 最大体积。",
         )
         self.hk_enabled_check = QCheckBox("启用启动自动清理")
         self.hk_enabled_check.toggled.connect(self._save_housekeeping)
@@ -815,7 +815,7 @@ class SettingsPage(QWidget):
     def _build_about_tab(self, parent_layout):
         version = self._read_app_version()
         self.about_app_card = _SectionCard(
-            "关于 Auto-AFK",
+            "关于 Game-AFK-OneDragon",
             "面向多游戏自动化脚本的统一桌面编排器：调度、实时监控、自动修复、错误取证与一键挂机。",
         )
         hero = QHBoxLayout()
@@ -830,7 +830,7 @@ class SettingsPage(QWidget):
         info_col.setSpacing(4)
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        name_lbl = QLabel("Auto-AFK")
+        name_lbl = QLabel("Game-AFK-OneDragon")
         name_lbl.setObjectName("stageHeroTitle")
         ver_pill = QLabel("v" + version)
         ver_pill.setObjectName("configPill")
@@ -910,7 +910,7 @@ class SettingsPage(QWidget):
 
         self.about_credits_card = _SectionCard(
             "支持的上游开源项目与致谢",
-            "各挂机项目按其原作者协议独立下载与运行，不包含在 Auto-AFK 发行包源码中。",
+            "各挂机项目按其原作者协议独立下载与运行，不包含在 Game-AFK-OneDragon 发行包源码中。",
         )
         for item in project_ops.SUPPORTED_PROJECTS:
             row = QHBoxLayout()
@@ -1495,7 +1495,7 @@ class SettingsPage(QWidget):
                 notif["enabled"] = True
                 test_cfg["notifications"] = notif
                 sent = notify.Notifier(bus, test_cfg).send(
-                    "Auto-AFK 测试通知", "这是一条来自设置页的测试推送"
+                    "Game-AFK-OneDragon 测试通知", "这是一条来自设置页的测试推送"
                 )
                 msg = "测试通知已发送" if sent else "未启用 Toast 且未配置有效推送通道"
                 self._notify_test_done.emit(bool(sent), msg)

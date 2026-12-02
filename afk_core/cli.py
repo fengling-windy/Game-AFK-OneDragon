@@ -141,7 +141,7 @@ def cmd_stop(args):
 def cmd_stop_chain(args):
     remote = _remote_post("/command", {"action": "soft_stop"})
     if remote is None:
-        print("no running Auto-AFK instance found")
+        print("no running Game-AFK-OneDragon instance found")
         return 1
     print("soft stop requested: running projects will finish, no new groups will start")
     return 0
@@ -315,7 +315,7 @@ def cmd_patch(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="afk", description="Auto-AFK supervisor CLI")
+    parser = argparse.ArgumentParser(prog="afk", description="Game-AFK-OneDragon supervisor CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_run = sub.add_parser("run", help="run the full chain")

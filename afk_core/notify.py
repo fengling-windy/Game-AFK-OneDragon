@@ -71,7 +71,7 @@ class Notifier:
             try:
                 from winotify import Notification
 
-                toast = Notification(app_id="Auto-AFK", title=title, msg=content[:500], duration="short")
+                toast = Notification(app_id="Game-AFK-OneDragon", title=title, msg=content[:500], duration="short")
                 toast.show()
                 sent = True
             except Exception as exc:

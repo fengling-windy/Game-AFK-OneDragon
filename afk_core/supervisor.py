@@ -1038,13 +1038,13 @@ class Supervisor:
 
         if run.status == "success":
             self.notifier.send_async(
-                "Auto-AFK: {0} 完成".format(key),
+                "Game-AFK-OneDragon: {0} 完成".format(key),
                 "{0} 任务完成 (尝试 {1})".format(key, run.attempt),
                 key="success_" + key,
             )
         elif run.status in ("failed", "hang"):
             self.notifier.send_async(
-                "Auto-AFK: {0} 失败".format(key),
+                "Game-AFK-OneDragon: {0} 失败".format(key),
                 run.last_message or "任务失败，请查看错误报告",
                 key="fail_" + key + "_" + str(run.exit_code),
             )

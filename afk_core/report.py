@@ -159,7 +159,7 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
 
     signature = error_signature(error_text or reason)
     summary_lines = [
-        "# Auto-AFK error report",
+        "# Game-AFK-OneDragon error report",
         "",
         "- project: {0}".format(project),
         "- reason: {0}".format(reason),
