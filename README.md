@@ -1,6 +1,6 @@
 # Game-AFK-OneDragon — 多游戏自动化一键挂机编排器
 
-[![Release](https://img.shields.io/github/v/release/fengling-windy/Auto-AFK?display_name=tag&color=3d7dfa)](https://github.com/fengling-windy/Auto-AFK/releases)
+[![Release](https://img.shields.io/github/v/release/fengling-windy/Game-AFK-OneDragon?display_name=tag&color=3d7dfa)](https://github.com/fengling-windy/Game-AFK-OneDragon/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![GUI: PySide6](https://img.shields.io/badge/GUI-PySide6-41CD52.svg)](requirements.txt)
@@ -46,7 +46,7 @@
 ## 安装方式
 
 ### 方式一：下载 Windows `.exe` 安装包 / 绿色便携版（推荐）
-1. 前往 [GitHub Releases](https://github.com/fengling-windy/Auto-AFK/releases) 下载最新版本的：
+1. 前往 [GitHub Releases](https://github.com/fengling-windy/Game-AFK-OneDragon/releases) 下载最新版本的：
    - **`Game-AFK-OneDragon-Setup-vX.Y.Z.exe`**：标准 Windows 安装向导，支持用户目录安装、桌面/开始菜单快捷方式及完整卸载；升级安装时自动保留 `configs\core\` 已有配置。
    - **`Game-AFK-OneDragon-vX.Y.Z-win64-portable.zip`**：解压即可运行的便携版。
 2. 打开 Game-AFK-OneDragon 后，切到左侧「**项目配置**」页，在顶部右侧下拉框选择需要使用的项目点击「**安装项目**」完成对应脚本的拉取与构建。
@@ -54,8 +54,8 @@
 ### 方式二：从源码运行（开发者 / 进阶用户）
 
 ```powershell
-git clone https://github.com/fengling-windy/Auto-AFK.git
-cd Auto-AFK
+git clone https://github.com/fengling-windy/Game-AFK-OneDragon.git
+cd Game-AFK-OneDragon
 
 # 创建中心虚拟环境并安装核心依赖
 powershell -ExecutionPolicy Bypass -File setup\05_core_venv.ps1
@@ -84,7 +84,7 @@ powershell -ExecutionPolicy Bypass -File 50_verify.ps1
 ## 目录结构
 
 ```text
-Auto-AFK/
+Game-AFK-OneDragon/
 ├─ afk_core/              核心调度、监控、修复引擎、项目生命周期与 CLI
 ├─ gui/                   PySide6 现代桌面界面与悬浮小组件
 ├─ monitor_kit/           子项目进程监测注入与补丁工具
@@ -105,7 +105,7 @@ Auto-AFK/
 ## 常用启动与 CLI 命令
 
 - **桌面端入口**：
-  - `Auto-AFK.exe`（安装包/便携版）或 `Auto-AFK.bat`：静默启动图形界面。
+  - `Game-AFK-OneDragon.exe`（安装包/便携版）或 `Auto-AFK.bat`：静默启动图形界面。
   - `一键挂机.bat` / `--autorun`：启动界面并自动开始一轮任务链。
   - `Auto-AFK-Admin.bat` / `--tray`：管理员权限启动或启动后驻留系统托盘。
 - **命令行工具（源码环境）**：
@@ -126,12 +126,12 @@ Auto-AFK/
 确保本机已安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 与 PyInstaller（`pip install pyinstaller`）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.0.0
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.1.0
 ```
 
 产物输出在 `packaging\output\`：
-- `Auto-AFK-Setup-v2.0.0.exe`
-- `Auto-AFK-v2.0.0-win64-portable.zip`
+- `Game-AFK-OneDragon-Setup-v2.1.0.exe`
+- `Game-AFK-OneDragon-v2.1.0-win64-portable.zip`
 
 此外，仓库已配置 [GitHub Actions Release 工作流](.github/workflows/release.yml)：每次推送 `v*` 标签或手动触发 workflow 时会自动在云端 `windows-latest` 构建安装包与便携包并发布到 GitHub Releases。
 

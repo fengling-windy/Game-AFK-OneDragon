@@ -4,7 +4,7 @@
 
 #define AppName "Game-AFK-OneDragon"
 #define AppPublisher "fengling-windy"
-#define AppURL "https://github.com/fengling-windy/Auto-AFK"
+#define AppURL "https://github.com/fengling-windy/Game-AFK-OneDragon"
 #define AppExeName "Game-AFK-OneDragon.exe"
 
 [Setup]

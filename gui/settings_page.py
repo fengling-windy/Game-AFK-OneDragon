@@ -155,7 +155,7 @@ class SettingsPage(QWidget):
     _notify_test_done = Signal(bool, str)
     _cleanup_done = Signal(str)
 
-    REPO_URL = "https://github.com/fengling-windy/Auto-AFK"
+    REPO_URL = "https://github.com/fengling-windy/Game-AFK-OneDragon"
 
     def __init__(self, log_fn=None, registry=None, advanced=None, bus=None, parent=None):
         super().__init__(parent)

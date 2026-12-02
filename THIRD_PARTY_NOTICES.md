@@ -1,6 +1,6 @@
 # 第三方开源组件与上游项目声明 (Third-Party Notices)
 
-Auto-AFK 基于 **GNU General Public License v3.0 (GPL-3.0)** 开源。本项目桌面发行包（`.exe` 安装程序与便携包）包含或集成以下第三方开源软件与生态支持：
+Game-AFK-OneDragon 基于 **GNU General Public License v3.0 (GPL-3.0)** 开源。本项目桌面发行包（`.exe` 安装程序与便携包）包含或集成以下第三方开源软件与生态支持：
 
 ## 运行时依赖库（打包内置）
 
@@ -15,7 +15,7 @@ Auto-AFK 基于 **GNU General Public License v3.0 (GPL-3.0)** 开源。本项目
 
 ## 集成与编排支持的上游项目（独立源码下载安装，不包含在本仓库发行包内）
 
-Auto-AFK 的「项目配置」页面支持按需克隆并构建以下优秀社区开源项目，各项目版权与许可均归其原作者所有：
+Game-AFK-OneDragon 的「项目配置」页面支持按需克隆并构建以下优秀社区开源项目，各项目版权与许可均归其原作者所有：
 
 | 项目 | 开源协议 | 仓库地址 |
 |---|---|---|
@@ -30,5 +30,5 @@ Auto-AFK 的「项目配置」页面支持按需克隆并构建以下优秀社�
 
 ## LGPL / GPL 分发说明
 
-- 根据 **GPL-3.0** 与 **LGPL-3.0** 条款，本发行包完整附带 `LICENSE` 与本声明文件；源代码可从官方仓库 https://github.com/fengling-windy/Auto-AFK 获取，用户可自行替换或重新构建 PySide6 动态链接库。
+- 根据 **GPL-3.0** 与 **LGPL-3.0** 条款，本发行包完整附带 `LICENSE` 与本声明文件；源代码可从官方仓库 https://github.com/fengling-windy/Game-AFK-OneDragon 获取，用户可自行替换或重新构建 PySide6 动态链接库。
 - 本项目与上述任何游戏或自动化工具开发团队无从属关系；请严格遵守各上游项目的使用条款与游戏服务协议。

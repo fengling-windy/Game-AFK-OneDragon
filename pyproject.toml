@@ -28,9 +28,9 @@ build = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/fengling-windy/Auto-AFK"
-Repository = "https://github.com/fengling-windy/Auto-AFK"
-Issues = "https://github.com/fengling-windy/Auto-AFK/issues"
+Homepage = "https://github.com/fengling-windy/Game-AFK-OneDragon"
+Repository = "https://github.com/fengling-windy/Game-AFK-OneDragon"
+Issues = "https://github.com/fengling-windy/Game-AFK-OneDragon/issues"
 
 [tool.setuptools.packages.find]
 include = ["afk_core*", "gui*"]

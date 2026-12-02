@@ -1,12 +1,12 @@
 # 贡献指南 (Contributing)
 
-感谢关注或参与 **Auto-AFK** 的开发！在提交 Issue 或 Pull Request 前请先阅读以下约定：
+感谢关注或参与 **Game-AFK-OneDragon** 的开发！在提交 Issue 或 Pull Request 前请先阅读以下约定：
 
 ## 开发环境搭建
 
 ```powershell
-git clone https://github.com/fengling-windy/Auto-AFK.git
-cd Auto-AFK
+git clone https://github.com/fengling-windy/Game-AFK-OneDragon.git
+cd Game-AFK-OneDragon
 powershell -ExecutionPolicy Bypass -File setup\05_core_venv.ps1
 ```
 
