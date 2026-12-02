@@ -206,22 +206,52 @@ def _preferred_window_size(screen=None):
 _APP_ICON_CACHE = {}
 
 
+def _find_app_icon_path():
+    """查找应用图标资源（兼容源码目录与 PyInstaller 冻结目录）。"""
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass)
+        candidates.extend([mp / "gui" / "assets" / "app_icon.png", mp / "gui" / "afk.ico"])
+    here = Path(__file__).resolve().parent
+    candidates.extend([
+        here / "assets" / "app_icon.png",
+        here / "afk.ico",
+        config.ROOT / "gui" / "assets" / "app_icon.png",
+        config.ROOT / "gui" / "afk.ico",
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def make_icon(theme=None):
-    """应用图标：深/浅主题各一套配色，并按主题名缓存位图避免重复光栅化。"""
+    """应用图标：优先加载 gui/assets/app_icon.png，生成多尺寸平滑位图并缓存。"""
     norm = themes.normalize_theme(theme or current_theme())
     cached = _APP_ICON_CACHE.get(norm)
     if cached is not None:
         return cached
+    icon_path = _find_app_icon_path()
+    if icon_path is not None:
+        src = QPixmap(str(icon_path))
+        if not src.isNull():
+            icon = QIcon()
+            for sz in (16, 24, 32, 48, 64, 128, 256):
+                icon.addPixmap(
+                    src.scaled(sz, sz, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                )
+            _APP_ICON_CACHE[norm] = icon
+            return icon
+    # 兜底：资源缺失时绘制极简主题圆角占位
     token = themes.resolve(norm)
     pix = QPixmap(64, 64)
     pix.fill(Qt.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setPen(Qt.NoPen)
-    painter.setBrush(QColor(token["panel"]))
-    painter.drawRoundedRect(0, 0, 64, 64, 15, 15)
     painter.setBrush(QColor(token["accent"]))
-    painter.drawEllipse(9, 9, 46, 46)
+    painter.drawRoundedRect(0, 0, 64, 64, 15, 15)
     painter.setPen(QColor(token["on_accent"]))
     painter.setFont(QFont("Inter", 16, QFont.Bold))
     painter.drawText(pix.rect(), Qt.AlignCenter, "AFK")

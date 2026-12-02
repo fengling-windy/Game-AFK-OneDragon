@@ -13,37 +13,61 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def create_icon():
+    """从 gui/assets/app_icon.png 生成多尺寸圆角 gui/afk.ico（若已存在且无源文件则直接复用）。"""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    target = ROOT / "gui" / "afk.ico"
+    src_png = ROOT / "gui" / "assets" / "app_icon.png"
+    if not src_png.is_file():
+        if target.is_file():
+            print("icon reused:", target)
+            return str(target)
+        print("icon source missing:", src_png)
+        return ""
     try:
-        from PySide6.QtCore import Qt
-        from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+        import struct
+        from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
+        from PySide6.QtGui import QImage, QPainter, QPainterPath
         from PySide6.QtWidgets import QApplication
 
         QApplication.instance() or QApplication([])
-        size = 256
-        pix = QPixmap(size, size)
-        pix.fill(Qt.transparent)
-        painter = QPainter(pix)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#1e1e2e"))
-        painter.drawRoundedRect(0, 0, size, size, 48, 48)
-        painter.setBrush(QColor("#4caf50"))
-        painter.drawEllipse(32, 32, 192, 192)
-        painter.setPen(QColor("#ffffff"))
-        font = QFont("Arial")
-        font.setBold(True)
-        font.setPixelSize(96)
-        painter.setFont(font)
-        painter.drawText(pix.rect(), Qt.AlignCenter, "AFK")
-        painter.end()
-        target = ROOT / "gui" / "afk.ico"
-        if pix.save(str(target), "ICO"):
-            print("icon created:", target)
-            return str(target)
-        print("icon save failed (ICO writer unavailable)")
+        img = QImage(str(src_png))
+        if img.isNull():
+            return str(target) if target.is_file() else ""
+        side = min(img.width(), img.height())
+        sq = img.copy((img.width() - side) // 2, (img.height() - side) // 2, side, side)
+        blobs = []
+        for sz in (16, 24, 32, 48, 64, 128, 256):
+            out = QImage(sz, sz, QImage.Format_ARGB32)
+            out.fill(Qt.transparent)
+            scaled = sq.scaled(sz, sz, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            painter = QPainter(out)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            path = QPainterPath()
+            r = sz * 0.22
+            path.addRoundedRect(QRectF(0, 0, sz, sz), r, r)
+            painter.setClipPath(path)
+            painter.drawImage(0, 0, scaled)
+            painter.end()
+            buf = QBuffer()
+            buf.open(QIODevice.WriteOnly)
+            out.save(buf, "PNG")
+            blobs.append((sz, bytes(buf.data())))
+        header = struct.pack("<HHH", 0, 1, len(blobs))
+        offset = 6 + 16 * len(blobs)
+        entries = []
+        for sz, data in blobs:
+            w = 0 if sz >= 256 else sz
+            h = 0 if sz >= 256 else sz
+            entries.append(struct.pack("<BBBBHHII", w, h, 0, 0, 1, 32, len(data), offset))
+            offset += len(data)
+        target.write_bytes(header + b"".join(entries) + b"".join(d for _, d in blobs))
+        print("icon created:", target)
+        return str(target)
     except Exception as exc:
         print("icon creation skipped:", exc)
+        if target.is_file():
+            return str(target)
     return ""
 
 
