@@ -19,7 +19,17 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QLayout, QSizePolicy, QWidget, QWidgetItem
 
 from gui import themes
+from gui.spring import spring_step
 from gui.style.qss import accent_color, current_theme, links_color
+
+
+def _mix(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return QColor(
+        int(a.red() + (b.red() - a.red()) * t),
+        int(a.green() + (b.green() - a.green()) * t),
+        int(a.blue() + (b.blue() - a.blue()) * t),
+    )
 
 
 class FlowLayout(QLayout):
