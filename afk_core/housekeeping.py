@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import logging
 import os
 import shutil
@@ -98,6 +99,8 @@ def cleanup_logs(bus=None, settings=None):
     removed = 0
 
     known_projects = _known_project_names()
+    bus_io_lock = bus.io_lock if (bus is not None and hasattr(bus, "io_lock")) else nullcontext
+
     if config.PROJECT_LOGS.exists():
         for path in config.PROJECT_LOGS.iterdir():
             if not path.is_file() or _is_rolling_project_log(path, known_projects):
@@ -112,11 +115,13 @@ def cleanup_logs(bus=None, settings=None):
                     log.debug("remove old project log %s failed: %s", path.name, exc)
 
         for path in config.PROJECT_LOGS.glob("*.log"):
-            if not _is_rolling_project_log(path):
+            if not _is_rolling_project_log(path, known_projects):
                 continue
             try:
                 if path.stat().st_size > PROJECT_LOG_MAX_BYTES:
-                    if _keep_tail(path, PROJECT_LOG_KEEP_BYTES):
+                    with bus_io_lock():
+                        truncated = _keep_tail(path, PROJECT_LOG_KEEP_BYTES)
+                    if truncated:
                         _emit(bus, "project log truncated: {0}".format(path.name))
             except OSError as exc:
                 # 截断失败会让这份日志无限长下去，至少留下一条线索
@@ -132,7 +137,9 @@ def cleanup_logs(bus=None, settings=None):
     try:
         events = config.EVENTS_FILE
         if events.exists() and events.stat().st_size > max_bytes:
-            if _keep_tail(events, max_bytes // 2):
+            with bus_io_lock():
+                truncated = _keep_tail(events, max_bytes // 2)
+            if truncated:
                 _emit(bus, "events.jsonl truncated to last {0} MB".format(max_bytes // 2 // 1024 // 1024))
     except OSError as exc:
         log.warning("events.jsonl truncation failed: %s", exc)

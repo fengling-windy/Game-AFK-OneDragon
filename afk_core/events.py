@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
@@ -18,11 +19,16 @@ _MAX_PROJECT_INDEX = 64
 _MAX_PROJECT_FHS = 32
 
 
+def _is_safe_project_name(project):
+    name = str(project or "").strip()
+    return bool(name) and name not in (".", "..") and bool(_SAFE_PROJECT_RE.match(name))
+
+
 def _safe_project_log_path(project):
     """校验 project 名称合法性并返回受限在 PROJECT_LOGS 内的日志路径；非法返回 None。"""
-    name = str(project or "").strip()
-    if not name or name in (".", "..") or not _SAFE_PROJECT_RE.match(name):
+    if not _is_safe_project_name(project):
         return None
+    name = str(project).strip()
     try:
         base = config.PROJECT_LOGS.resolve()
         candidate = (base / "{0}.log".format(name)).resolve()
@@ -80,7 +86,7 @@ class EventBus:
             event.setdefault("ts", time.time())
             self._events.append(event)
             project = event.get("project")
-            if project:
+            if project and _is_safe_project_name(project):
                 bucket = self._project_index.get(project)
                 if bucket is None:
                     while len(self._project_index) >= _MAX_PROJECT_INDEX:
@@ -163,6 +169,12 @@ class EventBus:
                 fh.close()
         except OSError as exc:
             logging.getLogger("afk.events").debug("close project log %s failed: %s", project, exc)
+
+    @contextmanager
+    def io_lock(self):
+        """供 housekeeping 等外部维护任务在截断日志文件时与 EventBus 落盘互斥。"""
+        with self._io_lock:
+            yield
 
     def close_handles(self):
         with self._io_lock:

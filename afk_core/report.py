@@ -18,6 +18,9 @@ MASK = re.compile(
 _TEXT_SECRET_RE = re.compile(
     r"((?:X-AFK-Token|Authorization)\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?\S+"
     r"|(?:Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{8,}"
+    r"|https?://[^\s/:@]+:[^\s@]+@"
+    r"|hooks\.slack\.com/services/[^\s'\"<>]+"
+    r"|(?:access_token|webhook_key|bot_token|key)=[^\s&'\"#]+"
     r"|(?:password|passwd|secret|token|api_?key)\s*[:=]\s*['\"]?[^\s'\",;]{4,}['\"]?"
     r"|gh[pousr]_[A-Za-z0-9]{16,})",
     re.IGNORECASE,

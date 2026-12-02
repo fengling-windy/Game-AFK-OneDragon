@@ -330,6 +330,37 @@ def install_combo_animator(app):
     return existing
 
 
+class KeyboardFocusTracker(QObject):
+    """区分键盘 Tab 聚焦与鼠标点击：仅在键盘聚焦时点亮 kbFocus 属性，避免鼠标点完残留蓝框。"""
+
+    def eventFilter(self, obj, ev):
+        etype = ev.type()
+        if etype in (QEvent.FocusIn, QEvent.FocusOut) and isinstance(obj, QPushButton):
+            want = (
+                etype == QEvent.FocusIn
+                and ev.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+            )
+            if bool(obj.property("kbFocus")) != want:
+                obj.setProperty("kbFocus", want)
+                style = obj.style()
+                if style is not None:
+                    style.unpolish(obj)
+                    style.polish(obj)
+        return False
+
+
+def install_keyboard_focus_tracker(app):
+    """幂等地给 QApplication 安装纯键盘焦点环追踪器。"""
+    if app is None:
+        return None
+    existing = getattr(app, "_afk_kb_focus_tracker", None)
+    if existing is None:
+        existing = KeyboardFocusTracker(app)
+        app._afk_kb_focus_tracker = existing
+        app.installEventFilter(existing)
+    return existing
+
+
 def fade_in_widget(widget, duration=210, delay=0):
     """淡入一个控件；动画结束后移除效果，避免常驻开销。"""
     prev = getattr(widget, "_afk_fade_anim", None)

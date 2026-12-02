@@ -11,7 +11,7 @@
 """
 
 import os
-import sys
+import subprocess
 from pathlib import Path
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -42,13 +42,12 @@ def build_command(mode=MODE_TRAY, extra_args=("--tray",)):
     args = [str(a) for a in (extra_args or ())]
     exe = _root() / "Auto-AFK.exe"
     if exe.is_file() and mode == MODE_TRAY:
-        command = '"{0}"'.format(exe)
+        parts = [str(exe)]
     else:
         vbs = _root() / "tools" / _LAUNCHERS[mode]
-        command = 'wscript.exe "{0}"'.format(vbs)
-    if args:
-        command += " " + " ".join(args)
-    return command
+        parts = ["wscript.exe", str(vbs)]
+    parts.extend(args)
+    return subprocess.list2cmdline(parts)
 
 
 def _open_key(write=False):
@@ -132,9 +131,3 @@ def apply(enabled, mode=MODE_TRAY, extra_args=("--tray",)):
     if not result.get("ok"):
         merged["error"] = result.get("error", "unknown error")
     return merged
-
-
-def _fallback_pythonw():
-    """GUI 方式的备用解释器路径（launch_gui.vbs 缺失时提示用）。"""
-    candidate = _root() / ".venv" / "Scripts" / "pythonw.exe"
-    return str(candidate if candidate.exists() else Path(sys.executable))

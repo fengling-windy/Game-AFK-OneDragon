@@ -423,33 +423,25 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setObjectName("header")
         header_layout = QVBoxLayout(header)
-        header_layout.setContentsMargins(18, 13, 18, 11)
-        header_layout.setSpacing(9)
+        header_layout.setContentsMargins(16, 9, 16, 9)
+        header_layout.setSpacing(6)
 
         top = QHBoxLayout()
         top.setSpacing(12)
         self._header_top_layout = top
-        logo = QLabel()
-        logo.setPixmap(make_icon().pixmap(36, 36))
-        self._header_logo = logo
-        title_box = QVBoxLayout()
-        title_box.setSpacing(1)
-        title = QLabel("Auto-AFK")
+        self._header_logo = None
+        title = QLabel("总览")
         title.setObjectName("title")
-        # 副标题列出全部项目名，注册表里名字一长就把窗口最小宽度顶出去
-        # （实测 1409px）；用 ElidedLabel 让它按可用宽度裁，完整文本进 tooltip。
         _subtitle_text = self._subtitle_text()
         subtitle = ElidedLabel(_subtitle_text, min_width=100)
         subtitle.setObjectName("subtitle")
         subtitle.setToolTip(_subtitle_text)
         # 存引用：注册表改过之后副标题要跟着重新生成（项目数量变了）
         self._subtitle_label = subtitle
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
         brand_row = QHBoxLayout()
-        brand_row.setSpacing(11)
-        brand_row.addWidget(logo)
-        brand_row.addLayout(title_box, 1)
+        brand_row.setSpacing(10)
+        brand_row.addWidget(title, 0, Qt.AlignVCenter)
+        brand_row.addWidget(subtitle, 1, Qt.AlignVCenter)
         top.addLayout(brand_row, 1)
 
         primary_actions = QHBoxLayout()

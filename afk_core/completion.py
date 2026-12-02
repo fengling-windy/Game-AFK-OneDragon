@@ -109,8 +109,9 @@ def mark_chain_success(projects=None, when=None):
             config.write_text_atomic(
                 path, json.dumps(payload, ensure_ascii=False, indent=2))
         # 立即失效缓存，避免同一进程内先前的「未完成」被继续返回
-        _CACHE["key"] = None
-        _CACHE["value"] = False
+        with _CACHE_LOCK:
+            _CACHE["key"] = None
+            _CACHE["value"] = False
     except Exception as exc:
         # 写不进去意味着「今日已完成」这个状态只在内存里——一旦 GUI 重开或
         # 空闲判定换了个进程，用户就会被再挂一遍。以前这里是静默 return None，
@@ -144,8 +145,9 @@ def clear():
         except Exception as exc:
             log.warning("clear completion marker %s failed: %s: %s", target.name, type(exc).__name__, exc)
             ok = False
-    _CACHE["key"] = None
-    _CACHE["value"] = False
+    with _CACHE_LOCK:
+        _CACHE["key"] = None
+        _CACHE["value"] = False
     return ok
 
 
@@ -156,8 +158,6 @@ def completed_today():
         return False
     return str(data.get("date") or "") == _today()
 
-
-import threading
 
 # 按 mtime 缓存的完成度查询：GUI 的 _poll 每 ~300ms 调一次，
 # 标记文件只在链成功时写一次，没必要反复解析 JSON（实测每次 ~3.6ms）。

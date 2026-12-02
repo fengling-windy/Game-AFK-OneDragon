@@ -73,7 +73,7 @@ PATCHES = {
                 "id": "maaend-start",
                 "file": "agent/go-service/main.go",
                 "anchor": "defer logFile.Close()",
-                "insert": "\tafkMonitorStart()\n",
+                "insert": "\tafkMonitorStart()\n\tdefer afkMonitorStop()\n",
             },
             {
                 "id": "maaend-panic",

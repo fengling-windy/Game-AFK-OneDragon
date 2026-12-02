@@ -331,6 +331,9 @@ QCheckBox::indicator {
 QCheckBox::indicator:hover {
     border-color: $accent_soft;
 }
+QPushButton[kbFocus="true"] {
+    border: 2px solid $accent;
+}
 QCheckBox::indicator:checked {
     background: $accent;
     border-color: $accent;
@@ -848,8 +851,9 @@ def apply_theme(app, theme, ui_scale=None):
         app.setFont(base_font)
         app.setStyleSheet(build_qss(_current_theme, _current_ui_scale))
         apply_palette(app, _current_theme)
-        from gui.modern import install_combo_animator
+        from gui.modern import install_combo_animator, install_keyboard_focus_tracker
         install_combo_animator(app)
+        install_keyboard_focus_tracker(app)
     return _current_theme
 
 

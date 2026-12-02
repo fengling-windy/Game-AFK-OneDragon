@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml psutil PySide6
+      - name: Bytecode syntax check
+        run: |
+          python -m py_compile $(find afk_core gui monitor_kit tools -name '*.py')
+      - name: Run core validation smokes
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python tests/smoke_listval.py
+          python tests/smoke_numval.py

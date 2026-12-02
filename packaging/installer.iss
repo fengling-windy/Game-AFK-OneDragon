@@ -34,6 +34,9 @@ PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
 
 [Languages]
+#if FileExists(CompilerPath + "Languages\ChineseSimplified.isl")
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
