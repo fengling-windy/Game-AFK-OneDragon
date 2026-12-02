@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import config, doctor, project_ops
+from afk_core import config, project_ops
 from gui import icons, themes
 from gui.modern import (
     AccentBar,
@@ -481,7 +481,6 @@ class ProjectConfigPage(QWidget):
     open_path_requested = Signal(object)
     _op_line = Signal(str)
     _op_done = Signal(str, bool, str)
-    _doctor_ready = Signal(str, list)
 
     def __init__(self, registry_getter=None, color_getter=None, log_fn=None, bus=None, parent=None):
         super().__init__(parent)
@@ -507,7 +506,6 @@ class ProjectConfigPage(QWidget):
         self.version_ready.connect(self._apply_version)
         self._op_line.connect(self._append_op_line)
         self._op_done.connect(self._on_op_done)
-        self._doctor_ready.connect(self._render_project_doctor)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 12, 14, 10)
@@ -588,7 +586,7 @@ class ProjectConfigPage(QWidget):
         self.update_btn.clicked.connect(self._on_update_clicked)
         self.version_pill = QLabel("版本：未知")
         self.version_pill.setObjectName("projectBadge")
-        self.repo_btn = AnimatedButton("Github 仓库", variant="mini")
+        self.repo_btn = AnimatedButton("GitHub 仓库", variant="mini")
         self.repo_btn.clicked.connect(self._open_repo)
         hero_top.addWidget(self.accent_bar)
         hero_top.addWidget(self.title_label, 1)
@@ -955,7 +953,7 @@ class ProjectConfigPage(QWidget):
         repo = str(spec.get("repo") or "").strip()
         url = _repo_url(repo)
         self.repo_btn.setVisible(bool(url))
-        self.repo_btn.setText("Github 仓库")
+        self.repo_btn.setText("GitHub 仓库")
         self.repo_btn.setToolTip(url)
 
         has_gui = bool(spec.get("gui"))
@@ -1490,42 +1488,6 @@ class ProjectConfigPage(QWidget):
             self._op_done.emit("update", ok, "{0} {1}".format(key, msg))
 
         threading.Thread(target=worker, daemon=True, name="afk-update-" + key).start()
-
-    def _on_doctor_clicked(self):
-        key = self._current_key
-        if not key or self._op_busy:
-            return
-        spec = copy.deepcopy(self._projects().get(key) or {})
-        self._set_op_busy(True)
-        self.output_title.setText("环境检测：{0}".format(key))
-        self.output_summary.setText("正在检测…")
-        self._set_output_lines(["正在对 {0} 执行环境检测...".format(key)])
-
-        def worker():
-            try:
-                results = doctor.run_project_checks(key, spec)
-            except Exception as exc:
-                results = [{"status": "fail", "name": key, "detail": str(exc)}]
-            self._doctor_ready.emit(key, results)
-
-        threading.Thread(target=worker, daemon=True, name="afk-doctor-" + key).start()
-
-    def _render_project_doctor(self, key, results):
-        self._set_op_busy(False)
-        lines = []
-        summary = doctor.summary(results)
-        for item in results:
-            lines.append(
-                "[{0:<4}] {1:<26} {2}".format(
-                    item.get("status", "ok"),
-                    item.get("name", ""),
-                    item.get("detail", ""),
-                )
-            )
-        text = "通过 {ok} · 告警 {warn} · 失败 {fail}（共 {total} 项）".format(**summary)
-        self.output_title.setText("环境检测：{0}".format(key))
-        self.output_summary.setText(text)
-        self._set_output_lines(lines)
 
     # -- 后台 git 版本扫描 ----------------------------------------------------
     def _start_version_scan(self, projects, force=False):

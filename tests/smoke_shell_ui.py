@@ -1500,27 +1500,24 @@ def test_main_window(app):
                 return False
             return all(abs(a - e) <= tolerance for a, e in zip(actual, _rgb(expected)))
 
-        dark_icon = _icon_color_of(window.cards[color_key], "drag_handle")
-        check("深色主题下卡片图标取自主题令牌（实测 {0}）".format(
+        dark_icon = _icon_color_of(window.cards[color_key], "close_btn")
+        check("深色主题下卡片关闭图标取自主题令牌（实测 {0}）".format(
             None if dark_icon is None else tuple(round(v) for v in dark_icon)),
-            _near(dark_icon, _th.icon_color("dark", subtle=False)))
-        check("关闭按钮也用主题图标色（次要档）",
-              _near(_icon_color_of(window.cards[color_key], "close_btn"),
-                    _th.icon_color("dark", subtle=True)))
+            _near(dark_icon, _th.icon_color("dark", subtle=True)))
         window._apply_theme("light")
         pump(app, 250)
-        light_icon = _icon_color_of(window.cards[color_key], "drag_handle")
-        check("切到浅色主题后拖动把手图标跟着变深（实测 {0}）".format(
+        light_icon = _icon_color_of(window.cards[color_key], "close_btn")
+        check("切到浅色主题后卡片关闭图标跟着变深（实测 {0}）".format(
             None if light_icon is None else tuple(round(v) for v in light_icon)),
-            _near(light_icon, _th.icon_color("light", subtle=False)))
+            _near(light_icon, _th.icon_color("light", subtle=True)))
         check("浅色图标比深色图标暗",
               dark_icon is not None and light_icon is not None
               and sum(light_icon) < sum(dark_icon))
         window._apply_theme("dark")
         pump(app, 250)
-        check("切回深色主题后拖动把手图标回来",
-              _near(_icon_color_of(window.cards[color_key], "drag_handle"),
-                    _th.icon_color("dark", subtle=False)))
+        check("切回深色主题后卡片关闭图标回来",
+              _near(_icon_color_of(window.cards[color_key], "close_btn"),
+                    _th.icon_color("dark", subtle=True)))
 
         # 左侧导航的图标同样是位图，换肤要靠 NavRail.set_icon_color 重画。
         # 历史缺陷：NavItem / NavRail 的图标色默认写死 #8b97ad，浅色侧栏

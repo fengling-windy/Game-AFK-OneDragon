@@ -331,7 +331,10 @@ QCheckBox::indicator {
 QCheckBox::indicator:hover {
     border-color: $accent_soft;
 }
-QPushButton[kbFocus="true"] {
+QCheckBox[kbFocus="true"]::indicator {
+    border: 2px solid $accent;
+}
+QPushButton[kbFocus="true"], QComboBox[kbFocus="true"] {
     border: 2px solid $accent;
 }
 QCheckBox::indicator:checked {

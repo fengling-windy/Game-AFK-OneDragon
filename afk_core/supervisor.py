@@ -1262,8 +1262,9 @@ class Supervisor:
                 "runtime_sec": round(float(runtime), 1),
             }
             config.DURATIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(config.DURATIONS_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            with config.DURATIONS_LOCK:
+                with open(config.DURATIONS_FILE, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except Exception as exc:
             logging.getLogger("afk.supervisor").warning("failed to record run duration: %s", exc)
 

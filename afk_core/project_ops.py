@@ -14,7 +14,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from . import config
+from . import config, listval
 from .proc import host_env
 
 log = logging.getLogger("afk.project_ops")
@@ -450,9 +450,15 @@ def load_tasks(settings=None, registry=None):
                 "enabled": bool(item.get("enabled", True)),
             })
         return tasks
-    order = [str(k) for k in (chain.get("order") or []) if str(k) in projects]
+    raw_order = listval.as_str_list(chain.get("order"), what="chain.order")
+    order = [k for k in raw_order if k in projects]
     order += [k for k in projects if k not in order]
-    hidden = {str(k) for k in ((settings.get("gui") or {}).get("hidden_projects") or [])}
+    hidden = set(
+        listval.as_str_list(
+            (settings.get("gui") or {}).get("hidden_projects"),
+            what="gui.hidden_projects",
+        )
+    )
     for key in order:
         if key in hidden:
             continue
@@ -523,7 +529,7 @@ def _onerror(func, path, exc_info):
 
 
 def _is_link(path):
-    from . import configsync
+    from . import config, listvalsync
 
     return configsync._is_link(Path(path))
 
@@ -719,7 +725,7 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
     except Exception as exc:
         log_cb("监测补丁应用出现问题：{0}".format(exc))
     try:
-        from . import configsync
+        from . import config, listvalsync
 
         for line in configsync.ensure_links(reg_key, spec):
             log_cb(line)

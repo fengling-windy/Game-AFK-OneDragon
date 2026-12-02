@@ -84,6 +84,8 @@ def load_yaml(path, default=None):
 
 # 保存配置文件用同一个锁：GUI 里设置页的合并落盘和窗口尺寸保存会并发写同一个文件
 _WRITE_LOCK = threading.Lock()
+# 耗时日志（durations.jsonl）追加与 housekeeping 截断共享锁
+DURATIONS_LOCK = threading.Lock()
 
 
 def _write_atomic(path, text):

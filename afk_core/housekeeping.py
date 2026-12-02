@@ -156,7 +156,9 @@ def cleanup_logs(bus=None, settings=None):
     try:
         durations = config.DURATIONS_FILE
         if durations.exists() and durations.stat().st_size > durations_max:
-            if _keep_tail(durations, durations_max // 2):
+            with config.DURATIONS_LOCK:
+                truncated = _keep_tail(durations, durations_max // 2)
+            if truncated:
                 _emit(bus, "durations.jsonl truncated")
     except OSError as exc:
         log.warning("durations.jsonl truncation failed: %s", exc)

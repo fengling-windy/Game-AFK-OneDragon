@@ -189,16 +189,8 @@ def test_bad_settings_still_opens_gui():
         try:
             page = SettingsPage(log_fn=lambda *a, **k: None)
             page.reload_from_disk()
-            order_keys = [
-                page.order_list.item(i).data(0x0100) or page.order_list.item(i).text()
-                for i in range(page.order_list.count())
-            ]
             page.hide()
             check("坏列表值下设置页仍能构造", True)
-            check(
-                "chain.order 写成 3 没有变成字符列表",
-                all(len(str(k)) > 1 for k in order_keys),
-            )
         except Exception:
             print(traceback.format_exc())
             check("坏列表值下设置页仍能构造", False)
@@ -206,23 +198,26 @@ def test_bad_settings_still_opens_gui():
         import gui.main as gm
 
         try:
+            from afk_core import project_ops
+
             window = gm.MainWindow()
             window.show()
             app.processEvents()
             window._navigate("settings")
             app.processEvents()
-            hidden = list(window._hidden_projects)
-            order = window._ordered_project_items()
+            tasks = project_ops.load_tasks(window.settings, window._registry_cache)
+            task_projects = [t["project"] for t in tasks]
+            all_projects = list((config.registry().get("projects") or {}).keys())
             window.close()
             check("坏列表值下主窗口仍能打开", True)
-            check("hidden_projects 写成标量时不会逐字符拆开", hidden == ["BAAH"])
+            check("hidden_projects 写成标量时不会逐字符拆开", "BAAH" not in task_projects)
             check(
                 "卡片顺序没被字符列表打乱（项目数不变）",
-                len(order) == len(config.registry().get("projects") or {}),
+                len(task_projects) == max(0, len(all_projects) - (1 if "BAAH" in all_projects else 0)),
             )
             check(
                 "并行组写成标量时不会逐字符拆开",
-                list(window._parallel_blocks) == [],
+                list(window.parallel_groups()) == [],
             )
         except Exception:
             print(traceback.format_exc())

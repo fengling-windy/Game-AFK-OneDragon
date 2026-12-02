@@ -335,17 +335,20 @@ class KeyboardFocusTracker(QObject):
 
     def eventFilter(self, obj, ev):
         etype = ev.type()
-        if etype in (QEvent.FocusIn, QEvent.FocusOut) and isinstance(obj, QPushButton):
-            want = (
-                etype == QEvent.FocusIn
-                and ev.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
-            )
-            if bool(obj.property("kbFocus")) != want:
-                obj.setProperty("kbFocus", want)
-                style = obj.style()
-                if style is not None:
-                    style.unpolish(obj)
-                    style.polish(obj)
+        if etype in (QEvent.FocusIn, QEvent.FocusOut):
+            from PySide6.QtWidgets import QCheckBox, QComboBox
+
+            if isinstance(obj, (QPushButton, QCheckBox, QComboBox)):
+                want = (
+                    etype == QEvent.FocusIn
+                    and ev.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+                )
+                if bool(obj.property("kbFocus")) != want:
+                    obj.setProperty("kbFocus", want)
+                    style = obj.style()
+                    if style is not None:
+                        style.unpolish(obj)
+                        style.polish(obj)
         return False
 
 
@@ -1127,6 +1130,14 @@ class SubNavBar(QFrame):
         self._group.buttonClicked.connect(lambda btn: self.current_changed.emit(btn.property("tabKey")))
         self._wheel = SmoothScroller(self._scroll, notches=2.0)
         self._scroll.viewport().installEventFilter(self)
+        self._scroll.horizontalScrollBar().valueChanged.connect(
+            lambda *_: self._finish_inline_rename(commit=True)
+        )
+
+    def resizeEvent(self, ev):
+        if self._inline_edit is not None:
+            self._finish_inline_rename(commit=True)
+        super().resizeEvent(ev)
 
     def refresh_scale(self):
         self._scroll.setFixedHeight(max(34, int(round(40 * current_ui_scale()))))

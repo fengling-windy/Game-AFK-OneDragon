@@ -75,8 +75,8 @@ class Scheduler:
         if parsed is None:
             return
         hour, minute = parsed
-        now_ts = time.time()
-        now = time.localtime(now_ts)
+        now = time.localtime()
+        now_ts = time.mktime(now)
         # schedule.days 写成 "mon" 时旧代码迭代出 ['m','o','n']，与 weekday
         # 永远不相等，定时启动静默永不触发（一条日志都没有）。
         days = as_str_list(
@@ -88,7 +88,7 @@ class Scheduler:
         # 支持跨午夜窗口（如 23:55 计划在 00:02 触发）：同时检查今天和昨天的触发点
         matched_date = None
         for day_offset in (0, -1):
-            ref = time.localtime(now_ts + day_offset * 86400)
+            ref = now if day_offset == 0 else time.localtime(now_ts + day_offset * 86400)
             if weekdays[ref.tm_wday] not in days:
                 continue
             sched_ts = time.mktime(
