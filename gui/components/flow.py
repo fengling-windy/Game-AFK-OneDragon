@@ -798,15 +798,44 @@ class ParallelLinks(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        if len(self._steps) >= 2:
-            self._draw_step_arrows(painter)
         for group in self._groups:
             rects = [self._widget_rect(w) for w in group if w is not None]
             if len(rects) < 2:
                 continue
             is_active = bool(self._active) and all(w in self._active for w in group)
-            for first, second in zip(rects, rects[1:]):
-                self._draw_link(painter, first, second, is_active)
+            self._draw_parallel_group(painter, rects, is_active)
+        if len(self._steps) >= 2:
+            self._draw_step_arrows(painter)
+
+    def _draw_parallel_group(self, painter, rects, is_active):
+        """用柔和的圆角分组外框包住同一并行组卡片，替代旧版竖向蓝色连接线。"""
+        left = min(r.left() for r in rects)
+        top = min(r.top() for r in rects)
+        right = max(r.right() for r in rects)
+        bottom = max(r.bottom() for r in rects)
+        pad = 6.0
+        box = QRectF(left - pad, top - pad, (right - left) + pad * 2, (bottom - top) + pad * 2)
+
+        color = QColor(self._color)
+        dark = current_theme() == "dark"
+        # 柔和底色填充
+        fill = QColor(color)
+        fill.setAlpha((26 if is_active else 16) if dark else (20 if is_active else 11))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(box, 14.0, 14.0)
+
+        # 精致边框：并行运行中为实线微光，平时为柔和虚线
+        border = QColor(color)
+        border.setAlpha((175 if is_active else 95) if dark else (150 if is_active else 85))
+        pen = QPen(border, 1.5 if is_active else 1.2)
+        if not is_active:
+            pen.setStyle(Qt.CustomDashLine)
+            pen.setDashPattern([4.0, 4.0])
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(box, 14.0, 14.0)
 
     def _draw_arrowhead(self, painter, tip, ux, uy, color, size=7.5):
         """沿单位方向 (ux, uy) 在 tip 处画一个紧凑清晰的实心箭头。"""

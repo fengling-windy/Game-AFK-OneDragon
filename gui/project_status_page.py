@@ -10,7 +10,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -543,9 +543,10 @@ class ProjectConfigPage(QWidget):
 
     def _build_top_bar(self, outer):
         """顶部项目子导航栏 + 右侧安装控制区。"""
-        self.sub_nav = SubNavBar()
+        self.sub_nav = SubNavBar(editable=True)
         self.sub_nav.current_changed.connect(self.select_project)
         self.sub_nav.order_changed.connect(self._save_tab_order)
+        self.sub_nav.tab_renamed.connect(self._on_nav_name_renamed)
 
         self.install_combo = QComboBox()
         self.install_combo.setMinimumWidth(scaled_px(190, minimum=150))
@@ -574,18 +575,25 @@ class ProjectConfigPage(QWidget):
         self.accent_bar.setFixedSize(scaled_px(4, minimum=3), scaled_px(24, minimum=18))
         self.title_label = ElidedLabel("", min_width=80, max_hint_width=460)
         self.title_label.setObjectName("projectHeroTitle")
-        self.key_pill = QLabel("")
-        self.key_pill.setObjectName("projectBadge")
-        self.status_badge = QLabel("")
-        self.status_badge.setObjectName("projectBadge")
+        self.title_label.setCursor(Qt.IBeamCursor)
+        self.title_label.installEventFilter(self)
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("输入项目名称（回车保存，Esc 取消）")
+        self.title_edit.hide()
+        self.title_edit.installEventFilter(self)
+        self.title_edit.returnPressed.connect(lambda: self._finish_title_edit(commit=True))
+
+        self.update_btn = AnimatedButton("检测更新", variant="mini")
+        self.update_btn.setToolTip("拉取最新代码更新并刷新当前版本号")
+        self.update_btn.clicked.connect(self._on_update_clicked)
         self.version_pill = QLabel("版本：未知")
         self.version_pill.setObjectName("projectBadge")
-        self.repo_btn = AnimatedButton("GitHub", variant="mini")
+        self.repo_btn = AnimatedButton("Github 仓库", variant="mini")
         self.repo_btn.clicked.connect(self._open_repo)
         hero_top.addWidget(self.accent_bar)
         hero_top.addWidget(self.title_label, 1)
-        hero_top.addWidget(self.key_pill)
-        hero_top.addWidget(self.status_badge)
+        hero_top.addWidget(self.title_edit, 1)
+        hero_top.addWidget(self.update_btn)
         hero_top.addWidget(self.version_pill)
         hero_top.addWidget(self.repo_btn)
         hero_layout.addLayout(hero_top)
@@ -595,16 +603,10 @@ class ProjectConfigPage(QWidget):
         self.gui_btn = AnimatedButton("启动GUI", variant="primary")
         self.gui_btn.setObjectName("primary")
         self.gui_btn.clicked.connect(lambda: self.open_gui_requested.emit(self._current_key) if self._current_key else None)
-        self.doctor_btn = AnimatedButton("环境检测")
-        self.doctor_btn.clicked.connect(self._on_doctor_clicked)
-        self.update_btn = AnimatedButton("更新版本")
-        self.update_btn.setToolTip("拉取最新代码更新并刷新当前版本号")
-        self.update_btn.clicked.connect(self._on_update_clicked)
         self.delete_btn = AnimatedButton("删除项目", variant="danger")
         self.delete_btn.setObjectName("danger")
         self.delete_btn.clicked.connect(self._on_delete_clicked)
-        for btn in (self.gui_btn, self.doctor_btn, self.update_btn):
-            actions.addWidget(btn)
+        actions.addWidget(self.gui_btn)
         actions.addStretch(1)
         actions.addWidget(self.delete_btn)
         hero_layout.addLayout(actions)
@@ -628,8 +630,6 @@ class ProjectConfigPage(QWidget):
         self._meta_grid.setColumnStretch(1, 1)
         self._meta_values = {}
         self._meta_caps = []
-        self._open_repo_row_btn = AnimatedButton("打开", variant="mini")
-        self._open_repo_row_btn.clicked.connect(self._open_repo)
         self._open_project_dir_btn = AnimatedButton("打开目录", variant="mini")
         self._open_project_dir_btn.clicked.connect(lambda: self._emit_dir("project"))
         self._browse_config_dir_btn = AnimatedButton("选择…", variant="mini")
@@ -645,10 +645,6 @@ class ProjectConfigPage(QWidget):
         self._import_config_btn.setToolTip("从外部选择配置文件并复制到当前配置目录")
         self._import_config_btn.clicked.connect(self._import_config_file)
 
-        self.display_name_edit = QLineEdit()
-        self.display_name_edit.setPlaceholderText("项目显示名称，如 三月七小助手（崩坏：星穹铁道）")
-        self.nav_name_edit = QLineEdit()
-        self.nav_name_edit.setPlaceholderText("顶部导航栏与卡片显示的简称（留空自动截取项目名称）")
         self.config_dir_edit = QLineEdit()
         self.config_dir_edit.setPlaceholderText("留空使用默认配置目录 configs/<项目>")
         self.config_dir_edit.textChanged.connect(self._on_config_dir_edited)
@@ -672,13 +668,9 @@ class ProjectConfigPage(QWidget):
         cfg_list_box.addWidget(self._import_config_btn)
 
         meta_rows = [
-            ("display_name", "项目名称", self.display_name_edit, None),
-            ("nav_name", "导航栏名称", self.nav_name_edit, None),
-            ("repo", "GitHub 仓库", None, self._open_repo_row_btn),
-            ("version", "当前版本", None, None),
             ("path", "项目目录", None, self._open_project_dir_btn),
             ("config_dir", "配置目录", self.config_dir_edit, cfg_dir_actions),
-            ("runner", "解释器 / 程序", self.runner_edit, self._browse_runner_btn),
+            ("runner", "启动程序", self.runner_edit, self._browse_runner_btn),
             ("args", "启动参数", self.args_edit, None),
             ("configs", "配置列表", None, cfg_list_actions),
         ]
@@ -908,7 +900,7 @@ class ProjectConfigPage(QWidget):
                 key,
                 short,
                 icon=_dot_icon(self._color_getter(key)),
-                tooltip=str((spec or {}).get("display_name", key)),
+                tooltip="{0}\n（双击可编辑导航栏名称，拖动可排序）".format(str((spec or {}).get("display_name", key))),
             )
         saved_order = list((config.settings().get("gui") or {}).get("project_tab_order") or [])
         if saved_order:
@@ -951,12 +943,9 @@ class ProjectConfigPage(QWidget):
 
         self.accent_bar.set_color(color)
         name = str(spec.get("display_name", key))
+        self._finish_title_edit(commit=False)
         self.title_label.setText(name)
-        self.title_label.setToolTip(name)
-        self.key_pill.setText(key)
-        self.status_badge.setText(
-            "{0} · {1}".format("已安装" if installed else "未安装", "已启用" if enabled else "已禁用")
-        )
+        self.title_label.setToolTip("{0}\n（双击可编辑项目名称）".format(name))
 
         pdir = self._project_path(key, spec)
         cached_ver = self._version_cache.get(pdir) or str(spec.get("version") or "")
@@ -966,7 +955,7 @@ class ProjectConfigPage(QWidget):
         repo = str(spec.get("repo") or "").strip()
         url = _repo_url(repo)
         self.repo_btn.setVisible(bool(url))
-        self.repo_btn.setText(repo or "GitHub")
+        self.repo_btn.setText("Github 仓库")
         self.repo_btn.setToolTip(url)
 
         has_gui = bool(spec.get("gui"))
@@ -977,7 +966,6 @@ class ProjectConfigPage(QWidget):
             else ("项目目录不存在，请先安装" if not installed else "注册表未配置 gui 入口")
         )
         self.update_btn.setEnabled(installed and not self._op_busy)
-        self.doctor_btn.setEnabled(not self._op_busy)
         self.delete_btn.setEnabled(not self._op_busy)
 
         # -- 元数据网格 -------------------------------------------------------
@@ -989,12 +977,6 @@ class ProjectConfigPage(QWidget):
 
         self._loading_form = True
         try:
-            repo_lbl = self._meta_values["repo"]
-            repo_lbl.setText(url or "未填写")
-            repo_lbl.setToolTip(url or "未填写")
-            ver_lbl = self._meta_values["version"]
-            ver_lbl.setText(ver_text)
-            ver_lbl.setToolTip(ver_text)
             path_lbl = self._meta_values["path"]
             path_lbl.setText(pdir or "未填写")
             path_lbl.setToolTip(pdir or "未填写")
@@ -1003,18 +985,13 @@ class ProjectConfigPage(QWidget):
             cfg_list_lbl.setToolTip(cfg_summary)
 
             cfg_dir_display = str(spec.get("config_dir") or cfg_dir)
-            self.display_name_edit.setText(name)
-            self.display_name_edit.setToolTip(name)
-            self.nav_name_edit.setText(str(spec.get("nav_name") or ""))
-            self.nav_name_edit.setToolTip(project_ops.project_nav_name(key, spec))
             self.config_dir_edit.setText(cfg_dir_display)
             self.config_dir_edit.setToolTip(str(cfg_dir))
             self.runner_edit.setText(runner)
-            self.runner_edit.setToolTip(runner or "未配置解释器 / 程序")
+            self.runner_edit.setToolTip(runner or "未配置启动程序")
             self.args_edit.setText(args_text)
             self.args_edit.setToolTip(args_text or "未配置启动参数")
 
-            self._open_repo_row_btn.setEnabled(bool(url))
             self._open_project_dir_btn.setEnabled(bool(pdir) and Path(pdir).exists())
             self._open_config_dir_btn.setEnabled(cfg_dir.exists())
 
@@ -1047,10 +1024,8 @@ class ProjectConfigPage(QWidget):
             self.install_btn,
             self.repo_btn,
             self.gui_btn,
-            self.doctor_btn,
             self.update_btn,
             self.delete_btn,
-            self._open_repo_row_btn,
             self._open_project_dir_btn,
             self._browse_config_dir_btn,
             self._open_config_dir_btn,
@@ -1219,6 +1194,68 @@ class ProjectConfigPage(QWidget):
         if url:
             QDesktopServices.openUrl(QUrl(url))
 
+    def eventFilter(self, obj, ev):
+        if obj is getattr(self, "title_label", None):
+            if ev.type() == QEvent.MouseButtonDblClick and ev.button() == Qt.LeftButton:
+                self._begin_title_edit()
+                return True
+        elif obj is getattr(self, "title_edit", None):
+            if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+                self._finish_title_edit(commit=False)
+                return True
+            if ev.type() == QEvent.FocusOut:
+                self._finish_title_edit(commit=True)
+                return False
+        return super().eventFilter(obj, ev)
+
+    def _begin_title_edit(self):
+        if not self._current_key or self._op_busy:
+            return
+        self.title_edit.setText(self.title_label.full_text())
+        self.title_label.hide()
+        self.title_edit.show()
+        self.title_edit.selectAll()
+        self.title_edit.setFocus()
+
+    def _finish_title_edit(self, commit=False):
+        edit = getattr(self, "title_edit", None)
+        if edit is None or not edit.isVisible():
+            return
+        new_text = edit.text().strip()
+        edit.hide()
+        self.title_label.show()
+        if not commit or not self._current_key:
+            return
+        self._persist_project_field(self._current_key, "display_name", new_text or self._current_key)
+
+    def _on_nav_name_renamed(self, key, new_text):
+        if not key or self._op_busy:
+            return
+        self._persist_project_field(key, "nav_name", new_text)
+
+    def _persist_project_field(self, key, field, value):
+        try:
+            data = config.load_yaml(config.PROJECTS_YAML, {}) or {}
+            spec = (data.get("projects") or {}).get(key)
+            if not isinstance(spec, dict):
+                return
+            if field == "nav_name" and not value:
+                if "nav_name" not in spec:
+                    return
+                spec.pop("nav_name", None)
+            else:
+                if spec.get(field) == value:
+                    return
+                spec[field] = value
+            config.save_yaml(config.PROJECTS_YAML, data)
+        except Exception as exc:
+            QMessageBox.critical(self, "保存名称失败", str(exc))
+            return
+        self._rendered_snapshot = None
+        self.reload()
+        self._log("core", "info", "已更新 {0} 的 {1}".format(key, "项目名称" if field == "display_name" else "导航栏名称"))
+        self.projects_changed.emit()
+
     def _save_params(self):
         key = self._current_key
         if not key or self._loading_form:
@@ -1239,14 +1276,6 @@ class ProjectConfigPage(QWidget):
         if not isinstance(spec, dict):
             QMessageBox.warning(self, "未找到项目", "afk_projects.yaml 中没有 {0}".format(key))
             return
-
-        display_val = self.display_name_edit.text().strip()
-        spec["display_name"] = display_val or key
-        nav_val = self.nav_name_edit.text().strip()
-        if nav_val:
-            spec["nav_name"] = nav_val
-        else:
-            spec.pop("nav_name", None)
 
         raw_cfg_dir = self.config_dir_edit.text().strip()
         default_dir = config.config_dir_for(key, {k: v for k, v in spec.items() if k != "config_dir"})
@@ -1318,7 +1347,6 @@ class ProjectConfigPage(QWidget):
     def _set_op_busy(self, busy):
         self._op_busy = bool(busy)
         for btn in (
-            self.doctor_btn,
             self.update_btn,
             self.delete_btn,
             self.save_params_btn,

@@ -20,9 +20,9 @@ from gui import icons, themes
 from gui.modern import (
     AccentBar,
     AnimatedButton,
+    AnimatedPill,
     ElidedLabel,
     HoverGlowCard,
-    StatusDot,
     current_theme,
     scaled_px,
     set_label_color,
@@ -131,7 +131,6 @@ class ProjectCard(HoverGlowCard):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        self.dot = StatusDot(_theme_status_colors()["pending"])
         display_name = str(spec.get("display_name", key))
         short_name = project_ops.project_nav_name(self.base_project, spec)
         # 用 ElidedLabel 而不是 QLabel：QLabel 的 minimumSizeHint 等于整段文字宽度，
@@ -141,7 +140,6 @@ class ProjectCard(HoverGlowCard):
         self.name_label.setObjectName("cardName")
         if display_name != self.name_label.text():
             self.name_label.setToolTip(display_name)
-        head.addWidget(self.dot)
         head.addWidget(self.name_label, 1)
         self.instance_pill = None
         if self.key != self.base_project:
@@ -151,15 +149,14 @@ class ProjectCard(HoverGlowCard):
             pill.setToolTip("同一项目的第 {0} 个配置任务（任务 ID: {1}）".format(suffix.lstrip("#"), self.key))
             head.addWidget(pill)
             self.instance_pill = pill
-        # 拖动把手仅作视觉提示；整张卡片空白或非交互子控件均可直接拖起
+        # 整张卡片空白或非交互子控件均可直接拖起排序
         self.setCursor(Qt.OpenHandCursor)
-        self.drag_handle = QLabel()
-        self.drag_handle.setObjectName("cardGrip")
-        self.drag_handle.setPixmap(
-            icons.make("grip", themes.icon_color(current_theme()), 14).pixmap(14, 14)
-        )
-        self.drag_handle.setToolTip("按住卡片任意区域拖动可调整运行顺序")
-        head.addWidget(self.drag_handle)
+        # 用语义状态胶囊替代左上角指示灯，置于标题行右侧
+        self._status_text = "等待"
+        self._status_color = _theme_status_colors()["pending"]
+        self.status_pill = AnimatedPill(self._status_text, self._status_color, parent=self)
+        self.status_label = self.status_pill
+        head.addWidget(self.status_pill)
         # 删除任务卡
         self.close_btn = AnimatedButton("", variant="mini")
         self.close_btn.setObjectName("cardClose")
@@ -170,28 +167,19 @@ class ProjectCard(HoverGlowCard):
         head.addWidget(self.close_btn)
         layout.addLayout(head)
 
-        # 状态与尝试次数并排同行（Linear 式紧凑元数据行：避免空尝试行白占 22px 高度）
-        meta_row = QHBoxLayout()
-        meta_row.setContentsMargins(0, 0, 0, 0)
-        meta_row.setSpacing(8)
-        self.status_label = QLabel("等待")
-        self.status_label.setObjectName("cardStatus")
-        # 记住当前画出来的状态文字/颜色，update_state 里据此跳过无变化的写入
-        self._status_text = "等待"
-        self._status_color = _theme_status_colors()["pending"]
-        set_label_color(self.status_label, self._status_color)
-        self.attempt_label = QLabel("")
-        self.attempt_label.setObjectName("cardAttempt")
-        meta_row.addWidget(self.status_label)
-        meta_row.addStretch(1)
-        meta_row.addWidget(self.attempt_label)
-        layout.addLayout(meta_row)
-
+        # 详情与尝试次数并排同行，卡片更紧凑
+        detail_row = QHBoxLayout()
+        detail_row.setContentsMargins(0, 0, 0, 0)
+        detail_row.setSpacing(8)
         self.detail_label = QLabel("未运行")
         self.detail_label.setObjectName("cardDetail")
         self.detail_label.setWordWrap(True)
-        self.detail_label.setMinimumHeight(28)
-        layout.addWidget(self.detail_label)
+        self.detail_label.setMinimumHeight(scaled_px(24, minimum=20))
+        self.attempt_label = QLabel("")
+        self.attempt_label.setObjectName("cardAttempt")
+        detail_row.addWidget(self.detail_label, 1)
+        detail_row.addWidget(self.attempt_label, 0, Qt.AlignTop)
+        layout.addLayout(detail_row)
 
         # 配置文件 / 实例选择行
         cfg_row = QHBoxLayout()
@@ -276,8 +264,7 @@ class ProjectCard(HoverGlowCard):
             return
         self._status_text = text
         self._status_color = color
-        self.status_label.setText(text)
-        set_label_color(self.status_label, color)
+        self.status_pill.set_state(text, color)
 
     def _apply_enabled(self, busy=None):
         """enabled: false 时把卡片标灰、禁用启动按钮并说明原因。
@@ -292,12 +279,10 @@ class ProjectCard(HoverGlowCard):
             if self._status_text == "已禁用":
                 pending_color = _theme_status_colors()["pending"]
                 self._set_status_text("等待", pending_color)
-                self.dot.set_state(pending_color, pulse=False)
                 self._set_text_if_changed(self.detail_label, "未运行")
         else:
             tip = "注册表里这个项目是 enabled: false，跑链时会跳过；要启用请到「项目配置」改成 true"
             self._set_status_text("已禁用", _theme_status_colors()["pending"])
-            self.dot.set_state(_theme_status_colors()["pending"], pulse=False)
             self._set_text_if_changed(self.detail_label, "注册表里 enabled: false，链会跳过它")
             self._set_text_if_changed(self.attempt_label, "")
         self._set_tooltip_if_changed(self.start_btn, tip)
@@ -446,9 +431,6 @@ class ProjectCard(HoverGlowCard):
         if color:
             self.color = color
             self.accent.set_color(color)
-        self.drag_handle.setPixmap(
-            icons.make("grip", themes.icon_color(theme), 14).pixmap(14, 14)
-        )
         self.close_btn.setIcon(
             icons.make("close", themes.icon_color(theme, subtle=True), 12)
         )
@@ -485,8 +467,6 @@ class ProjectCard(HoverGlowCard):
         self._apply_buttons(busy=bool(run) and status in BUSY_STATUSES)
         palette = _theme_status_colors()
         color = palette.get(status, palette["pending"])
-        period = 1.1 if status == "hang" else 1.6
-        self.dot.set_state(color, pulse=status in ("running", "hang"), period=period)
         self._set_status_text(STATUS_TEXT.get(status, status), color)
         if run is None:
             self._set_text_if_changed(self.detail_label, "未运行")

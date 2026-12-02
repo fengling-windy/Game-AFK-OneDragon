@@ -983,6 +983,9 @@ class StatusDot(QWidget):
 class AnimatedPill(QWidget):
     """背景/边框/文字颜色平滑过渡的状态胶囊（替代 QLabel#pill）。"""
 
+    def text(self):
+        return self._text
+
     def __init__(self, text="", color=None, parent=None):
         super().__init__(parent)
         self._text = str(text)
@@ -1071,15 +1074,19 @@ class SubNavBar(QFrame):
 
     current_changed = _Signal(str)
     order_changed = _Signal(list)
+    tab_renamed = _Signal(str, str)
 
     DRAG_THRESHOLD = 6
 
-    def __init__(self, draggable=True, parent=None):
+    def __init__(self, draggable=True, editable=False, parent=None):
         super().__init__(parent)
         from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QScrollArea
 
         self.setObjectName("subNavBar")
         self._draggable = bool(draggable)
+        self._editable = bool(editable)
+        self._inline_edit = None
+        self._inline_key = None
         self._drag_btn = None
         self._settling_btn = None
         self._drag_press_global = None
@@ -1229,72 +1236,123 @@ class SubNavBar(QFrame):
                 return True
             return super().eventFilter(obj, ev)
 
-        if self._draggable and isinstance(obj, QPushButton) and obj.property("tabKey") in self._tabs:
+        if isinstance(obj, QPushButton) and obj.property("tabKey") in self._tabs:
             etype = ev.type()
-            if etype == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
-                self._drag_btn = obj
-                self._drag_press_global = ev.globalPosition().toPoint()
-                self._drag_grab_x = self._holder.mapFromGlobal(self._drag_press_global).x() - obj.x()
-                self._dragging = False
-            elif etype == QEvent.MouseMove and self._drag_btn is obj and self._drag_press_global is not None:
-                cur_global = ev.globalPosition().toPoint()
-                if not self._dragging:
-                    if abs(cur_global.x() - self._drag_press_global.x()) >= self.DRAG_THRESHOLD:
-                        self._dragging = True
-                        self._settling_btn = None
-                        self._tabs_layout.setEnabled(False)
-                        obj.setProperty("dragging", True)
-                        self._repolish_tab(obj)
-                        obj.setCursor(Qt.ClosedHandCursor)
-                        add_shadow(obj, color=QColor("#0f172a"), alpha=52, blur=16, dy=4)
-                        obj.raise_()
-                if self._dragging and len(self._tab_order) > 1:
-                    x_holder = self._holder.mapFromGlobal(cur_global).x()
-                    max_x = max(0, self._holder.width() - obj.width())
-                    new_x = max(0, min(x_holder - self._drag_grab_x, max_x))
-                    obj.move(new_x, obj.y())
-                    obj.raise_()
-
-                    key = obj.property("tabKey")
-                    cur_idx = self._tab_order.index(key)
-                    widths, _slots, spacing, left = self._tab_slot_geometry()
-                    drag_center_x = float(new_x) + obj.width() * 0.5
-                    target_idx = pick_tab_drop_index(
-                        drag_center_x,
-                        widths,
-                        cur_idx,
-                        spacing=spacing,
-                        left_margin=left,
-                        hysteresis=6.0,
-                    )
-                    if target_idx != cur_idx:
-                        self._tab_order.pop(cur_idx)
-                        self._tab_order.insert(target_idx, key)
-                        self._spring_to_slots(exclude_btn=obj)
-                        obj.raise_()
-                    return True
-            elif etype == QEvent.MouseButtonRelease and self._drag_btn is obj:
-                was_dragging = self._dragging
+            if self._editable and etype == QEvent.MouseButtonDblClick and ev.button() == Qt.LeftButton:
                 self._drag_btn = None
                 self._drag_press_global = None
                 self._dragging = False
-                obj.setProperty("dragging", False)
-                self._repolish_tab(obj)
-                obj.setCursor(Qt.PointingHandCursor)
-                if was_dragging:
-                    obj.setGraphicsEffect(None)
-                    obj.setDown(False)
-                    self._settling_btn = obj
-                    self._sync_layout_order()
-                    self._spring_to_slots(exclude_btn=None)
-                    obj.raise_()
-                    if not self._tab_springs:
-                        self._settling_btn = None
-                        self._tabs_layout.setEnabled(True)
-                        self._tabs_layout.activate()
-                    self.order_changed.emit(self.tab_keys())
-                    return True
+                self._begin_inline_rename(obj)
+                return True
+            if self._draggable:
+                if etype == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                    self._drag_btn = obj
+                    self._drag_press_global = ev.globalPosition().toPoint()
+                    self._drag_grab_x = self._holder.mapFromGlobal(self._drag_press_global).x() - obj.x()
+                    self._dragging = False
+                elif etype == QEvent.MouseMove and self._drag_btn is obj and self._drag_press_global is not None:
+                    cur_global = ev.globalPosition().toPoint()
+                    if not self._dragging:
+                        if abs(cur_global.x() - self._drag_press_global.x()) >= self.DRAG_THRESHOLD:
+                            self._dragging = True
+                            self._settling_btn = None
+                            self._tabs_layout.setEnabled(False)
+                            obj.setProperty("dragging", True)
+                            self._repolish_tab(obj)
+                            obj.setCursor(Qt.ClosedHandCursor)
+                            add_shadow(obj, color=QColor("#0f172a"), alpha=52, blur=16, dy=4)
+                            obj.raise_()
+                    if self._dragging and len(self._tab_order) > 1:
+                        x_holder = self._holder.mapFromGlobal(cur_global).x()
+                        max_x = max(0, self._holder.width() - obj.width())
+                        new_x = max(0, min(x_holder - self._drag_grab_x, max_x))
+                        obj.move(new_x, obj.y())
+                        obj.raise_()
+
+                        key = obj.property("tabKey")
+                        cur_idx = self._tab_order.index(key)
+                        widths, _slots, spacing, left = self._tab_slot_geometry()
+                        drag_center_x = float(new_x) + obj.width() * 0.5
+                        target_idx = pick_tab_drop_index(
+                            drag_center_x,
+                            widths,
+                            cur_idx,
+                            spacing=spacing,
+                            left_margin=left,
+                            hysteresis=6.0,
+                        )
+                        if target_idx != cur_idx:
+                            self._tab_order.pop(cur_idx)
+                            self._tab_order.insert(target_idx, key)
+                            self._spring_to_slots(exclude_btn=obj)
+                            obj.raise_()
+                        return True
+                elif etype == QEvent.MouseButtonRelease and self._drag_btn is obj:
+                    was_dragging = self._dragging
+                    self._drag_btn = None
+                    self._drag_press_global = None
+                    self._dragging = False
+                    obj.setProperty("dragging", False)
+                    self._repolish_tab(obj)
+                    obj.setCursor(Qt.PointingHandCursor)
+                    if was_dragging:
+                        obj.setGraphicsEffect(None)
+                        obj.setDown(False)
+                        self._settling_btn = obj
+                        self._sync_layout_order()
+                        self._spring_to_slots(exclude_btn=None)
+                        obj.raise_()
+                        if not self._tab_springs:
+                            self._settling_btn = None
+                            self._tabs_layout.setEnabled(True)
+                            self._tabs_layout.activate()
+                        self.order_changed.emit(self.tab_keys())
+                        return True
+        if self._inline_edit is not None and obj is self._inline_edit:
+            if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+                self._finish_inline_rename(commit=False)
+                return True
+            if ev.type() == QEvent.FocusOut:
+                self._finish_inline_rename(commit=True)
+                return False
         return super().eventFilter(obj, ev)
+
+    def _begin_inline_rename(self, btn):
+        """在被双击的标签位置原地弹出输入框编辑名称。"""
+        from PySide6.QtWidgets import QLineEdit
+
+        self._finish_inline_rename(commit=False)
+        key = btn.property("tabKey")
+        if key not in self._tabs:
+            return
+        edit = QLineEdit(btn.text(), self._holder)
+        edit.setObjectName("subNavInlineEdit")
+        geom = btn.geometry()
+        w = max(geom.width() + scaled_px(24, minimum=18), scaled_px(108, minimum=88))
+        x = max(0, min(geom.x(), max(0, self._holder.width() - w)))
+        edit.setGeometry(x, geom.y(), w, geom.height())
+        edit.selectAll()
+        edit.installEventFilter(self)
+        edit.returnPressed.connect(lambda: self._finish_inline_rename(commit=True))
+        self._inline_edit = edit
+        self._inline_key = key
+        edit.show()
+        edit.raise_()
+        edit.setFocus()
+
+    def _finish_inline_rename(self, commit=False):
+        edit = self._inline_edit
+        key = self._inline_key
+        if edit is None:
+            return
+        self._inline_edit = None
+        self._inline_key = None
+        new_text = edit.text().strip()
+        edit.removeEventFilter(self)
+        edit.hide()
+        edit.deleteLater()
+        if commit and key is not None:
+            self.tab_renamed.emit(key, new_text)
 
     def add_trailing(self, widget):
         self._trail.addWidget(widget)
