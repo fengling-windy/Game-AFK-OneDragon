@@ -239,7 +239,8 @@ def run_checks():
                         bettergi_tasks,
                         sum(1 for enabled in (data.get("TaskEnabledList") or {}).values() if enabled),
                     )
-                except Exception:
+                except (OSError, ValueError, TypeError, AttributeError) as exc:
+                    logging.getLogger("afk.doctor").debug("read BetterGI task config failed: %s", exc)
                     continue
     results.append(
         {
@@ -294,7 +295,8 @@ def run_checks():
                 pname = (proc.info.get("name") or "").lower()
                 if any(token in pname for token in emulator_names):
                     running.append(proc.info.get("name"))
-            except Exception:
+            except (psutil.Error, AttributeError) as exc:
+                logging.getLogger("afk.doctor").debug("inspect emulator process failed: %s", exc)
                 continue
         results.append(
             {
@@ -317,7 +319,8 @@ def run_checks():
                 pname = (proc.info.get("name") or "").lower()
                 if any(token in pname for token in game_tokens):
                     found.append(proc.info.get("name"))
-            except Exception:
+            except (psutil.Error, AttributeError) as exc:
+                logging.getLogger("afk.doctor").debug("inspect game process failed: %s", exc)
                 continue
         results.append(
             {
@@ -434,7 +437,8 @@ def run_project_checks(key, spec=None):
                 try:
                     data = _json.loads(item_path.read_text(encoding="utf-8-sig"))
                     tasks = max(tasks, sum(1 for v in (data.get("TaskEnabledList") or {}).values() if v))
-                except Exception:
+                except (OSError, ValueError, TypeError, AttributeError) as exc:
+                    logging.getLogger("afk.doctor").debug("read one_dragon config %s failed: %s", item_path, exc)
                     continue
         results.append({
             "group": "project", "name": "BetterGI:tasks",

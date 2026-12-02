@@ -44,8 +44,20 @@ func afkEmit(kind string, level string, message string, data map[string]interfac
 	if err != nil {
 		return
 	}
-	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/event"
-	resp, err := afkHTTPClient.Post(url, "application/json", bytes.NewReader(body))
+	host := os.Getenv("AFK_EVENT_HOST")
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	url := "http://" + host + ":" + strconv.Itoa(port) + "/event"
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token := os.Getenv("AFK_EVENT_TOKEN"); token != "" {
+		req.Header.Set("X-AFK-Token", token)
+	}
+	resp, err := afkHTTPClient.Do(req)
 	if err != nil {
 		return
 	}

@@ -383,7 +383,8 @@ class MuMuController:
                     if name in ("mumunxdevice.exe", "mumuvmmheadless.exe"):
                         proc.kill()
                         killed.append(proc.info.get("pid"))
-                except Exception:
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
+                    logging.getLogger("afk.emulator").debug("skip emulator process cleanup: %s", exc)
                     continue
             if killed:
                 self._emit("MuMu processes killed: {0}".format(sorted(killed)), level="warn")

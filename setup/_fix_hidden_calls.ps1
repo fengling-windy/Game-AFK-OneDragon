@@ -1,10 +1,11 @@
+$coreDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'afk_core'
 $files = @(
-    'E:\GameAFK\Auto-AFK\afk_core\emulator.py',
-    'E:\GameAFK\Auto-AFK\afk_core\repair.py',
-    'E:\GameAFK\Auto-AFK\afk_core\configsync.py',
-    'E:\GameAFK\Auto-AFK\afk_core\doctor.py',
-    'E:\GameAFK\Auto-AFK\afk_core\updater.py',
-    'E:\GameAFK\Auto-AFK\afk_core\supervisor.py'
+    (Join-Path $coreDir 'emulator.py'),
+    (Join-Path $coreDir 'repair.py'),
+    (Join-Path $coreDir 'configsync.py'),
+    (Join-Path $coreDir 'doctor.py'),
+    (Join-Path $coreDir 'updater.py'),
+    (Join-Path $coreDir 'supervisor.py')
 )
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 foreach ($f in $files) {

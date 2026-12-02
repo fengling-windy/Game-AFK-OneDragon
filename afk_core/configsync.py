@@ -181,9 +181,18 @@ def restore(key, spec):
 
 
 def import_release_config(key, spec):
-    source_root = Path(
-        (config.settings().get("configsync", {}) or {}).get("source_root", "E:/GameAFK")
-    )
+    raw_source = str((config.settings().get("configsync", {}) or {}).get("source_root", "") or "").strip()
+    if not raw_source:
+        logging.getLogger("afk.configsync").warning(
+            "configsync.source_root 未配置，跳过导入 %s 发布版配置", key
+        )
+        return []
+    source_root = Path(raw_source)
+    if not source_root.exists():
+        logging.getLogger("afk.configsync").warning(
+            "configsync.source_root 路径不存在（%s），跳过导入 %s", source_root, key
+        )
+        return []
     store = _store_dir(key, spec)
     store.mkdir(parents=True, exist_ok=True)
     results = []

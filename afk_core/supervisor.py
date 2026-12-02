@@ -32,211 +32,14 @@ def is_admin():
 
 # cap per-cycle tail reads so a log burst cannot balloon memory; the rest is
 # picked up on the next cycle (partial lines stay buffered)
-MAX_TAIL_CHUNK = 1 * 1024 * 1024
-
-
-class FileTailer:
-    def __init__(self, path, start_at_end=True):
-        self.path = Path(path)
-        self.pos = 0
-        self.partial = ""
-        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="ignore")
-        if start_at_end:
-            try:
-                self.pos = self.path.stat().st_size
-            except OSError:
-                self.pos = 0
-
-    def read_new(self):
-        try:
-            size = self.path.stat().st_size
-        except OSError:
-            return []
-        if size < self.pos:
-            self.pos = 0
-            self.partial = ""
-            self._decoder.reset()
-        if size == self.pos:
-            return []
-        try:
-            with open(self.path, "rb") as f:
-                f.seek(self.pos)
-                raw = f.read(MAX_TAIL_CHUNK)
-                self.pos = f.tell()
-        except OSError:
-            return []
-        if not raw:
-            return []
-        data = self._decoder.decode(raw)
-        if not data:
-            return []
-        text = self.partial + data
-        lines = text.splitlines()
-        self.partial = ""
-        if not data.endswith(("\n", "\r")):
-            self.partial = lines.pop() if lines else ""
-        # 在这里就抹掉 ANSI：读取流只有这一个出口，下游（模式匹配、GUI 日志区、
-        # 错误报告、events.jsonl）全都自动干净，不必每处各写一遍。
-        return [clean for clean in (strip_ansi(line) for line in lines) if clean.strip()]
-
-
-class ProjectRun:
-    def __init__(self, key, spec, attempt=1):
-        self.key = key
-        self.spec = spec
-        self.attempt = attempt
-        self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
-        self.process = None
-        self.status = "pending"
-        self.exit_code = None
-        self.started_at = None
-        self.finished_at = None
-        self.hanging = False
-        self.stopped = False
-        self.last_message = ""
-        self.report_dir = ""
-        self.children = set()
-        self.managed_emulator = False
-        self.managed_main = False
-        self.finished_by_pattern = False
-        self.window_seen = False
-        self.finished_event = threading.Event()
-        self.out_log = config.PROJECT_LOGS / "{0}_{1}.out.log".format(key, self.run_id)
-        self.err_log = config.PROJECT_LOGS / "{0}_{1}.err.log".format(key, self.run_id)
-
-    @property
-    def alive(self):
-        return self.process is not None and self.process.poll() is None
-
-    @property
-    def terminal(self):
-        return self.status in ("success", "success_unverified", "failed", "stopped", "hang")
-
-    def to_dict(self):
-        return {
-            "key": self.key,
-            "run_id": self.run_id,
-            "attempt": self.attempt,
-            "status": self.status,
-            "exit_code": self.exit_code,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "hanging": self.hanging,
-            "stopped": self.stopped,
-            "last_message": self.last_message,
-            "report_dir": self.report_dir,
-            "managed_emulator": self.managed_emulator,
-            "managed_main": self.managed_main,
-            "window_seen": self.window_seen,
-            "pid": self.process.pid if self.process else None,
-            # 本次运行自己的日志文件。历史缺陷：这里一直没输出，而
-            # gui/main.py 的「打开日志」正是按 run["out_log"] 去找「最近一次
-            # 运行的具体日志」，拿不到就只能退到 glob(项目_*.out.log) 取最后
-            # 一个文件——多次运行后碰巧也是最新那份，但语义不是「你点的这张卡
-            # 这一次运行」。转成字符串，方便 JSON 落盘与跨进程传给 GUI。
-            "out_log": str(self.out_log),
-            "err_log": str(self.err_log),
-        }
-
-
-def apply_chain_order(members, order):
-    """按 chain.order 给组内成员排序；未列出的项目保持原相对顺序垫底。"""
-    rank = {str(k): i for i, k in enumerate(order or [])}
-    return sorted(members, key=lambda m: rank.get(m, len(rank)))
-
-
-def merge_parallel_blocks(steps, blocks, warn=None):
-    """把 ``chain.parallel_blocks`` 里的相邻步骤合并成「同时运行」的一步。
-
-    steps 是 _chain_plan 产出的步骤序列（每步 dict：group/members/parallel）。
-    blocks 形如 ``[["A", "B"], ["C", "D", "E"]]``：
-
-    * 同一块里的项目必须在步骤序列里**连续相邻**——跨过别的项目就合并等于
-      偷偷改变运行顺序，所以整块作废并告警，而不是尽力而为地凑；
-    * 块里可以包含「本来就已经是并行的一步」（默认注册表里三月七 + BAAH 就
-      同属 ``cloud_and_emulator`` 并行组）——但只有那一步的成员全都在块里
-      才允许，否则等于把用户没点的项目偷偷拉进并行组，同样整块作废；
-    * 合并后的一步沿用块里第一个项目所在步骤的分组（只为日志与
-      continue_on_failure 取默认值）。
-    """
-    if not blocks:
-        return steps
-    result = list(steps)
-    for block in blocks:
-        keys = [str(k) for k in (block or []) if isinstance(k, (str, int))]
-        if len(keys) < 2:
-            continue
-        positions = []
-        broken = False
-        for key in keys:
-            hits = [i for i, step in enumerate(result) if key in step.get("members", [])]
-            if len(hits) != 1:
-                broken = True
-                break
-            positions.append(hits[0])
-        unique = sorted(set(positions))
-        # 同一个步骤里可能有两个块成员（它们本来就在同一并行组里），这不算
-        # 冲突；只有「某个成员压根不在这次运行里」或「同一步被拆到多处」才作废。
-        if broken:
-            if warn is not None:
-                warn("并行块 {0} 已忽略：有项目不在这次运行里，或不在同一步内".format(keys))
-            continue
-        if unique != list(range(unique[0], unique[0] + len(unique))):
-            if warn is not None:
-                warn("并行块 {0} 已忽略：项目之间隔着别的项目，只能把相邻的任务设为并行".format(keys))
-            continue
-        # 已经是并行的一步可以被扩展，但它原有的成员必须都在块里：
-        # 否则「A-B 并行 + 只点 A 与 C」会把 B 偷偷拉进来。
-        stolen = []
-        for i in unique:
-            step_members = result[i].get("members", [])
-            if len(step_members) > 1:
-                stolen.extend(m for m in step_members if m not in keys)
-        if stolen:
-            if warn is not None:
-                warn(
-                    "并行块 {0} 已忽略：{1} 已经在另一个并行组里".format(keys, "、".join(stolen))
-                )
-            continue
-        merged = {
-            "group": result[unique[0]].get("group"),
-            "members": [m for i in unique for m in result[i].get("members", [])],
-            "parallel": True,
-            "merged": True,
-        }
-        result[unique[0] : unique[-1] + 1] = [merged]
-    return result
-
-
-
-def normalize_chain_tasks(settings, registry):
-    """读 settings.chain.tasks，丢掉项目不存在的条目；没写（或为空）返回 []。
-
-    每条任务 ``{"id", "project", "config", "enabled"}``：同一个项目可以出现多次
-    （id 不同），各自指定不同的配置文件。
-    """
-    chain = (settings or {}).get("chain") or {}
-    raw = chain.get("tasks")
-    if not isinstance(raw, list):
-        return []
-    projects = (registry or {}).get("projects", {}) or {}
-    out = []
-    seen = set()
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        project = str(item.get("project") or "")
-        tid = str(item.get("id") or project)
-        if project not in projects or tid in seen:
-            continue
-        seen.add(tid)
-        out.append({
-            "id": tid,
-            "project": project,
-            "config": str(item.get("config") or "").strip(),
-            "enabled": bool(item.get("enabled", True)),
-        })
-    return out
+from .chain_planner import (  # noqa: F401
+    MAX_TAIL_CHUNK,
+    FileTailer,
+    ProjectRun,
+    apply_chain_order,
+    merge_parallel_blocks,
+    normalize_chain_tasks,
+)
 
 
 class Supervisor:
@@ -665,7 +468,9 @@ class Supervisor:
         env["AFK_MONITOR"] = "1"
         env["AFK_PROJECT"] = key
         env["AFK_RUN_ID"] = run.run_id
+        env["AFK_EVENT_HOST"] = self.bus.host
         env["AFK_EVENT_PORT"] = str(self.bus.port)
+        env["AFK_EVENT_TOKEN"] = self.bus.token
         env["AFK_EVENT_SPOOL"] = str(config.PROJECT_LOGS / "{0}_spool.jsonl".format(key))
         env["AFK_HEARTBEAT_SEC"] = str(self.settings.get("heartbeat_sec", 20))
         env["PYTHONUNBUFFERED"] = "1"
@@ -889,6 +694,7 @@ class Supervisor:
         stderr_tailer = FileTailer(run.err_log, start_at_end=False)
         project_dir = config.project_dir(spec)
         extra_tailers = []
+        now_mono = time.monotonic()
         for rel in spec.get("log_files", []) or []:
             resolved = self._resolve_log_path(project_dir, rel)
             extra_tailers.append(
@@ -896,6 +702,7 @@ class Supervisor:
                     "pattern": rel,
                     "resolved": resolved,
                     "tailer": FileTailer(resolved, start_at_end=True) if resolved else None,
+                    "last_probe": now_mono,
                 }
             )
         window_keywords = [str(k) for k in (spec.get("window_keywords") or []) if str(k).strip()]
@@ -936,13 +743,23 @@ class Supervisor:
                         "data": {"source": "stderr"},
                     }
                 )
+            now_mono = time.monotonic()
             for entry in extra_tailers:
-                resolved = self._resolve_log_path(project_dir, entry["pattern"])
-                if resolved != entry["resolved"]:
-                    entry["resolved"] = resolved
-                    # after the process exited, a freshly appeared log file is
-                    # read from its beginning (it may only be written at exit)
-                    entry["tailer"] = FileTailer(resolved, start_at_end=not create_from_start) if resolved else None
+                # B1: 对通配符日志路径重探测做 4s 节流，平时仅高频读已打开句柄；
+                # 进程退出后 (create_from_start=True) 或尚未命中任何文件时立即探测。
+                need_probe = (
+                    create_from_start
+                    or entry["tailer"] is None
+                    or (now_mono - entry.get("last_probe", 0.0)) >= 4.0
+                )
+                if need_probe:
+                    entry["last_probe"] = now_mono
+                    resolved = self._resolve_log_path(project_dir, entry["pattern"])
+                    if resolved != entry["resolved"]:
+                        entry["resolved"] = resolved
+                        # after the process exited, a freshly appeared log file is
+                        # read from its beginning (it may only be written at exit)
+                        entry["tailer"] = FileTailer(resolved, start_at_end=not create_from_start) if resolved else None
                 if entry["tailer"] is not None:
                     new_lines = entry["tailer"].read_new()
                     if new_lines:
@@ -1209,7 +1026,10 @@ class Supervisor:
                         what="repair.retry_delay_sec",
                     )
                 )
-                self.start_project(key, attempt=run.attempt + 1)
+                try:
+                    self.start_project(key, attempt=run.attempt + 1)
+                finally:
+                    run.finished_event.set()
                 return
             reason = "unrecoverable failure: {0}".format(outcome.get("reason", "unknown"))
             report_dir = self._make_report(key, reason, run, watcher, outcome.get("attempts"))
@@ -1290,7 +1110,8 @@ class Supervisor:
                     try:
                         if proc.info.get("ppid") == dead_pid:
                             run.children.add(proc.info["pid"])
-                    except Exception:
+                    except (psutil.Error, KeyError) as exc:
+                        logging.getLogger("afk.supervisor").debug("scan child pid failed: %s", exc)
                         continue
             except Exception as exc:
                 logging.getLogger("afk.supervisor").debug(
@@ -1309,7 +1130,8 @@ class Supervisor:
                             "kill leftover child %s failed: %s", child.pid, exc)
                 proc.kill()
                 killed.append(pid)
-            except Exception:
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
+                logging.getLogger("afk.supervisor").debug("kill tracked pid %s failed: %s", pid, exc)
                 continue
         run.children.clear()
         for name in run.spec.get("cleanup_processes", []) or []:
@@ -1320,7 +1142,8 @@ class Supervisor:
                     if pname == target:
                         proc.kill()
                         killed.append(proc.info.get("pid"))
-                except Exception:
+                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
+                    logging.getLogger("afk.supervisor").debug("kill process %s failed: %s", target, exc)
                     continue
         if killed:
             self._emit(run.key, "cleanup", "cleaned leftover processes: {0}".format(sorted(set(killed))))

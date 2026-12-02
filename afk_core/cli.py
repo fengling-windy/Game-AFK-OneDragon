@@ -41,12 +41,24 @@ def _server_info():
     return info if info.get("port") else None
 
 
+def _connect_host(info):
+    host = str(info.get("host") or "").strip()
+    if not host or host in ("0.0.0.0", "::"):
+        return "127.0.0.1"
+    return host
+
+
 def _remote_get(path, timeout=3):
     info = _server_info()
     if not info:
         return None
+    req = urllib.request.Request(
+        "http://{0}:{1}{2}".format(_connect_host(info), info["port"], path),
+        headers={"X-AFK-Token": str(info.get("token", ""))},
+        method="GET",
+    )
     try:
-        with urllib.request.urlopen("http://127.0.0.1:{0}{1}".format(info["port"], path), timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -57,7 +69,7 @@ def _remote_post(path, payload, timeout=5):
     if not info:
         return None
     req = urllib.request.Request(
-        "http://127.0.0.1:{0}{1}".format(info["port"], path),
+        "http://{0}:{1}{2}".format(_connect_host(info), info["port"], path),
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "X-AFK-Token": str(info.get("token", ""))},
         method="POST",

@@ -433,7 +433,8 @@ class RunOrderPage(QWidget):
         if card is None:
             return
         self._drag_grab = None
-        add_shadow(card, color="#000000", alpha=55, blur=24, dy=8)
+        shadow_color, shadow_alpha = themes.drag_shadow_spec(current_theme())
+        add_shadow(card, color=shadow_color, alpha=shadow_alpha, blur=24, dy=8)
         self.cards_host.set_floating(card)
         self.links.raise_()
         card.raise_()

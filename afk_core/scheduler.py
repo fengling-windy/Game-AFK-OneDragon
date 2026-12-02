@@ -33,6 +33,7 @@ class Scheduler:
             try:
                 self._tick()
             except Exception:
+                logging.getLogger("afk.scheduler").debug("scheduler tick failed", exc_info=True)
                 continue
 
     def _parse_time(self, target):

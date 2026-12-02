@@ -9,11 +9,17 @@
 param(
     [string]$Label = "baseline",
     [string]$EnvSpec = "",
-    [int]$WaitSec = 12
+    [int]$WaitSec = 12,
+    [string]$MuMuRoot = ""
 )
 
 $werDir = "C:\ProgramData\Microsoft\Windows\WER\ReportArchive"
-$nx = "E:\MuMuPlayer\nx_main"
+if (-not $MuMuRoot) {
+    $candidates = @("C:\Program Files\Netease\MuMuPlayer-12.0", "D:\MuMuPlayer", "E:\MuMuPlayer")
+    $MuMuRoot = ($candidates | Where-Object { Test-Path (Join-Path $_ "nx_main\MuMuManager.exe") } | Select-Object -First 1)
+    if (-not $MuMuRoot) { $MuMuRoot = "C:\Program Files\Netease\MuMuPlayer-12.0" }
+}
+$nx = Join-Path $MuMuRoot "nx_main"
 $exe = Join-Path $nx "MuMuManager.exe"
 
 function Get-WerSnapshot {

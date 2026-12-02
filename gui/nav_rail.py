@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui import icons, themes
-from gui.modern import current_theme, current_ui_scale, md3_emphasized_decelerate, md3_standard
+from gui.modern import current_theme, current_ui_scale, md3_emphasized_decelerate, md3_standard, scaled_px
 
 
 def _mix_color(a, b, t):
@@ -389,7 +389,7 @@ class _BrandLogoButton(QPushButton):
         self._icon_px = 32
         self._pixmap = None
         self._expand_icon = QIcon()
-        self.setFixedSize(44, 40)
+        self.setFixedSize(scaled_px(44, minimum=36), scaled_px(40, minimum=32))
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(170)
         self._anim.setEasingCurve(md3_standard())
@@ -530,7 +530,7 @@ class NavRail(QWidget):
         self._brand_label = brand_label
 
         collapse_btn = _CollapseButton(self)
-        collapse_btn.setFixedSize(34, 34)
+        collapse_btn.setFixedSize(scaled_px(34, minimum=28), scaled_px(34, minimum=28))
         collapse_btn.setToolTip("收起导航栏")
         collapse_btn.clicked.connect(self.toggle_collapsed)
         self._collapse_btn = collapse_btn
@@ -552,7 +552,6 @@ class NavRail(QWidget):
         self._scroll.setFrameShape(QFrame.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._scroll.setStyleSheet("QScrollArea#navScroll { background: transparent; border: none; }")
         self._list = QWidget()
         self._list.setObjectName("navList")
         self._list_layout = QVBoxLayout(self._list)
@@ -632,7 +631,7 @@ class NavRail(QWidget):
         if self._bottom_items:
             divider = QFrame()
             divider.setObjectName("navDivider")
-            divider.setFixedHeight(1)
+            divider.setFixedHeight(scaled_px(1, minimum=1))
             self._bottom_divider = divider
             layout.addWidget(divider)
             for item in self._bottom_items:

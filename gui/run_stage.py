@@ -19,7 +19,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui.modern import AnimatedButton, ElidedLabel, HoverGlowCard, StatusDot
+from gui import themes
+from gui.modern import (
+    AccentBar,
+    AnimatedButton,
+    ElidedLabel,
+    HoverGlowCard,
+    StatusDot,
+    current_theme,
+    scaled_px,
+    set_label_color,
+)
 
 LIVE = ("running", "hang")
 TERMINAL = ("success", "success_unverified", "failed", "stopped", "hang")
@@ -56,8 +66,8 @@ class _SideCard(QFrame):
         layout.addLayout(top)
         title_row = QHBoxLayout()
         title_row.setSpacing(7)
-        self.bar = QFrame()
-        self.bar.setFixedSize(3, 16)
+        self.bar = AccentBar(None, radius=1.5, parent=self)
+        self.bar.setFixedSize(scaled_px(3, minimum=2), scaled_px(16, minimum=12))
         self.title = ElidedLabel("", min_width=40, max_hint_width=240)
         self.title.setObjectName("stageSideTitle")
         self.config = QLabel("")
@@ -82,20 +92,21 @@ class _SideCard(QFrame):
         self._sig = sig
         if not info:
             self.title.setText(self._empty_text)
-            self.title.setStyleSheet("color: gray;")
-            self.bar.setStyleSheet("background: transparent;")
+            set_label_color(self.title, themes.resolve(current_theme())["text_dim"])
+            self.bar.set_color(None)
             self.config.hide()
             self.status.setText("")
+            set_label_color(self.status, None)
             self.detail.setText("")
             return
-        self.title.setStyleSheet("")
+        set_label_color(self.title, None)
         self.title.setText(info["title"])
-        self.bar.setStyleSheet("background: {0}; border-radius: 1.5px;".format(info["color"]))
+        self.bar.set_color(info["color"])
         cfg = info.get("config") or ""
         self.config.setText(cfg)
         self.config.setVisible(bool(cfg))
         self.status.setText(info.get("status_text", ""))
-        self.status.setStyleSheet("color: {0};".format(info["status_color"]) if info.get("status_color") else "")
+        set_label_color(self.status, info.get("status_color") or None)
         self.detail.setText(info.get("detail", ""))
 
 
@@ -327,7 +338,7 @@ class RunStageWidget(QWidget):
             row.config.setText(cfg)
             row.config.setVisible(bool(cfg))
             row.status.setText(text)
-            row.status.setStyleSheet("color: {0};".format(color))
+            set_label_color(row.status, color)
             row.dot.set_state(color, pulse=True, period=1.1 if r.get("status") == "hang" else 1.6)
             parts = []
             if r.get("pid"):

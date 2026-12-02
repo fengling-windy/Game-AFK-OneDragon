@@ -4,6 +4,7 @@
 """
 
 import json
+import logging
 import platform
 import re
 import sys
@@ -41,7 +42,11 @@ from gui.modern import (
     current_ui_scale,
     enable_smooth_scroll,
     normalize_ui_scale,
+    scaled_px,
+    set_label_color,
 )
+
+_LOG = logging.getLogger("afk.gui")
 
 UI_SCALE_OPTIONS = [
     ("85%（紧凑）", 0.85),
@@ -100,13 +105,19 @@ def _as_int(value, default, low=None, high=None, what=""):
     return numval.as_int(value, default, low=low, high=high, what=what)
 
 
+def _mono_font():
+    font = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
+    font.setStyleHint(QFont.Monospace)
+    return font
+
+
 def _parse_hhmm(raw):
     try:
         hour, minute = [int(x) for x in str(raw).split(":")[:2]]
         if 0 <= hour <= 23 and 0 <= minute <= 59:
             return QTime(hour, minute)
-    except Exception:
-        pass
+    except (TypeError, ValueError) as exc:
+        _LOG.debug("invalid hh:mm %r, fallback to 04:00: %s", raw, exc)
     return QTime(4, 0)
 
 
@@ -210,10 +221,18 @@ class SettingsPage(QWidget):
         return vbox
 
     def _build_tabs(self):
-        # =====================================================================
+        rows = []
+        rows.extend(self._build_general_tab(self._make_tab("general", "常规与外观", "sliders")))
+        rows.extend(self._build_automation_tab(self._make_tab("automation", "自动化与任务链", "play")))
+        rows.extend(self._build_update_emulator_tab(self._make_tab("update_emulator", "更新与模拟器", "refresh")))
+        rows.extend(self._build_repair_notify_tab(self._make_tab("repair_notify", "修复与通知", "shield")))
+        rows.extend(self._build_maintenance_tab(self._make_tab("maintenance", "日志与维护", "file")))
+        self._build_advanced_tab(self._make_tab("advanced", "高级设置", "tools"))
+        self._build_about_tab(self._make_tab("about", "关于", "info"))
+        self._responsive_rows = tuple(rows)
+
+    def _build_general_tab(self, gen):
         # 1. 常规与外观
-        # =====================================================================
-        gen = self._make_tab("general", "常规与外观", "sliders")
 
         self.appearance_card = _SectionCard(
             "外观",
@@ -237,7 +256,7 @@ class SettingsPage(QWidget):
         scale_cap = QLabel("UI 大小")
         scale_cap.setObjectName("hintLabel")
         self.ui_scale_minus_btn = AnimatedButton("-", variant="mini")
-        self.ui_scale_minus_btn.setFixedWidth(28)
+        self.ui_scale_minus_btn.setFixedWidth(scaled_px(28, minimum=24))
         self.ui_scale_minus_btn.setToolTip("缩小界面比例")
         self.ui_scale_minus_btn.clicked.connect(lambda: self._step_ui_scale(-1))
         self.ui_scale_combo = QComboBox()
@@ -245,7 +264,7 @@ class SettingsPage(QWidget):
             self.ui_scale_combo.addItem(label, val)
         self.ui_scale_combo.currentIndexChanged.connect(self._save_appearance)
         self.ui_scale_plus_btn = AnimatedButton("+", variant="mini")
-        self.ui_scale_plus_btn.setFixedWidth(28)
+        self.ui_scale_plus_btn.setFixedWidth(scaled_px(28, minimum=24))
         self.ui_scale_plus_btn.setToolTip("放大界面比例")
         self.ui_scale_plus_btn.clicked.connect(lambda: self._step_ui_scale(1))
         scale_row.addWidget(scale_cap)
@@ -339,11 +358,10 @@ class SettingsPage(QWidget):
         self.autostart_card.body.addWidget(self.autostart_hint)
         gen.addWidget(self.autostart_card)
         gen.addStretch(1)
+        return (bg_row, auto_row)
 
-        # =====================================================================
+    def _build_automation_tab(self, auto_tab):
         # 2. 自动化与任务链
-        # =====================================================================
-        auto_tab = self._make_tab("automation", "自动化与任务链", "play")
 
         self.schedule_card = _SectionCard(
             "定时启动",
@@ -480,11 +498,10 @@ class SettingsPage(QWidget):
         self.post_card.body.addLayout(post_row)
         auto_tab.addWidget(self.post_card)
         auto_tab.addStretch(1)
+        return (sched_row, days_row, idle_row, done_row, chain_row, post_row)
 
-        # =====================================================================
+    def _build_update_emulator_tab(self, upd_tab):
         # 3. 更新与模拟器
-        # =====================================================================
-        upd_tab = self._make_tab("update_emulator", "更新与模拟器", "refresh")
 
         self.pre_run_card = _SectionCard(
             "运行前与启动更新",
@@ -586,11 +603,10 @@ class SettingsPage(QWidget):
             self.emulator_card.body.addLayout(row)
         upd_tab.addWidget(self.emulator_card)
         upd_tab.addStretch(1)
+        return (upd_actions_row, emu_checks_row, emu_num_row, emu_main_row, emu_dev_row, emu_mgr_row)
 
-        # =====================================================================
+    def _build_repair_notify_tab(self, rn_tab):
         # 4. 修复与通知
-        # =====================================================================
-        rn_tab = self._make_tab("repair_notify", "修复与通知", "shield")
 
         self.repair_card = _SectionCard(
             "自动修复引擎",
@@ -664,10 +680,8 @@ class SettingsPage(QWidget):
         params_cap.setObjectName("hintLabel")
         self.notify_card.body.addWidget(params_cap)
         self.notify_params_edit = QPlainTextEdit()
-        self.notify_params_edit.setFixedHeight(96)
-        mono = QFont("Cascadia Mono", 10)
-        mono.setStyleHint(QFont.Monospace)
-        self.notify_params_edit.setFont(mono)
+        self.notify_params_edit.setFixedHeight(scaled_px(96, minimum=72))
+        self.notify_params_edit.setFont(_mono_font())
         self.notify_params_edit.setPlaceholderText("{}")
         self.notify_card.body.addWidget(self.notify_params_edit)
 
@@ -686,11 +700,10 @@ class SettingsPage(QWidget):
         self.notify_card.body.addLayout(notify_actions)
         rn_tab.addWidget(self.notify_card)
         rn_tab.addStretch(1)
+        return (notify_top,)
 
-        # =====================================================================
+    def _build_maintenance_tab(self, maint_tab):
         # 5. 日志与维护
-        # =====================================================================
-        maint_tab = self._make_tab("maintenance", "日志与维护", "file")
 
         self.housekeeping_card = _SectionCard(
             "日志与错误报告自动清理",
@@ -768,17 +781,16 @@ class SettingsPage(QWidget):
         self.stats_card.body.addLayout(stats_head)
         self.stats_view = QPlainTextEdit()
         self.stats_view.setReadOnly(True)
-        self.stats_view.setMinimumHeight(180)
-        self.stats_view.setFont(mono)
+        self.stats_view.setMinimumHeight(scaled_px(180, minimum=140))
+        self.stats_view.setFont(_mono_font())
         enable_smooth_scroll(self.stats_view)
         self.stats_card.body.addWidget(self.stats_view)
         maint_tab.addWidget(self.stats_card)
         maint_tab.addStretch(1)
+        return (hk_row, maint_row)
 
-        # =====================================================================
+    def _build_advanced_tab(self, adv_tab):
         # 6. 高级设置
-        # =====================================================================
-        adv_tab = self._make_tab("advanced", "高级设置", "tools")
         if self.advanced is not None:
             adv_tab.addWidget(self.advanced)
         else:
@@ -786,32 +798,6 @@ class SettingsPage(QWidget):
             empty_adv.setObjectName("hintLabel")
             adv_tab.addWidget(empty_adv)
         adv_tab.addStretch(1)
-
-        # =====================================================================
-        # 7. 关于
-        # =====================================================================
-        about_tab = self._make_tab("about", "关于", "info")
-        self._build_about_tab(about_tab)
-
-        self._responsive_rows = (
-            bg_row,
-            auto_row,
-            sched_row,
-            days_row,
-            idle_row,
-            done_row,
-            chain_row,
-            post_row,
-            upd_actions_row,
-            emu_checks_row,
-            emu_num_row,
-            emu_main_row,
-            emu_dev_row,
-            emu_mgr_row,
-            notify_top,
-            hk_row,
-            maint_row,
-        )
 
     @staticmethod
     def _read_app_version():
@@ -822,8 +808,8 @@ class SettingsPage(QWidget):
                 m = re.search(r'^version\s*=\s*"([^"]+)"', text, flags=re.M)
                 if m:
                     return m.group(1).strip()
-            except OSError:
-                pass
+            except OSError as exc:
+                _LOG.debug("read pyproject.toml version failed: %s", exc)
         return "2.0.0"
 
     def _build_about_tab(self, parent_layout):
@@ -835,7 +821,8 @@ class SettingsPage(QWidget):
         hero = QHBoxLayout()
         hero.setSpacing(14)
         self._about_logo = QLabel()
-        self._about_logo.setFixedSize(48, 48)
+        logo_sz = scaled_px(48, minimum=36)
+        self._about_logo.setFixedSize(logo_sz, logo_sz)
         self._refresh_about_logo()
         hero.addWidget(self._about_logo, 0, Qt.AlignTop)
 
@@ -911,7 +898,7 @@ class SettingsPage(QWidget):
             cap = QLabel(cap_text)
             cap.setObjectName("hintLabel")
             cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            cap.setFixedWidth(96)
+            cap.setFixedWidth(scaled_px(96, minimum=76))
             val = QLabel(val_text)
             val.setObjectName("cardDetail")
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -929,7 +916,8 @@ class SettingsPage(QWidget):
             row = QHBoxLayout()
             row.setSpacing(8)
             dot = QLabel("●")
-            dot.setStyleSheet("color: {0}; font-size: 12px;".format(themes.project_fallback_color(current_theme(), item["key"])))
+            dot.setObjectName("hintLabel")
+            set_label_color(dot, themes.project_fallback_color(current_theme(), item["key"]))
             name_lbl = QLabel(str(item["display_name"]))
             name_lbl.setObjectName("cardDetail")
             repo_link = AnimatedButton(item["repo"], variant="mini")
@@ -953,9 +941,10 @@ class SettingsPage(QWidget):
         try:
             from gui.main import make_icon
 
-            lbl.setPixmap(make_icon().pixmap(48, 48))
-        except Exception:
-            pass
+            logo_sz = scaled_px(48, minimum=36)
+            lbl.setPixmap(make_icon().pixmap(logo_sz, logo_sz))
+        except Exception as exc:
+            _LOG.debug("refresh about logo skipped: %s", exc)
 
     def _save_tab_order(self, order):
         if self._loading:

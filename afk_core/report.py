@@ -44,7 +44,8 @@ def find_recent(signature, hours=20):
         for line in reversed(lines):
             try:
                 entry = json.loads(line)
-            except Exception:
+            except (json.JSONDecodeError, ValueError) as exc:
+                logging.getLogger("afk.report").debug("skip malformed error index line: %s", exc)
                 continue
             # 坏行可能是数组/字符串：直接跳过，不能让后面的好记录一起被放弃
             if not isinstance(entry, dict):
@@ -252,7 +253,8 @@ def duration_stats(limit=500):
                         continue
                     try:
                         entry = json.loads(line)
-                    except Exception:
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        logging.getLogger("afk.report").debug("skip malformed duration line: %s", exc)
                         continue
                     # 条目可能是数组/字符串/数字，只有映射才有 project/runtime_sec
                     if isinstance(entry, dict):

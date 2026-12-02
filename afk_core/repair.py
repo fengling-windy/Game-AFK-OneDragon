@@ -1,4 +1,5 @@
 import importlib.util
+import logging
 import re
 import shutil
 from pathlib import Path
@@ -7,12 +8,64 @@ from . import config
 from .numval import as_int
 from .proc import host_env, popen as proc_popen, run as proc_run
 
+_LOG = logging.getLogger("afk.repair")
+
+# 常见 Python 导入名 → PyPI 包名映射（解决 `ModuleNotFoundError: No module named 'cv2'` 等直接装不上的问题）
+IMPORT_TO_PYPI = {
+    "cv2": "opencv-python",
+    "PIL": "Pillow",
+    "yaml": "PyYAML",
+    "win32api": "pywin32",
+    "win32con": "pywin32",
+    "win32gui": "pywin32",
+    "win32process": "pywin32",
+    "win32com": "pywin32",
+    "pywintypes": "pywin32",
+    "bs4": "beautifulsoup4",
+    "sklearn": "scikit-learn",
+    "Crypto": "pycryptodome",
+    "skimage": "scikit-image",
+    "dotenv": "python-dotenv",
+    "dateutil": "python-dateutil",
+    "serial": "pyserial",
+    "usb": "pyusb",
+    "wx": "wxPython",
+    "fitz": "PyMuPDF",
+    "docx": "python-docx",
+    "pptx": "python-pptx",
+    "nacl": "PyNaCl",
+    "gi": "PyGObject",
+}
+
+# 允许 PEP 508 基础包名、extras 和单段版本约束，禁止以 '-' 开头的 CLI 参数注入或空白字符
+_SAFE_PACKAGE_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?([<>=!~]{1,2}[A-Za-z0-9.*+_,-]+)?$"
+)
+
+
+def _normalize_pip_package(raw):
+    """将捕获的模块名/包名标准化为合法的 PyPI 包规约；不合法返回 None。"""
+    pkg = (raw or "").strip()
+    if not pkg or pkg.startswith("-"):
+        return None
+    # 仅在没有版本约束符号时做导入名 → PyPI 映射（保留 onnxruntime-directml==1.24.4 等显式规约）
+    if not any(ch in pkg for ch in "<>=!~["):
+        top = pkg.split(".", 1)[0]
+        if top in IMPORT_TO_PYPI:
+            pkg = IMPORT_TO_PYPI[top]
+        elif "." in pkg:
+            pkg = top
+    if not _SAFE_PACKAGE_RE.match(pkg):
+        return None
+    return pkg
+
 
 class RepairEngine:
     def __init__(self, bus, settings=None, approve=None, patcher=None, patcher_root=None):
         self.bus = bus
         self.settings = settings or {}
-        self.rules = (config.repair_rules() or {}).get("rules", [])
+        self.rules = []
+        self._compiled_rules = []
         self.approve = approve
         self.attempt_counts = {}
         # 补丁模块与它使用的 root 是注入点：正常运行时都是 None（现加载 +
@@ -20,21 +73,35 @@ class RepairEngine:
         # config.MONITOR_KIT / config.ROOT 这种真实交付路径上的全局量。
         self.patcher = patcher
         self.patcher_root = patcher_root
+        self.reload()
 
     def reset(self):
         self.attempt_counts = {}
 
-    def reload(self, settings=None):
-        """重新读取 settings 与 repair_rules.yaml。
+    def _compile_rules(self, rules):
+        compiled = []
+        for idx, rule in enumerate(rules or []):
+            if not isinstance(rule, dict):
+                continue
+            match = rule.get("match")
+            if not isinstance(match, str) or not match:
+                continue
+            rule_id = rule.get("id") or "rule#{0}".format(idx)
+            try:
+                regex = re.compile(match, re.IGNORECASE | re.MULTILINE)
+            except re.error as exc:
+                _LOG.warning("忽略非法自愈规则正则 %s (%r): %s", rule_id, match, exc)
+                continue
+            compiled.append((rule, regex))
+        return compiled
 
-        历史缺陷：两者都只在构造时读一次。用户在「修复规则」tab 里加了一条
-        规则并保存，文件里有 11 条、引擎里仍是开窗时那 10 条 —— 新规则永远
-        不生效，只能重启程序；同理在「设置」里关掉 repair.enabled 也不生效，
-        挂机时照样按旧配置重试。
-        """
+    def reload(self, settings=None):
+        """重新读取 settings 与 repair_rules.yaml，并预编译正则隔离无效规则。"""
         if settings is not None:
             self.settings = settings
-        self.rules = (config.repair_rules() or {}).get("rules", [])
+        raw_rules = (config.repair_rules() or {}).get("rules", [])
+        self.rules = raw_rules if isinstance(raw_rules, list) else []
+        self._compiled_rules = self._compile_rules(self.rules)
         self.attempt_counts = {}
         return self.rules
 
@@ -61,13 +128,15 @@ class RepairEngine:
         )
         auto_unsafe = bool(self.settings.get("repair", {}).get("auto_unsafe", False))
         text = text or ""
-        for rule in self.rules:
-            match = rule.get("match")
-            if not match:
-                continue
+        compiled_rules = self._compiled_rules
+        # 兼容外部测试直接给 engine.rules 赋值而未调用 reload() 的场景
+        if self.rules and not compiled_rules:
+            compiled_rules = self._compile_rules(self.rules)
+        for rule, regex in compiled_rules:
+            match = rule.get("match") or ""
             if rule.get("project") and rule["project"] not in ("*", project):
                 continue
-            m = re.search(match, text, re.IGNORECASE | re.MULTILINE)
+            m = regex.search(text)
             if not m:
                 continue
             rule_id = rule.get("id", match[:40])
@@ -126,30 +195,41 @@ class RepairEngine:
         python = spec.get("python", ".venv\\Scripts\\python.exe")
         return self._project_path(project) / python
 
-    def _capture_value(self, action, match, default=""):
+    def _expand_templates(self, value, project=None):
+        if not isinstance(value, str):
+            return value
+        out = value.replace("{root}", str(config.ROOT))
+        if project:
+            out = out.replace("{project}", str(self._project_path(project)))
+        return out
+
+    def _capture_value(self, action, match, default="", project=None):
         pattern = action.get("package") or action.get("value") or default
         if match and isinstance(pattern, str) and "$" in pattern:
             template = re.sub(r"\$(\d+)", r"\\g<\1>", pattern)
             try:
-                return match.expand(template)
+                return self._expand_templates(match.expand(template), project)
             except Exception:
-                return pattern
+                return self._expand_templates(pattern, project)
         if isinstance(pattern, str):
-            return pattern
+            return self._expand_templates(pattern, project)
         return default
 
     def _action_pip_install(self, project, action, match):
-        package = self._capture_value(action, match)
-        if not package:
+        raw_package = self._capture_value(action, match, project=project)
+        if not raw_package:
             return False, "no package captured"
+        package = _normalize_pip_package(raw_package)
+        if not package:
+            return False, "invalid package name: {0!r}".format(raw_package)
         python = self._venv_python(project)
         if not python.exists():
             return False, "venv python missing: {0}".format(python)
-        cmd = ["uv", "pip", "install", "--python", str(python), package]
+        cmd = ["uv", "pip", "install", "--python", str(python), "--", package]
         proc = proc_run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=600)
         if proc.returncode != 0:
             mirror = action.get("mirror", "https://pypi.tuna.tsinghua.edu.cn/simple")
-            cmd = ["uv", "pip", "install", "--python", str(python), "-i", mirror, package]
+            cmd = ["uv", "pip", "install", "--python", str(python), "-i", mirror, "--", package]
             proc2 = proc_run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=600)
             return proc2.returncode == 0, "{0}\n{1}".format(proc.stderr[-500:], proc2.stderr[-500:])
         return True, "installed {0}".format(package)
@@ -165,7 +245,7 @@ class RepairEngine:
         return proc.returncode == 0, proc.stderr[-300:]
 
     def _action_start_process(self, project, action, match):
-        target = self._capture_value(action, match)
+        target = self._capture_value(action, match, project=project)
         if not target:
             return False, "no path configured"
         path = Path(target)
@@ -175,7 +255,9 @@ class RepairEngine:
         return True, "started {0}".format(path)
 
     def _action_run_script(self, project, action, match):
-        script = self._capture_value(action, match)
+        script = self._capture_value(action, match, project=project)
+        if not script:
+            return False, "no script configured"
         path = Path(script)
         if not path.exists():
             return False, "script not found: {0}".format(path)
@@ -202,10 +284,14 @@ class RepairEngine:
 
     def _action_clear_cache(self, project, action, match):
         spec = (config.registry().get("projects", {}) or {}).get(project, {})
-        target = self._capture_value(action, match, spec.get("cache_dir", ""))
+        target = self._capture_value(action, match, spec.get("cache_dir", ""), project=project)
         if not target:
             return False, "no cache dir configured"
-        path = Path(target)
+        project_dir = self._project_path(project).resolve()
+        raw_path = Path(target)
+        path = (project_dir / raw_path).resolve() if not raw_path.is_absolute() else raw_path.resolve()
+        if path == project_dir or project_dir not in path.parents:
+            return False, "refused to clear cache outside project dir: {0}".format(path)
         if not path.exists():
             return True, "cache dir absent"
         shutil.rmtree(path, ignore_errors=True)

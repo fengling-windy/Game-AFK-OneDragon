@@ -216,6 +216,7 @@ class IdleWatcher:
             try:
                 self._tick()
             except Exception:
+                logging.getLogger("afk.idle").debug("idle watcher tick failed", exc_info=True)
                 continue
 
     def _tick(self):

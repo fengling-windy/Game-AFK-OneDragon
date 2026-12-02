@@ -13,7 +13,24 @@ import os
 import sys
 from ctypes import wintypes
 
-NX_MAIN = r"E:\MuMuPlayer\nx_main"
+def _detect_nx_main():
+    if len(sys.argv) > 1 and sys.argv[1]:
+        return sys.argv[1]
+    env_dir = os.environ.get("MUMU_NX_MAIN", "").strip()
+    if env_dir:
+        return env_dir
+    for root in (
+        r"C:\Program Files\Netease\MuMuPlayer-12.0",
+        r"D:\MuMuPlayer",
+        r"E:\MuMuPlayer",
+    ):
+        cand = os.path.join(root, "nx_main")
+        if os.path.isdir(cand):
+            return cand
+    return r"C:\Program Files\Netease\MuMuPlayer-12.0\nx_main"
+
+
+NX_MAIN = _detect_nx_main()
 PLUGIN = os.path.join(NX_MAIN, "plugins", "platforms", "qwindows.dll")
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)

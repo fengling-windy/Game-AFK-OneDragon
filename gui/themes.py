@@ -63,6 +63,7 @@ DARK = {
     # 对比度只有 2.95 / 3.46，图标淡到几乎看不见。
     "icon": "#8b97ad",
     "icon_subtle": "#7f8aa3",
+    "drag_shadow": "#000000",
 }
 
 # 浅色：参考 Apple / Linear 极简中性灰白层级，行高/圆角/字号完全共享
@@ -117,6 +118,7 @@ LIGHT = {
     # 浅色主题的白卡上要更深的灰才看得见（#8b97ad / #7f8aa3 只有 2.95 / 3.46）
     "icon": "#586578",
     "icon_subtle": "#64748b",
+    "drag_shadow": "#0f172a",
 }
 
 THEMES = {"dark": DARK, "light": LIGHT}
@@ -380,6 +382,15 @@ def icon_color(theme=None, subtle=False):
     tokens = resolve(normalize_theme(theme))
     key = "icon_subtle" if subtle else "icon"
     return tokens.get(key) or tokens.get("nav_text") or tokens.get("text")
+
+
+def drag_shadow_spec(theme=None):
+    """返回拖拽卡片浮层投影的 `(color, alpha)`（深浅主题各自适配对比度）。"""
+    norm = normalize_theme(theme)
+    tokens = resolve(norm)
+    color = tokens.get("drag_shadow") or "#000000"
+    alpha = 72 if norm == "dark" else 38
+    return color, alpha
 
 
 def check_theme(theme):

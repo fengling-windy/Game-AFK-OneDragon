@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from afk_core import config, doctor, project_ops
 from gui import icons, themes
 from gui.modern import (
+    AccentBar,
     AnimatedButton,
     ElidedLabel,
     HoverGlowCard,
@@ -40,6 +41,8 @@ from gui.modern import (
     current_theme,
     current_ui_scale,
     enable_smooth_scroll,
+    scaled_px,
+    set_label_color,
 )
 
 # 这些键不重复展示：display_name 已经在标题上、args 太长单独一行、
@@ -286,9 +289,8 @@ class _ProjectBlock(QFrame):
 
         head = QHBoxLayout()
         head.setSpacing(10)
-        bar = QFrame()
-        bar.setFixedSize(4, 18)
-        bar.setStyleSheet("background: {0}; border-radius: 2px;".format(color))
+        bar = AccentBar(color, radius=2.0, parent=self)
+        bar.setFixedSize(scaled_px(4, minimum=3), scaled_px(18, minimum=14))
         head.addWidget(bar)
         name = str(self.spec.get("display_name", key))
         title = ElidedLabel(name, min_width=80, max_hint_width=520)
@@ -464,12 +466,10 @@ class _MultiInstallDialog(QDialog):
             self.hint_label.setText(
                 "将克隆到 {0}，配置目录 configs\\{1}".format(config.ROOT / clean, clean)
             )
-            self.hint_label.setStyleSheet("")
+            set_label_color(self.hint_label, None)
         else:
             self.hint_label.setText(err)
-            self.hint_label.setStyleSheet(
-                "color: {0};".format(themes.status_color(current_theme(), "failed"))
-            )
+            set_label_color(self.hint_label, themes.status_color(current_theme(), "failed"))
 
 
 class ProjectConfigPage(QWidget):
@@ -513,25 +513,8 @@ class ProjectConfigPage(QWidget):
         outer.setContentsMargins(14, 12, 14, 10)
         outer.setSpacing(10)
 
-        # -- 顶部导航栏 + 右侧安装控制区 --------------------------------------
-        self.sub_nav = SubNavBar()
-        self.sub_nav.current_changed.connect(self.select_project)
-        self.sub_nav.order_changed.connect(self._save_tab_order)
+        self._build_top_bar(outer)
 
-        self.install_combo = QComboBox()
-        self.install_combo.setMinimumWidth(190)
-        self.install_combo.setToolTip("选择要安装的受支持项目")
-        self.install_combo.currentIndexChanged.connect(lambda *_: self._sync_install_button())
-
-        self.install_btn = AnimatedButton("安装项目", variant="primary")
-        self.install_btn.setObjectName("primary")
-        self.install_btn.clicked.connect(self._on_install_clicked)
-
-        self.sub_nav.add_trailing(self.install_combo)
-        self.sub_nav.add_trailing(self.install_btn)
-        outer.addWidget(self.sub_nav)
-
-        # -- 详情滚动区 -------------------------------------------------------
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -547,7 +530,38 @@ class ProjectConfigPage(QWidget):
         self._empty_label.setAlignment(Qt.AlignCenter)
         body.addWidget(self._empty_label)
 
-        # Card 1: 概览 & 操作按钮
+        self._build_hero_card(body)
+        self._build_meta_card(body)
+        self._build_output_card(body)
+
+        body.addStretch(1)
+        scroll.setWidget(inner)
+        self._scroll = scroll
+        outer.addWidget(scroll, 1)
+
+        self.reload()
+
+    def _build_top_bar(self, outer):
+        """顶部项目子导航栏 + 右侧安装控制区。"""
+        self.sub_nav = SubNavBar()
+        self.sub_nav.current_changed.connect(self.select_project)
+        self.sub_nav.order_changed.connect(self._save_tab_order)
+
+        self.install_combo = QComboBox()
+        self.install_combo.setMinimumWidth(scaled_px(190, minimum=150))
+        self.install_combo.setToolTip("选择要安装的受支持项目")
+        self.install_combo.currentIndexChanged.connect(lambda *_: self._sync_install_button())
+
+        self.install_btn = AnimatedButton("安装项目", variant="primary")
+        self.install_btn.setObjectName("primary")
+        self.install_btn.clicked.connect(self._on_install_clicked)
+
+        self.sub_nav.add_trailing(self.install_combo)
+        self.sub_nav.add_trailing(self.install_btn)
+        outer.addWidget(self.sub_nav)
+
+    def _build_hero_card(self, body):
+        """Card 1: 概览信息与快捷操作按钮。"""
         self.hero_card = HoverGlowCard()
         self.hero_card.setObjectName("card")
         hero_layout = QVBoxLayout(self.hero_card)
@@ -556,8 +570,8 @@ class ProjectConfigPage(QWidget):
 
         hero_top = QHBoxLayout()
         hero_top.setSpacing(10)
-        self.accent_bar = QFrame()
-        self.accent_bar.setFixedSize(4, 24)
+        self.accent_bar = AccentBar(None, radius=2.0, parent=self.hero_card)
+        self.accent_bar.setFixedSize(scaled_px(4, minimum=3), scaled_px(24, minimum=18))
         self.title_label = ElidedLabel("", min_width=80, max_hint_width=460)
         self.title_label.setObjectName("projectHeroTitle")
         self.key_pill = QLabel("")
@@ -596,7 +610,8 @@ class ProjectConfigPage(QWidget):
         hero_layout.addLayout(actions)
         body.addWidget(self.hero_card)
 
-        # Card 2: 参数信息与核心配置编辑
+    def _build_meta_card(self, body):
+        """Card 2: 核心参数表单与运行配置区。"""
         self.meta_card = HoverGlowCard()
         self.meta_card.setObjectName("card")
         meta_layout = QVBoxLayout(self.meta_card)
@@ -734,7 +749,7 @@ class ProjectConfigPage(QWidget):
         self.default_cfg_cap.setObjectName("projectMetaKey")
         self.default_cfg_combo = QComboBox()
         self.default_cfg_combo.setEditable(True)
-        self.default_cfg_combo.setMinimumWidth(200)
+        self.default_cfg_combo.setMinimumWidth(scaled_px(200, minimum=160))
         self.save_params_btn = AnimatedButton("保存参数", variant="primary")
         self.save_params_btn.setObjectName("primary")
         self.save_params_btn.clicked.connect(self._save_params)
@@ -745,7 +760,8 @@ class ProjectConfigPage(QWidget):
         meta_layout.addLayout(form_row3)
         body.addWidget(self.meta_card)
 
-        # Card 3: 诊断 / 安装 / 更新输出
+    def _build_output_card(self, body):
+        """Card 3: 诊断 / 安装 / 更新输出面板。"""
         self.output_card = HoverGlowCard()
         self.output_card.setObjectName("card")
         out_layout = QVBoxLayout(self.output_card)
@@ -767,19 +783,12 @@ class ProjectConfigPage(QWidget):
         self.output_view.setReadOnly(True)
         self.output_view.setUndoRedoEnabled(False)
         self.output_view.setMaximumBlockCount(2000)
-        self.output_view.setMinimumHeight(180)
+        self.output_view.setMinimumHeight(scaled_px(180, minimum=140))
         self._apply_output_font()
         enable_smooth_scroll(self.output_view)
         self.clear_output_btn.clicked.connect(self._clear_output)
         out_layout.addWidget(self.output_view)
         body.addWidget(self.output_card)
-
-        body.addStretch(1)
-        scroll.setWidget(inner)
-        self._scroll = scroll
-        outer.addWidget(scroll, 1)
-
-        self.reload()
 
     def _sync_meta_cap_widths(self):
         if not self._meta_caps:
@@ -940,7 +949,7 @@ class ProjectConfigPage(QWidget):
         installed = project_ops.is_project_installed(key, registry)
         enabled = bool(spec.get("enabled", True))
 
-        self.accent_bar.setStyleSheet("background: {0}; border-radius: 2px;".format(color))
+        self.accent_bar.set_color(color)
         name = str(spec.get("display_name", key))
         self.title_label.setText(name)
         self.title_label.setToolTip(name)

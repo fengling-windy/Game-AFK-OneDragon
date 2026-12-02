@@ -12,7 +12,7 @@ ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) el
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QSize, Qt, QTime, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -100,6 +100,8 @@ LOG_DRAIN_BUDGET_MS = 25.0
 # "<br>".join 后 500 行约 29ms；洪峰期间只保留最近的若干行，其余仍在
 # event_buffer 与 events.jsonl 里（切过滤器时能看到），并写一行提示说明跳过了多少。
 LOG_RENDER_BATCH_LIMIT = 400
+POLL_INTERVAL_ACTIVE_MS = 300
+POLL_INTERVAL_BACKGROUND_MS = 2000
 
 
 # 项目身份色（兼容旧引用；真正取色请用 _theme_project_colors() / _project_color()，
@@ -300,9 +302,11 @@ class MainWindow(QMainWindow):
         self._build_tray()
 
         self.queue = self.bus.subscribe()
+        self._pending_bg_ui_sync = False
+        self._bg_dropped_render_events = False
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
-        self.timer.start(300)
+        self.timer.start(POLL_INTERVAL_ACTIVE_MS)
 
         self.scheduler = Scheduler(config.settings, self.start_chain, self.bus)
         self.scheduler.start()
@@ -1398,7 +1402,25 @@ class MainWindow(QMainWindow):
             return "一键挂机 · 统一编排"
         return "一键挂机 · {0} 统一编排".format(" + ".join(names))
 
+    def _is_ui_visible(self):
+        """主窗口可见（未最小化/未隐藏到托盘）或桌面小组件可见时返回 True。"""
+        main_visible = bool(self.isVisible() and not self.isMinimized())
+        widget_visible = bool(self.widget is not None and self.widget.isVisible())
+        return main_visible or widget_visible
+
+    def _sync_poll_interval(self, trigger_now=False):
+        """窗口最小化/隐藏至托盘且无桌面小组件时降频轮询，恢复可见时切回 300ms。"""
+        visible = self._is_ui_visible()
+        target = POLL_INTERVAL_ACTIVE_MS if visible else POLL_INTERVAL_BACKGROUND_MS
+        timer = getattr(self, "timer", None)
+        if timer is not None and timer.interval() != target:
+            timer.setInterval(target)
+        if visible and trigger_now and (self._pending_bg_ui_sync or self._bg_dropped_render_events):
+            self._poll()
+
     def _poll(self):
+        self._sync_poll_interval()
+        ui_visible = self._is_ui_visible()
         board = getattr(self, "log_board", None)
         drained = 0
         skipped = 0
@@ -1413,10 +1435,17 @@ class MainWindow(QMainWindow):
             drained += 1
             self.event_buffer.append(event)
             if event.get("kind") == "post_action" and (event.get("data") or {}).get("action") == "exit":
-                by_project.setdefault(CORE_KEY, []).append(
-                    self._log_html("core", "info", "结束后操作：关闭 Auto-AFK")
-                )
-                QTimer.singleShot(800, self._quit)
+                if ui_visible:
+                    by_project.setdefault(CORE_KEY, []).append(
+                        self._log_html("core", "info", "结束后操作：关闭 Auto-AFK")
+                    )
+                QTimer.singleShot(800, self, self._quit)
+                continue
+            if not ui_visible:
+                if event.get("origin") != "gui":
+                    self._bg_dropped_render_events = True
+                if drained % 128 == 0 and time.monotonic() > deadline:
+                    break
                 continue
             if event.get("origin") == "gui":
                 continue
@@ -1430,6 +1459,12 @@ class MainWindow(QMainWindow):
             rendered_count += 1
             if drained % 128 == 0 and time.monotonic() > deadline:
                 break
+        if not ui_visible:
+            self._pending_bg_ui_sync = True
+            return
+        need_log_catchup = self._bg_dropped_render_events
+        self._pending_bg_ui_sync = False
+        self._bg_dropped_render_events = False
         if skipped:
             self._skipped_since_notice += skipped
             now = time.monotonic()
@@ -1444,8 +1479,15 @@ class MainWindow(QMainWindow):
                 )
                 self._skipped_since_notice = 0
                 self._skip_notice_at = now
-        if board is not None and by_project:
-            board.append_batch(by_project)
+        if board is not None:
+            if need_log_catchup:
+                board.rerender_all(
+                    self.event_buffer,
+                    self._event_to_html,
+                    limit=LOG_RERENDER_LIMIT,
+                )
+            elif by_project:
+                board.append_batch(by_project)
         snapshot = self.supervisor.status_snapshot()
         runs = snapshot.get("runs") or {}
         if board is not None:
@@ -1883,6 +1925,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        self._sync_poll_interval(trigger_now=True)
         if not self._initial_geometry_applied:
             self._initial_geometry_applied = True
             self._fit_to_screen()
@@ -1892,6 +1935,15 @@ class MainWindow(QMainWindow):
         fade_in_window(self, duration=280)
         if getattr(self, "run_stage", None) is not None:
             fade_in_widget(self.run_stage, duration=260, delay=100)
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._sync_poll_interval()
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.WindowStateChange:
+            self._sync_poll_interval(trigger_now=not self.isMinimized())
 
     def _fit_to_screen(self):
         """首次显示时保证窗口完整落在屏幕可用区域内。
@@ -2140,11 +2192,11 @@ def _force_show(window):
         try:
             if not user32.IsWindowVisible(hwnd):
                 user32.ShowWindow(hwnd, 1)  # SW_SHOWNORMAL
-        except Exception:
-            pass
+        except OSError as exc:
+            logging.getLogger("afk.gui").debug("ShowWindow fallback failed: %s", exc)
 
     for delay in (0, 300, 1000, 3000):
-        QTimer.singleShot(delay, _attempt)
+        QTimer.singleShot(delay, window, _attempt)
 
 
 def main():

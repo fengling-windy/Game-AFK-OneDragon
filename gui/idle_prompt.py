@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from gui.modern import AnimatedButton
+from gui.modern import AnimatedButton, scaled_px
 
 DECISION_STOP = "stop"
 DECISION_ALL = "all"
@@ -69,7 +69,7 @@ class IdlePromptDialog(QDialog):
         bar.setRange(0, self._total)
         bar.setValue(self._total)
         bar.setTextVisible(False)
-        bar.setFixedHeight(6)
+        bar.setFixedHeight(scaled_px(6, minimum=4))
         outer.addWidget(bar)
         self.progress = bar
 

@@ -1,3 +1,4 @@
+import hmac
 import json
 import logging
 import os
@@ -11,14 +12,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
 
+_MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
+
 
 class EventBus:
     def __init__(self, maxlen=30000):
+        self._maxlen = maxlen
         self._events = deque(maxlen=maxlen)
+        self._project_maxlen = min(maxlen, 10000)
+        self._project_index = {}
         self._lock = threading.Lock()
         self._subs = []
         self._counter = 0
         self._server = None
+        self._host = "127.0.0.1"
         self._port = 0
         self._token = ""
         self._jsonl_fh = None
@@ -42,7 +49,8 @@ class EventBus:
             for match in re.finditer(r'"id":\s*(\d+)', tail):
                 pass
             return int(match.group(1)) if match else 0
-        except Exception:
+        except OSError as exc:
+            logging.getLogger("afk.events").debug("restore event counter failed: %s", exc)
             return 0
 
     def emit(self, event):
@@ -52,29 +60,30 @@ class EventBus:
             event.setdefault("id", self._counter)
             event.setdefault("ts", time.time())
             self._events.append(event)
+            project = event.get("project")
+            if project:
+                bucket = self._project_index.get(project)
+                if bucket is None:
+                    bucket = deque(maxlen=self._project_maxlen)
+                    self._project_index[project] = bucket
+                bucket.append(event)
             subs = list(self._subs)
             self._persist_event(event)
         for q in subs:
             try:
                 q.put_nowait(event)
             except queue.Full:
-                # 订阅者（GUI/CLI 的读取队列）跟不上，这条事件对它丢了。
-                # 丢事件本身是既有设计（不能给发布方加阻塞），但「界面上
-                # 少了几行日志」必须能从这里查出来。
-                logging.getLogger("afk.events").debug("subscriber queue full, dropped event id=%s", event.get("id"))
+                logging.getLogger("afk.events").debug(
+                    "subscriber queue full, dropped event id=%s", event.get("id")
+                )
         return event
 
     def _persist_event(self, event):
-        # persistent line-buffered handles: one write per event instead of an
-        # open/close pair, with the same flush-per-line durability
         try:
             if self._jsonl_fh is None:
                 self._jsonl_fh = open(self._jsonl, "a", encoding="utf-8", buffering=1)
             self._jsonl_fh.write(json.dumps(event, ensure_ascii=False) + "\n")
-        except Exception as exc:
-            # 写不进去多半是盘满或权限变化。这里关掉句柄让下一条重开，
-            # 但重开同样会失败——不留下第一条线索的话，「日志突然不再增长」
-            # 就完全查不到原因。
+        except OSError as exc:
             logging.getLogger("afk.events").debug("write events jsonl failed: %s", exc)
             self._close_jsonl()
         project = event.get("project")
@@ -83,16 +92,23 @@ class EventBus:
         try:
             fh = self._project_fhs.get(project)
             if fh is None:
-                fh = open(config.PROJECT_LOGS / "{0}.log".format(project), "a", encoding="utf-8", buffering=1)
+                fh = open(
+                    config.PROJECT_LOGS / "{0}.log".format(project),
+                    "a",
+                    encoding="utf-8",
+                    buffering=1,
+                )
                 self._project_fhs[project] = fh
             ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(event.get("ts", time.time())))
-            fh.write("[{0}] [{1}] [{2}] {3}\n".format(
-                ts,
-                str(event.get("level", "info")).upper(),
-                event.get("kind", "log"),
-                event.get("message", ""),
-            ))
-        except Exception as exc:
+            fh.write(
+                "[{0}] [{1}] [{2}] {3}\n".format(
+                    ts,
+                    str(event.get("level", "info")).upper(),
+                    event.get("kind", "log"),
+                    event.get("message", ""),
+                )
+            )
+        except OSError as exc:
             logging.getLogger("afk.events").debug("write project log %s failed: %s", project, exc)
             self._close_project_log(project)
 
@@ -100,9 +116,7 @@ class EventBus:
         try:
             if self._jsonl_fh is not None:
                 self._jsonl_fh.close()
-        except Exception as exc:
-            # 关不掉说明句柄状态已经乱了，下次写入会重新 open。留痕便于排查
-            # 「日志偶发丢行」到底是写失败还是关失败。
+        except OSError as exc:
             logging.getLogger("afk.events").debug("close events jsonl failed: %s", exc)
         self._jsonl_fh = None
 
@@ -111,7 +125,7 @@ class EventBus:
         try:
             if fh is not None:
                 fh.close()
-        except Exception as exc:
+        except OSError as exc:
             logging.getLogger("afk.events").debug("close project log %s failed: %s", project, exc)
 
     def close_handles(self):
@@ -133,20 +147,29 @@ class EventBus:
 
     def history(self, since=0, project=None):
         with self._lock:
-            items = list(self._events)
-        if since:
-            items = [e for e in items if e.get("id", 0) > since]
-        if project:
-            items = [e for e in items if e.get("project") == project]
-        return items
+            source = self._project_index.get(project) if project else self._events
+            if not source:
+                return []
+            if since:
+                # id 单调递增：从尾部逆向截断，只扫描新增区间而非全量 30,000 条
+                tail = []
+                for e in reversed(source):
+                    if e.get("id", 0) <= since:
+                        break
+                    tail.append(e)
+                tail.reverse()
+                return tail
+            return list(source)
 
     def project_events(self, project, run_id=None):
         with self._lock:
-            items = list(self._events)
-        result = [e for e in items if e.get("project") == project]
+            bucket = self._project_index.get(project)
+            if not bucket:
+                return []
+            items = list(bucket)
         if run_id:
-            result = [e for e in result if e.get("run_id") == run_id]
-        return result
+            return [e for e in items if e.get("run_id") == run_id]
+        return items
 
     def drain_spool(self, path):
         try:
@@ -154,6 +177,9 @@ class EventBus:
                 lines = f.readlines()
             os.replace(path, str(path) + ".imported")
         except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            logging.getLogger("afk.events").debug("drain spool %s failed: %s", path, exc)
             return 0
         count = 0
         for line in lines:
@@ -163,7 +189,8 @@ class EventBus:
             try:
                 self.emit(json.loads(line))
                 count += 1
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                logging.getLogger("afk.events").debug("skip malformed spool line: %s", exc)
                 continue
         return count
 
@@ -171,13 +198,26 @@ class EventBus:
     def port(self):
         return self._port
 
+    @property
+    def host(self):
+        return self._host
+
+    @property
+    def token(self):
+        return self._token
+
+    def _is_authorized(self, provided):
+        expected = self._token or ""
+        if not expected or not isinstance(provided, str):
+            return False
+        return hmac.compare_digest(provided, expected)
+
     def start_server(self, host=None):
-        # host 未显式给出时读 settings 的 event.host，让配置项真正生效；
-        # 默认仍绑回环地址，避免无意中把带 token 的事件接口暴露到局域网。
         if host is None:
             try:
                 host = ((config.settings().get("event") or {}).get("host") or "").strip() or "127.0.0.1"
-            except Exception:
+            except Exception as exc:
+                logging.getLogger("afk.events").debug("read event.host failed: %s", exc)
                 host = "127.0.0.1"
         bus = self
 
@@ -193,10 +233,18 @@ class EventBus:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _require_auth(self):
+                if not bus._is_authorized(self.headers.get("X-AFK-Token", "")):
+                    self._send(403, {"error": "forbidden"})
+                    return False
+                return True
+
             def do_GET(self):
                 if self.path.startswith("/health"):
                     self._send(200, {"ok": True, "port": bus.port})
                 elif self.path.startswith("/status"):
+                    if not self._require_auth():
+                        return
                     provider = bus.status_provider
                     if provider is None:
                         self._send(503, {"error": "status unavailable"})
@@ -206,31 +254,43 @@ class EventBus:
                         except Exception as exc:
                             self._send(500, {"error": str(exc)})
                 elif self.path.startswith("/events"):
+                    if not self._require_auth():
+                        return
                     since = 0
                     if "since=" in self.path:
                         try:
                             since = int(self.path.split("since=")[1].split("&")[0])
-                        except Exception:
+                        except (ValueError, IndexError):
                             since = 0
                     self._send(200, {"events": bus.history(since)})
                 else:
                     self._send(404, {"error": "not found"})
 
             def do_POST(self):
+                raw_len = self.headers.get("Content-Length", "0")
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                except Exception:
-                    length = 0
+                    length = int(raw_len)
+                except (TypeError, ValueError):
+                    self._send(400, {"error": "invalid content-length"})
+                    return
+                if length < 0:
+                    self._send(400, {"error": "invalid content-length"})
+                    return
+                if length > _MAX_BODY_BYTES:
+                    self._send(413, {"error": "payload too large"})
+                    return
+                if not self._require_auth():
+                    return
                 raw = self.rfile.read(length) if length else b"{}"
                 try:
                     event = json.loads(raw.decode("utf-8"))
-                except Exception:
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                     self._send(400, {"error": "bad json"})
                     return
+                if not isinstance(event, dict):
+                    self._send(400, {"error": "json object required"})
+                    return
                 if self.path.startswith("/command"):
-                    if self.headers.get("X-AFK-Token", "") != bus._token:
-                        self._send(403, {"error": "forbidden"})
-                        return
                     handler = bus.command_handler
                     if handler is None:
                         self._send(503, {"error": "commands unavailable"})
@@ -248,9 +308,10 @@ class EventBus:
                     self._send(404, {"error": "not found"})
 
         server = ThreadingHTTPServer((host, 0), Handler)
+        self._host = host
         self._port = server.server_address[1]
         self._server = server
-        self._token = secrets.token_hex(12)
+        self._token = secrets.token_hex(16)
         threading.Thread(target=server.serve_forever, daemon=True, name="afk-event-server").start()
         self._write_server_info(host)
         return self._port
@@ -261,23 +322,25 @@ class EventBus:
     def _write_server_info(self, host):
         try:
             info = {"port": self._port, "pid": os.getpid(), "token": self._token, "host": host, "ts": time.time()}
-            # CLI 的 stop/status 随时可能在读这份文件；直接 write_text 先截断再写，
-            # 对方会读到空内容（json 解析失败 → CLI 报「没找到实例」）。
             config.write_text_atomic(self._server_info_path(), json.dumps(info))
         except Exception as exc:
-            # 写入失败会导致 GUI/CLI 找不到事件服务端口，必须留痕而不是静默
             logging.getLogger("afk.events").warning("failed to write event server info: %s", exc)
 
     def stop_server(self):
-        if self._server:
+        server = self._server
+        self._server = None
+        if server is not None:
             try:
-                self._server.shutdown()
+                server.shutdown()
             except Exception as exc:
-                # shutdown 抛异常时监听线程可能还活着，端口不肯释放；
-                # 下一次启动就会撞「地址已被占用」，必须留痕。
                 logging.getLogger("afk.events").warning("event server shutdown failed: %s", exc)
+            finally:
+                try:
+                    server.server_close()
+                except Exception as exc:
+                    logging.getLogger("afk.events").debug("event server close failed: %s", exc)
         self.close_handles()
         try:
             self._server_info_path().unlink(missing_ok=True)
-        except Exception as exc:
+        except OSError as exc:
             logging.getLogger("afk.events").debug("remove event server info failed: %s", exc)

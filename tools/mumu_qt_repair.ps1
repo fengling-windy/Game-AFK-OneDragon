@@ -26,9 +26,15 @@
 param(
     [switch]$Fix,
     [switch]$DisableNahimic,
-    [string]$MuMuRoot = 'E:\MuMuPlayer',
+    [string]$MuMuRoot = '',
     [int]$WaitSeconds = 25
 )
+
+if (-not $MuMuRoot) {
+    $candidates = @('C:\Program Files\Netease\MuMuPlayer-12.0', 'D:\MuMuPlayer', 'E:\MuMuPlayer')
+    $MuMuRoot = ($candidates | Where-Object { Test-Path (Join-Path $_ 'nx_main') } | Select-Object -First 1)
+    if (-not $MuMuRoot) { $MuMuRoot = 'C:\Program Files\Netease\MuMuPlayer-12.0' }
+}
 
 $ErrorActionPreference = 'Continue'
 $script:Problems = @()

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from afk_core.idle import format_idle
 from gui import themes
-from gui.modern import AnimatedButton, AnimatedPill, StatusDot, current_theme
+from gui.modern import AnimatedButton, AnimatedPill, StatusDot, current_theme, scaled_px
 
 CHAIN_TEXT = {
     "idle": "空闲",
@@ -63,7 +63,7 @@ class DesktopWidget(QWidget):
         )
         self.setAttribute(Qt.WA_TranslucentBackground, False)
         self.setObjectName("widgetRoot")
-        self.setFixedWidth(232)
+        self.setFixedWidth(scaled_px(232, minimum=180))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -86,7 +86,7 @@ class DesktopWidget(QWidget):
         title.setFont(title_font)
         self.state_dot = StatusDot(chain_colors()["idle"], pulse=False, period=1.2)
         self.fold_btn = AnimatedButton("—", variant="mini")
-        self.fold_btn.setFixedWidth(26)
+        self.fold_btn.setFixedWidth(scaled_px(26, minimum=22))
         self.fold_btn.setToolTip("折叠 / 展开")
         self.fold_btn.clicked.connect(self.toggle_collapsed)
         head.addWidget(self.state_dot)

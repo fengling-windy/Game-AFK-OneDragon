@@ -9,7 +9,7 @@
 """
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,17 +23,52 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui.modern import AnimatedButton, ElidedLabel, current_ui_scale, enable_smooth_scroll, fade_in_widget
+from gui import themes
+from gui.modern import (
+    AnimatedButton,
+    ElidedLabel,
+    current_theme,
+    current_ui_scale,
+    enable_smooth_scroll,
+    scaled_px,
+)
 
 CORE_KEY = "core"
 CORE_TITLE = "系统日志"
 LIVE_STATUSES = ("running", "hang")
+RERENDER_CHUNK_SIZE = 250
 
 
 def _mono_font():
     font = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
     font.setStyleHint(QFont.Monospace)
     return font
+
+
+class _ColorDot(QWidget):
+    """自绘日志列色点：避免用 setStyleSheet 拼接 border-radius/background。"""
+
+    def __init__(self, color=None, parent=None):
+        super().__init__(parent)
+        self._color = QColor(color) if color else QColor(themes.resolve(current_theme())["nav_text"])
+        self.refresh_scale()
+
+    def refresh_scale(self):
+        sz = scaled_px(8, minimum=6)
+        self.setFixedSize(sz, sz)
+
+    def set_color(self, color):
+        target = QColor(color) if color else QColor(themes.resolve(current_theme())["nav_text"])
+        if target != self._color:
+            self._color = target
+            self.update()
+
+    def paintEvent(self, ev):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self._color)
+        painter.drawEllipse(self.rect())
 
 
 class LogColumn(QFrame):
@@ -44,19 +79,23 @@ class LogColumn(QFrame):
     def __init__(self, key, title, color, parent=None):
         super().__init__(parent)
         self.key = key
+        self._render_gen = 0
+        self._rendering_chunks = False
+        self._pending_tail = []
+        self._status_color = None
         self.setObjectName("logColumn")
-        self.setMinimumWidth(180)
+        self.setMinimumWidth(scaled_px(180))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
         header = QFrame()
         header.setObjectName("logColumnHeader")
+        self._header = header
         head = QHBoxLayout(header)
         head.setContentsMargins(10, 7, 6, 7)
         head.setSpacing(6)
-        self._dot = QLabel()
-        self._dot.setFixedSize(8, 8)
+        self._dot = _ColorDot(color, parent=header)
         self.title_label = ElidedLabel(title, min_width=40, max_hint_width=200)
         self.title_label.setObjectName("stageSideTitle")
         self.status_label = QLabel("")
@@ -67,7 +106,7 @@ class LogColumn(QFrame):
         self.clear_btn = AnimatedButton("清空", variant="mini")
         self.clear_btn.clicked.connect(self.clear)
         self.close_btn = AnimatedButton("×", variant="mini")
-        self.close_btn.setFixedWidth(24)
+        self.close_btn.setFixedWidth(scaled_px(24))
         self.close_btn.setToolTip("关闭这一列（本次运行内不会再自动打开）")
         self.close_btn.clicked.connect(lambda: self.close_requested.emit(self.key))
         head.addWidget(self._dot)
@@ -88,7 +127,7 @@ class LogColumn(QFrame):
         self.set_color(color)
 
     def set_color(self, color):
-        self._dot.setStyleSheet("background: {0}; border-radius: 4px;".format(color))
+        self._dot.set_color(color)
 
     def set_title(self, title):
         if self.title_label.text() != title:
@@ -97,9 +136,12 @@ class LogColumn(QFrame):
     def set_status(self, text, color=None):
         if self.status_label.text() != text:
             self.status_label.setText(text)
-        style = "color: {0};".format(color) if color else ""
-        if self.status_label.styleSheet() != style:
-            self.status_label.setStyleSheet(style)
+        if color != self._status_color:
+            self._status_color = color
+            pal = self.status_label.palette()
+            resolved = color or themes.resolve(current_theme())["text_dim"]
+            pal.setColor(QPalette.WindowText, QColor(resolved))
+            self.status_label.setPalette(pal)
 
     def _at_bottom(self):
         bar = self.view.verticalScrollBar()
@@ -109,40 +151,98 @@ class LogColumn(QFrame):
         bar = self.view.verticalScrollBar()
         bar.setValue(bar.maximum())
 
-    def append_html_lines(self, lines, follow=True):
-        lines = [line for line in lines if line]
-        if not lines:
-            return
-        stick = follow and self.follow_check.isChecked() and self._at_bottom()
+    def _write_html_chunk(self, lines):
         if len(lines) == 1:
             self.view.appendHtml(lines[0])
-        else:
+        elif lines:
             # 按段落拼：<br> 只产生一个文本块，会让 maximumBlockCount 失效
             self.view.appendHtml(
                 '<p style="margin:0">' + '</p><p style="margin:0">'.join(lines) + "</p>"
             )
+
+    def append_html_lines(self, lines, follow=True):
+        lines = [line for line in lines if line]
+        if not lines:
+            return
+        if self._rendering_chunks:
+            self._pending_tail.extend(lines)
+            return
+        stick = follow and self.follow_check.isChecked() and self._at_bottom()
+        self._write_html_chunk(lines)
         if stick:
             self._scroll_bottom()
 
-    def set_html_lines(self, lines, follow=True):
+    def set_html_lines(self, lines, follow=True, chunk_size=RERENDER_CHUNK_SIZE):
+        self._render_gen += 1
+        gen = self._render_gen
+        self._pending_tail.clear()
+        clean = [line for line in lines if line]
+        chunk_size = max(50, int(chunk_size or RERENDER_CHUNK_SIZE))
+        if len(clean) <= chunk_size:
+            self._rendering_chunks = False
+            self.view.setUpdatesEnabled(False)
+            try:
+                self.view.clear()
+                if clean:
+                    self._write_html_chunk(clean)
+                if follow and self.follow_check.isChecked():
+                    self._scroll_bottom()
+            finally:
+                self.view.setUpdatesEnabled(True)
+            return
+
+        # 超过单帧安全阈值时分片异步写入，首片立即渲染，后续按事件循环切片追赶
+        self._rendering_chunks = True
         self.view.setUpdatesEnabled(False)
         try:
             self.view.clear()
-            lines = [line for line in lines if line]
-            if lines:
-                self.view.appendHtml(
-                    '<p style="margin:0">' + '</p><p style="margin:0">'.join(lines) + "</p>"
-                )
+            self._write_html_chunk(clean[:chunk_size])
             if follow and self.follow_check.isChecked():
                 self._scroll_bottom()
         finally:
             self.view.setUpdatesEnabled(True)
 
+        offset = [chunk_size]
+
+        def _pump():
+            if gen != self._render_gen:
+                return
+            start = offset[0]
+            end = min(len(clean), start + chunk_size)
+            self.view.setUpdatesEnabled(False)
+            try:
+                self._write_html_chunk(clean[start:end])
+                offset[0] = end
+                if offset[0] >= len(clean):
+                    self._rendering_chunks = False
+                    if self._pending_tail:
+                        tail = list(self._pending_tail)
+                        self._pending_tail.clear()
+                        self._write_html_chunk(tail)
+                    if follow and self.follow_check.isChecked():
+                        self._scroll_bottom()
+                    return
+            finally:
+                self.view.setUpdatesEnabled(True)
+            QTimer.singleShot(0, self, _pump)
+
+        QTimer.singleShot(0, self, _pump)
+
     def clear(self):
+        self._render_gen += 1
+        self._rendering_chunks = False
+        self._pending_tail.clear()
         self.view.clear()
 
     def refresh_theme(self, color):
+        self.setMinimumWidth(scaled_px(180))
+        self._dot.refresh_scale()
+        self.close_btn.setFixedWidth(scaled_px(24))
         self.set_color(color)
+        # 按新主题重设状态文字色
+        prev_color = self._status_color
+        self._status_color = object()
+        self.set_status(self.status_label.text(), prev_color)
         self.view.setFont(_mono_font())
         for btn in (self.clear_btn, self.close_btn):
             btn.set_variant(btn.variant_name)
@@ -313,13 +413,14 @@ class MultiColumnLogBoard(QFrame):
         col = self._columns.get(key)
         if col is not None:
             if focus:
-                fade_in_widget(col, duration=160)
+                col.view.setFocus()
             return col
         if color is None and self._color_fn is not None:
             color = self._color_fn(key)
         if backfill_lines is None and self._backfill_fn is not None:
             backfill_lines = self._backfill_fn(key)
-        col = LogColumn(key, title or self._title_for(key), color or "#8b97ad")
+        default_dot = themes.resolve(current_theme())["nav_text"]
+        col = LogColumn(key, title or self._title_for(key), color or default_dot)
         col.close_requested.connect(lambda k: self.close_column(k, user_initiated=True))
         self._columns[key] = col
         self.splitter.addWidget(col)
@@ -329,7 +430,6 @@ class MultiColumnLogBoard(QFrame):
         count = self.splitter.count()
         self.splitter.setSizes([1000] * count)
         self._sync_empty()
-        fade_in_widget(col, duration=180)
         return col
 
     def close_column(self, key, user_initiated=False):
@@ -383,18 +483,37 @@ class MultiColumnLogBoard(QFrame):
             self._columns[key].append_html_lines(lines, follow=follow)
 
     def rerender_all(self, events, html_for_event, limit=2000):
-        """按各列自己的来源 + 关键字重画（切搜索词 / 新开列后用）。"""
+        """按各列自己的来源 + 关键字重画（倒序早停收集 + 分片异步写入，不阻塞主线程）。"""
+        if not self._columns:
+            return
+        limit = max(1, int(limit or 2000))
+        word = self.keyword()
         per_col = {key: [] for key in self._columns}
-        for event in events:
-            if not self.accepts(event):
-                continue
+        remaining = set(per_col.keys())
+        seq = events if isinstance(events, (list, tuple)) else list(events)
+        for event in reversed(seq):
+            if not remaining:
+                break
             key = self.route_key(event.get("project"))
-            if key is not None:
-                per_col[key].append(event)
+            if key is None or key not in remaining:
+                continue
+            if word:
+                hay = "{0} {1} {2}".format(
+                    event.get("project", ""), event.get("level", ""), event.get("message", "")
+                ).lower()
+                if word not in hay:
+                    continue
+            bucket = per_col[key]
+            bucket.append(event)
+            if len(bucket) >= limit:
+                remaining.discard(key)
+        follow = self.autoscroll_check.isChecked()
         for key, col in self._columns.items():
+            matched = per_col[key]
+            matched.reverse()
             col.set_html_lines(
-                [html_for_event(e) for e in per_col[key][-limit:]],
-                follow=self.autoscroll_check.isChecked(),
+                [html_for_event(e) for e in matched],
+                follow=follow,
             )
 
     # -- 运行态同步 -------------------------------------------------------------

@@ -71,7 +71,7 @@ rules:
     match: "(go-service panicked|agent crashed)"
     actions:
       - type: run_script
-        value: "E:\\GameAFK\\Auto-AFK\\setup\\32_build_maaend.ps1"
+        value: "{root}\\setup\\32_build_maaend.ps1"
         safe: false
     max_attempts: 1
 

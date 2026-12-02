@@ -118,7 +118,7 @@ projects:
     - type: copy_tree
       label: ensure tools (adb/aria2)
       when: always
-      src: E:\GameAFK\BAAH\tools
+      src: '{root}\..\BAAH\tools'
       dst: '{project}\tools'
       only_if_missing: true
     - type: baah_deps
@@ -217,7 +217,7 @@ projects:
     version: v2.6.1-11-g1d57ea8d
     enabled: true
     launch_type: python
-    path: E:\GameAFK\ZenlessZoneZero-OneDragon
+    path: ..\ZenlessZoneZero-OneDragon
     python: .venv\Scripts\python.exe
     args:
     - src\zzz_od\application\zzz_application_launcher.py
@@ -231,7 +231,7 @@ projects:
     hang_timeout: 900
     require_finish: true
     min_runtime_sec: 120
-    config_dir: E:\GameAFK\ZenlessZoneZero-OneDragon\config
+    config_dir: ..\ZenlessZoneZero-OneDragon\config
     sync_files: []
     success_patterns:
     - one dragon finished success=True

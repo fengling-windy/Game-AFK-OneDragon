@@ -57,12 +57,20 @@ class _EventLogHandler(logging.Handler):
         )
 
 
+def _hook_debug(context, exc):
+    if os.environ.get("AFK_MONITOR_DEBUG") == "1":
+        try:
+            sys.stderr.write("[afk_hook] {0}: {1}\n".format(context, exc))
+        except OSError:
+            pass
+
+
 def _excepthook(exc_type, exc_value, exc_tb):
     try:
         text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         get_client().emit("error", text, level="error", data={"source": "excepthook"})
-    except Exception:
-        pass
+    except Exception as exc:
+        _hook_debug("excepthook", exc)
     sys.__excepthook__(exc_type, exc_value, exc_tb)
 
 
@@ -70,8 +78,8 @@ def _thread_excepthook(args):
     try:
         text = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
         get_client().emit("error", text, level="error", data={"source": "threading", "thread": args.thread.name if args.thread else ""})
-    except Exception:
-        pass
+    except Exception as exc:
+        _hook_debug("thread_excepthook", exc)
 
 
 def _install_input_guard():
@@ -82,8 +90,8 @@ def _install_input_guard():
             _state["input_guard_warned"] = True
             try:
                 get_client().emit("log", "AFK monitor intercepted input() call", level="warn", data={"source": "input_guard"})
-            except Exception:
-                pass
+            except Exception as exc:
+                _hook_debug("input_guard", exc)
         return ""
 
     guarded_input._afk_original = original
@@ -95,8 +103,8 @@ def _heartbeat_loop(stop_event, interval):
     while not stop_event.wait(interval):
         try:
             client.emit("heartbeat", "", level="debug")
-        except Exception:
-            pass
+        except Exception as exc:
+            _hook_debug("heartbeat", exc)
 
 
 def install(project=None):
@@ -111,8 +119,8 @@ def install(project=None):
     sys.excepthook = _excepthook
     try:
         threading.excepthook = _thread_excepthook
-    except Exception:
-        pass
+    except AttributeError as exc:
+        _hook_debug("threading.excepthook", exc)
     root = logging.getLogger()
     root.addHandler(_EventLogHandler(client))
     if root.level > logging.INFO or root.level == logging.NOTSET:
@@ -120,7 +128,7 @@ def install(project=None):
     _install_input_guard()
     try:
         interval = float(os.environ.get("AFK_HEARTBEAT_SEC", "20"))
-    except Exception:
+    except ValueError:
         interval = 20.0
     stop_event = threading.Event()
     _state["heartbeat_stop"] = stop_event
@@ -134,9 +142,11 @@ def _on_exit():
         stop_event = _state.get("heartbeat_stop")
         if stop_event is not None:
             stop_event.set()
-        get_client().emit("exit", "process exiting", data={"pid": os.getpid(), "exitcode": getattr(sys, "exitcode", None)})
-    except Exception:
-        pass
+        client = get_client()
+        client.emit("exit", "process exiting", data={"pid": os.getpid(), "exitcode": getattr(sys, "exitcode", None)})
+        client.close(timeout=1.5)
+    except Exception as exc:
+        _hook_debug("on_exit", exc)
 
 
 def mark_stage(name, **data):

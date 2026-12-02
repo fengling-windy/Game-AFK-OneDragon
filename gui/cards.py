@@ -18,11 +18,14 @@ from PySide6.QtWidgets import (
 from afk_core import project_ops
 from gui import icons, themes
 from gui.modern import (
+    AccentBar,
     AnimatedButton,
     ElidedLabel,
     HoverGlowCard,
     StatusDot,
     current_theme,
+    scaled_px,
+    set_label_color,
 )
 
 STATUS_TEXT = {
@@ -121,9 +124,8 @@ class ProjectCard(HoverGlowCard):
         layout.setContentsMargins(14, 11, 14, 11)
         layout.setSpacing(7)
 
-        accent = QFrame()
-        accent.setFixedHeight(3)
-        accent.setStyleSheet("background: {0}; border-radius: 1.5px;".format(color))
+        accent = AccentBar(color, radius=1.5, parent=self)
+        accent.setFixedHeight(scaled_px(3, minimum=2))
         layout.addWidget(accent)
         self.accent = accent
 
@@ -162,7 +164,7 @@ class ProjectCard(HoverGlowCard):
         self.close_btn = AnimatedButton("", variant="mini")
         self.close_btn.setObjectName("cardClose")
         self.close_btn.setIcon(icons.make("close", themes.icon_color(current_theme(), subtle=True), 12))
-        self.close_btn.setFixedSize(22, 22)
+        self.close_btn.setFixedSize(scaled_px(22, minimum=18), scaled_px(22, minimum=18))
         self.close_btn.setToolTip("从运行顺序中移除此任务")
         self.close_btn.clicked.connect(lambda: self.on_remove(self.key) if self.on_remove else None)
         head.addWidget(self.close_btn)
@@ -177,7 +179,7 @@ class ProjectCard(HoverGlowCard):
         # 记住当前画出来的状态文字/颜色，update_state 里据此跳过无变化的写入
         self._status_text = "等待"
         self._status_color = _theme_status_colors()["pending"]
-        self.status_label.setStyleSheet("color: {0};".format(self._status_color))
+        set_label_color(self.status_label, self._status_color)
         self.attempt_label = QLabel("")
         self.attempt_label.setObjectName("cardAttempt")
         meta_row.addWidget(self.status_label)
@@ -227,7 +229,7 @@ class ProjectCard(HoverGlowCard):
             # 防抖：点击后短暂禁用，避免双击拉起两个实例
             self.gui_btn.setEnabled(False)
             self.on_gui(self.key)
-            QTimer.singleShot(1500, lambda: self.gui_btn.setEnabled(True))
+            QTimer.singleShot(1500, self.gui_btn, lambda: self.gui_btn.setEnabled(True))
 
         self.gui_btn.clicked.connect(_gui_clicked)
         self.start_btn.clicked.connect(lambda: self.on_start(self.key))
@@ -275,7 +277,7 @@ class ProjectCard(HoverGlowCard):
         self._status_text = text
         self._status_color = color
         self.status_label.setText(text)
-        self.status_label.setStyleSheet("color: {0};".format(color))
+        set_label_color(self.status_label, color)
 
     def _apply_enabled(self, busy=None):
         """enabled: false 时把卡片标灰、禁用启动按钮并说明原因。
@@ -432,16 +434,18 @@ class ProjectCard(HoverGlowCard):
         self.gui_btn.setVisible(self.on_gui is not None)
         if color and color != self.color:
             self.color = color
-            self.accent.setStyleSheet("background: {0}; border-radius: 1.5px;".format(color))
+            self.accent.set_color(color)
         # enabled 也可能在注册表里被改（false → true），刷新时要跟着恢复/置灰
         self._apply_enabled()
 
     def refresh_theme(self, color, run=None):
         """就地换肤：不销毁重建 C++ 控件，直接刷新色条、位图图标、按钮变体与状态色。"""
         theme = current_theme()
+        self.accent.setFixedHeight(scaled_px(3, minimum=2))
+        self.close_btn.setFixedSize(scaled_px(22, minimum=18), scaled_px(22, minimum=18))
         if color:
             self.color = color
-            self.accent.setStyleSheet("background: {0}; border-radius: 1.5px;".format(color))
+            self.accent.set_color(color)
         self.drag_handle.setPixmap(
             icons.make("grip", themes.icon_color(theme), 14).pixmap(14, 14)
         )
