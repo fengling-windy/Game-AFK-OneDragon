@@ -871,7 +871,7 @@ class Supervisor:
                         level="warn",
                     )
                     report.take_screenshot(config.PROJECT_LOGS / "{0}_{1}_hangwarn.png".format(key, run.run_id))
-                if hang_seconds > hang_timeout:
+                if hang_timeout > 0 and hang_seconds > hang_timeout:
                     run.hanging = True
                     self._emit(key, "hang", "no activity for {0}s, killing process tree".format(int(hang_seconds)), level="error")
                     report.take_screenshot(config.PROJECT_LOGS / "{0}_{1}_hang.png".format(key, run.run_id))
@@ -1037,13 +1037,13 @@ class Supervisor:
             self._emit(key, "report", "error report saved: {0}".format(report_dir), level="error")
 
         if run.status == "success":
-            self.notifier.send(
+            self.notifier.send_async(
                 "Auto-AFK: {0} 完成".format(key),
                 "{0} 任务完成 (尝试 {1})".format(key, run.attempt),
                 key="success_" + key,
             )
         elif run.status in ("failed", "hang"):
-            self.notifier.send(
+            self.notifier.send_async(
                 "Auto-AFK: {0} 失败".format(key),
                 run.last_message or "任务失败，请查看错误报告",
                 key="fail_" + key + "_" + str(run.exit_code),
@@ -1094,32 +1094,59 @@ class Supervisor:
         try:
             parent = psutil.Process(run.process.pid)
             for child in parent.children(recursive=True):
-                run.children.add(child.pid)
+                try:
+                    run.children.add((child.pid, child.create_time()))
+                except (psutil.Error, OSError):
+                    continue
         except Exception as exc:
             # 记不到子进程 → 项目退出后这些进程不会被清理，下一次链会撞上
             # 「上一次的残留还在跑」。这里必须留痕，否则现场只剩「莫名占用」。
             logging.getLogger("afk.supervisor").debug(
                 "track children of %s failed: %s: %s", run.key, type(exc).__name__, exc)
 
+    def _active_other_pids(self, exclude_run):
+        """收集当前其他在跑任务的进程树 PID，避免 cleanup_processes 跨项目误杀。"""
+        protected = set()
+        for other in list(self.runs.values()):
+            if other is exclude_run or not other.alive or other.process is None:
+                continue
+            try:
+                root = psutil.Process(other.process.pid)
+                protected.add(root.pid)
+                for child in root.children(recursive=True):
+                    protected.add(child.pid)
+            except (psutil.Error, OSError):
+                continue
+        return protected
+
     def _cleanup_processes(self, run):
         killed = []
         if run.process is not None:
             try:
                 dead_pid = run.process.pid
-                for proc in psutil.process_iter(["pid", "ppid"]):
+                for proc in psutil.process_iter(["pid", "ppid", "create_time"]):
                     try:
                         if proc.info.get("ppid") == dead_pid:
-                            run.children.add(proc.info["pid"])
+                            run.children.add((proc.info["pid"], proc.info.get("create_time")))
                     except (psutil.Error, KeyError) as exc:
                         logging.getLogger("afk.supervisor").debug("scan child pid failed: %s", exc)
                         continue
             except Exception as exc:
                 logging.getLogger("afk.supervisor").debug(
                     "enumerate pids of %s failed: %s: %s", run.key, type(exc).__name__, exc)
-        for pid in list(run.children):
+        for entry in list(run.children):
+            if isinstance(entry, tuple) and len(entry) == 2:
+                pid, expected_ct = entry
+            else:
+                pid, expected_ct = int(entry), None
             try:
                 proc = psutil.Process(pid)
                 if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                    continue
+                if expected_ct is not None and abs(proc.create_time() - expected_ct) > 1.0:
+                    logging.getLogger("afk.supervisor").debug(
+                        "skip reused pid %s (expected ct=%s, actual=%s)", pid, expected_ct, proc.create_time()
+                    )
                     continue
                 for child in proc.children(recursive=True):
                     try:
@@ -1134,17 +1161,23 @@ class Supervisor:
                 logging.getLogger("afk.supervisor").debug("kill tracked pid %s failed: %s", pid, exc)
                 continue
         run.children.clear()
-        for name in run.spec.get("cleanup_processes", []) or []:
-            target = str(name).lower()
-            for proc in psutil.process_iter(["name", "pid"]):
-                try:
-                    pname = (proc.info.get("name") or "").lower()
-                    if pname == target:
-                        proc.kill()
-                        killed.append(proc.info.get("pid"))
-                except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-                    logging.getLogger("afk.supervisor").debug("kill process %s failed: %s", target, exc)
-                    continue
+        cleanup_names = run.spec.get("cleanup_processes", []) or []
+        if cleanup_names:
+            protected_pids = self._active_other_pids(run)
+            for name in cleanup_names:
+                target = str(name).lower()
+                for proc in psutil.process_iter(["name", "pid"]):
+                    try:
+                        pid = proc.info.get("pid")
+                        if pid in protected_pids:
+                            continue
+                        pname = (proc.info.get("name") or "").lower()
+                        if pname == target:
+                            proc.kill()
+                            killed.append(pid)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
+                        logging.getLogger("afk.supervisor").debug("kill process %s failed: %s", target, exc)
+                        continue
         if killed:
             self._emit(run.key, "cleanup", "cleaned leftover processes: {0}".format(sorted(set(killed))))
 

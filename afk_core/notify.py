@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import logging
 import threading
 import time
@@ -5,6 +6,7 @@ import time
 from .numval import as_float
 
 log = logging.getLogger("afk.notify")
+_MAX_DEDUPE_KEYS = 512
 
 
 class Notifier:
@@ -12,10 +14,21 @@ class Notifier:
         self.bus = bus
         self.settings = settings or {}
         self._lock = threading.Lock()
-        self._last = {}
+        self._last = OrderedDict()
 
     def _cfg(self):
         return (self.settings.get("notifications") or {})
+
+    def send_async(self, title, content, level="info", key=None):
+        """在后台守护线程异步发送通知，不阻塞任务监控或链编排线程。"""
+        t = threading.Thread(
+            target=self.send,
+            args=(title, content, level, key),
+            daemon=True,
+            name="afk-notify",
+        )
+        t.start()
+        return t
 
     def send(self, title, content, level="info", key=None):
         cfg = self._cfg()
@@ -33,6 +46,9 @@ class Notifier:
                 ):
                     return False
                 self._last[key] = now
+                self._last.move_to_end(key)
+                while len(self._last) > _MAX_DEDUPE_KEYS:
+                    self._last.popitem(last=False)
         sent = False
         provider = cfg.get("provider")
         params = dict(cfg.get("params") or {})

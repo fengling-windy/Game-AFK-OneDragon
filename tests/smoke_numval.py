@@ -19,7 +19,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-ROOT = Path(r"E:\GameAFK\Auto-AFK")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from afk_core import config, numval

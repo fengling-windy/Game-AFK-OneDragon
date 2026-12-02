@@ -132,12 +132,8 @@ def _write_atomic(path, text):
                 # 删不掉只会在 logs/ 旁边留一份 .tmp，不影响本次写入；
                 # 但反复留垃圾说明有别的进程一直占着它，值得一行 debug。
                 logging.getLogger("afk.config").debug("remove temp file %s failed: %s", tmp, exc)
-        # 写完立刻让读盘缓存失效。缓存的失效条件是 mtime_ns + 大小，正常情况
-        # 下 os.replace 一定改 mtime；但同一进程里连写两次可能落在同一个时间
-        # 刻度上（NTFS 的 100ns 精度并非每个文件系统都保证），那就读回旧值。
-        # 主动清一次最省心——重新解析只要 1.2ms，而读到过期配置会让用户
-        # 「改完设置没生效」。
-        invalidate_cache()
+            # 写完立刻让读盘缓存失效（必须在 finally 内，确保 os.replace 后 return 也会失效缓存）。
+            invalidate_cache()
 
 
 def save_yaml(path, data):

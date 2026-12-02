@@ -1,5 +1,18 @@
+import logging
 import re
 import time
+
+
+def _compile_patterns(patterns, kind, project):
+    compiled = []
+    for raw in patterns or []:
+        try:
+            compiled.append(re.compile(raw, re.IGNORECASE))
+        except (re.error, TypeError) as exc:
+            logging.getLogger("afk.monitor").warning(
+                "skip invalid %s regex for %s (%r): %s", kind, project, raw, exc
+            )
+    return compiled
 
 
 class RunWatcher:
@@ -14,16 +27,22 @@ class RunWatcher:
         self.finish_hit = False
         self.fail_reason = ""
         self.last_line = ""
+        self._max_event_id = 0
         self._patterns = {
-            "error": [re.compile(p, re.IGNORECASE) for p in spec.get("error_patterns", [])],
-            "warn": [re.compile(p, re.IGNORECASE) for p in spec.get("warn_patterns", [])],
-            "success": [re.compile(p, re.IGNORECASE) for p in spec.get("success_patterns", [])],
-            "finish": [re.compile(p, re.IGNORECASE) for p in spec.get("finish_patterns", [])],
+            "error": _compile_patterns(spec.get("error_patterns", []), "error", project),
+            "warn": _compile_patterns(spec.get("warn_patterns", []), "warn", project),
+            "success": _compile_patterns(spec.get("success_patterns", []), "success", project),
+            "finish": _compile_patterns(spec.get("finish_patterns", []), "finish", project),
         }
 
     def feed(self, event):
         if event.get("run_id") != self.run_id:
             return
+        eid = event.get("id")
+        if isinstance(eid, int) and eid > 0:
+            if eid <= self._max_event_id:
+                return
+            self._max_event_id = eid
         if event.get("kind") == "heartbeat":
             return
         self.last_activity = time.time()

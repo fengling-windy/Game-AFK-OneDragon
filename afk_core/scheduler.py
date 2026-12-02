@@ -75,7 +75,8 @@ class Scheduler:
         if parsed is None:
             return
         hour, minute = parsed
-        now = time.localtime()
+        now_ts = time.time()
+        now = time.localtime(now_ts)
         # schedule.days 写成 "mon" 时旧代码迭代出 ['m','o','n']，与 weekday
         # 永远不相等，定时启动静默永不触发（一条日志都没有）。
         days = as_str_list(
@@ -83,17 +84,23 @@ class Scheduler:
             default=["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
         )
         days = [day.lower() for day in days]
-        weekday = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][now.tm_wday]
-        if weekday not in days:
+        weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        # 支持跨午夜窗口（如 23:55 计划在 00:02 触发）：同时检查今天和昨天的触发点
+        matched_date = None
+        for day_offset in (0, -1):
+            ref = time.localtime(now_ts + day_offset * 86400)
+            if weekdays[ref.tm_wday] not in days:
+                continue
+            sched_ts = time.mktime(
+                (ref.tm_year, ref.tm_mon, ref.tm_mday, hour, minute, 0, ref.tm_wday, ref.tm_yday, ref.tm_isdst)
+            )
+            delta = now_ts - sched_ts
+            if 0 <= delta <= 15 * 60:
+                matched_date = time.strftime("%Y-%m-%d", ref)
+                break
+        if matched_date is None or self._last_date == matched_date:
             return
-        today = time.strftime("%Y-%m-%d", now)
-        if self._last_date == today:
-            return
-        scheduled_minutes = hour * 60 + minute
-        now_minutes = now.tm_hour * 60 + now.tm_min
-        if now_minutes < scheduled_minutes or now_minutes - scheduled_minutes > 15:
-            return
-        self._last_date = today
+        self._last_date = matched_date
         if self.bus:
             self.bus.emit(
                 {

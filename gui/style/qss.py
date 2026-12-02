@@ -31,7 +31,7 @@ QFrame#header {
 }
 QFrame#logCard {
     background: $panel;
-    border: 1px solid $border;
+    border: none;
     border-radius: 12px;
 }
 QFrame#toolbarDivider {

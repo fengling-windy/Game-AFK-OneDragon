@@ -157,9 +157,12 @@ def completed_today():
     return str(data.get("date") or "") == _today()
 
 
+import threading
+
 # 按 mtime 缓存的完成度查询：GUI 的 _poll 每 ~300ms 调一次，
 # 标记文件只在链成功时写一次，没必要反复解析 JSON（实测每次 ~3.6ms）。
 _CACHE = {"key": None, "value": False}
+_CACHE_LOCK = threading.Lock()
 
 
 def completed_today_cached():
@@ -171,12 +174,14 @@ def completed_today_cached():
     except OSError:
         # 文件不存在（或不可读）-> 未完成；用 None 作键避免反复 stat 失败仍重算
         key = None
-    if _CACHE["key"] == key:
-        return _CACHE["value"]
+    with _CACHE_LOCK:
+        if _CACHE["key"] == key:
+            return _CACHE["value"]
     value = completed_today() if key is not None else False
-    _CACHE["key"] = key
-    _CACHE["value"] = bool(value)
-    return _CACHE["value"]
+    with _CACHE_LOCK:
+        _CACHE["key"] = key
+        _CACHE["value"] = bool(value)
+        return _CACHE["value"]
 
 
 

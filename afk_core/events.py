@@ -7,12 +7,30 @@ import re
 import secrets
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
 
 _MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
+_SAFE_PROJECT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_MAX_PROJECT_INDEX = 64
+_MAX_PROJECT_FHS = 32
+
+
+def _safe_project_log_path(project):
+    """校验 project 名称合法性并返回受限在 PROJECT_LOGS 内的日志路径；非法返回 None。"""
+    name = str(project or "").strip()
+    if not name or name in (".", "..") or not _SAFE_PROJECT_RE.match(name):
+        return None
+    try:
+        base = config.PROJECT_LOGS.resolve()
+        candidate = (base / "{0}.log".format(name)).resolve()
+        if not candidate.is_relative_to(base):
+            return None
+        return candidate
+    except (OSError, ValueError):
+        return None
 
 
 class EventBus:
@@ -20,8 +38,9 @@ class EventBus:
         self._maxlen = maxlen
         self._events = deque(maxlen=maxlen)
         self._project_maxlen = min(maxlen, 10000)
-        self._project_index = {}
+        self._project_index = OrderedDict()
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._subs = []
         self._counter = 0
         self._server = None
@@ -29,7 +48,7 @@ class EventBus:
         self._port = 0
         self._token = ""
         self._jsonl_fh = None
-        self._project_fhs = {}
+        self._project_fhs = OrderedDict()
         self.status_provider = None
         self.command_handler = None
         config.PROJECT_LOGS.mkdir(parents=True, exist_ok=True)
@@ -64,10 +83,16 @@ class EventBus:
             if project:
                 bucket = self._project_index.get(project)
                 if bucket is None:
+                    while len(self._project_index) >= _MAX_PROJECT_INDEX:
+                        self._project_index.popitem(last=False)
                     bucket = deque(maxlen=self._project_maxlen)
                     self._project_index[project] = bucket
+                else:
+                    self._project_index.move_to_end(project)
                 bucket.append(event)
             subs = list(self._subs)
+        # 释放主锁后再做磁盘 I/O，避免高频落盘阻塞 history() / HTTP 查询
+        with self._io_lock:
             self._persist_event(event)
         for q in subs:
             try:
@@ -89,16 +114,27 @@ class EventBus:
         project = event.get("project")
         if not project or event.get("kind") == "heartbeat":
             return
+        log_path = _safe_project_log_path(project)
+        if log_path is None:
+            logging.getLogger("afk.events").warning(
+                "rejected unsafe project log name: %r", project
+            )
+            return
         try:
             fh = self._project_fhs.get(project)
             if fh is None:
-                fh = open(
-                    config.PROJECT_LOGS / "{0}.log".format(project),
-                    "a",
-                    encoding="utf-8",
-                    buffering=1,
-                )
+                while len(self._project_fhs) >= _MAX_PROJECT_FHS:
+                    old_proj, old_fh = self._project_fhs.popitem(last=False)
+                    try:
+                        old_fh.close()
+                    except OSError as exc:
+                        logging.getLogger("afk.events").debug(
+                            "evict project log %s failed: %s", old_proj, exc
+                        )
+                fh = open(log_path, "a", encoding="utf-8", buffering=1)
                 self._project_fhs[project] = fh
+            else:
+                self._project_fhs.move_to_end(project)
             ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(event.get("ts", time.time())))
             fh.write(
                 "[{0}] [{1}] [{2}] {3}\n".format(
@@ -129,7 +165,7 @@ class EventBus:
             logging.getLogger("afk.events").debug("close project log %s failed: %s", project, exc)
 
     def close_handles(self):
-        with self._lock:
+        with self._io_lock:
             self._close_jsonl()
             for project in list(self._project_fhs):
                 self._close_project_log(project)

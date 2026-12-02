@@ -91,18 +91,26 @@ def ensure_links(key, spec):
                 continue
             target.mkdir(parents=True, exist_ok=True)
             _merge_into(link_path, target)
-            shutil.rmtree(link_path, ignore_errors=True)
+            try:
+                shutil.rmtree(link_path)
+            except OSError as exc:
+                results.append("{0}: failed: existing dir busy ({1})".format(link["link"], exc))
+                continue
             results.append("{0}: merged existing dir into store".format(link["link"]))
         target.mkdir(parents=True, exist_ok=True)
         link_path.parent.mkdir(parents=True, exist_ok=True)
         if os.name == "nt":
-            proc = proc_run(
-                ["cmd", "/c", "mklink", "/J", str(link_path), str(target)],
-                capture_output=True,
-                text=True,
-            )
-            ok = proc.returncode == 0
-            detail = (proc.stdout + proc.stderr).strip()
+            lp_s, tg_s = str(link_path), str(target)
+            if any(ch in lp_s or ch in tg_s for ch in '&|<>^%!\r\n'):
+                ok, detail = False, "unsafe characters in junction path"
+            else:
+                proc = proc_run(
+                    ["cmd", "/c", "mklink", "/J", lp_s, tg_s],
+                    capture_output=True,
+                    text=True,
+                )
+                ok = proc.returncode == 0
+                detail = (proc.stdout + proc.stderr).strip()
         else:
             try:
                 os.symlink(str(target), str(link_path), target_is_directory=True)

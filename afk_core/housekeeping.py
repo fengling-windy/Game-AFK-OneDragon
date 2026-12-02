@@ -1,4 +1,5 @@
 import logging
+import os
 import shutil
 import time
 
@@ -27,24 +28,29 @@ def _older_than(path, cutoff):
         return False
 
 
-def _is_rolling_project_log(path):
-    # per-project rolling logs are "<project>.log" (no underscore in the stem);
-    # per-run files look like "<project>_<runid>.out.log" / hang png / spool files.
-    return path.suffix == ".log" and "_" not in path.stem
+def _known_project_names():
+    names = {"core", "update", "emulator"}
+    try:
+        reg = config.registry() or {}
+        for k in (reg.get("projects") or {}).keys():
+            names.add(str(k))
+    except Exception:
+        pass
+    return names
+
+
+def _is_rolling_project_log(path, known_projects=None):
+    # 优先按已注册项目集合识别滚动日志（支持含下划线的项目名如 my_game.log）；
+    # 未命中集合时回退原有规则：单次运行文件为 "<project>_<runid>.out.log" 等。
+    if path.suffix != ".log":
+        return False
+    if known_projects is not None and path.stem in known_projects:
+        return True
+    return "_" not in path.stem
 
 
 def _keep_tail(path, keep_bytes):
-    """把文件内容换成「尾部 keep_bytes 字节，从一个整行开始」，返回是否真的截了。
-
-    为什么不用「写临时文件 + os.replace」：events.jsonl / durations.jsonl /
-    每个项目的滚动日志在本进程里都长期开着追加句柄（EventBus 为每个项目
-    保留一个 buffering=1 的 fh，GUI 进程整个生命周期不关）。Windows 上
-    os.replace 需要对目标文件的 DELETE 权限，只要还有别的句柄打开着就报
-    WinError 5「拒绝访问」——实测 42 MB 的 events.jsonl 一次都没截断成功，
-    每次还在 logs/ 里多留一个 .tmp 垃圾，只能等进程退出才有机会生效。
-    原地重写不需要替换文件：把尾部搬到文件开头再 truncate，打开着的追加
-    句柄（O_APPEND）会继续在**新的**文件末尾写，双方互不影响。
-    """
+    """把文件内容换成「尾部 keep_bytes 字节，从一个整行开始」，返回是否真的截了。"""
     try:
         size = path.stat().st_size
     except OSError:
@@ -52,18 +58,23 @@ def _keep_tail(path, keep_bytes):
     if size <= keep_bytes or keep_bytes <= 0:
         return False
     try:
-        tail = path.read_bytes()[-keep_bytes:]
+        with open(path, "r+b") as f:
+            f.seek(0, os.SEEK_END)
+            actual_size = f.tell()
+            if actual_size <= keep_bytes:
+                return False
+            f.seek(-keep_bytes, os.SEEK_END)
+            tail = f.read(keep_bytes)
+            newline = tail.find(b"\n")
+            if newline >= 0:
+                tail = tail[newline + 1:]
+            if not tail:
+                return False
+            f.seek(0)
+            f.write(tail)
+            f.truncate(len(tail))
     except OSError:
         return False
-    newline = tail.find(b"\n")
-    if newline >= 0:
-        tail = tail[newline + 1:]
-    if not tail:
-        return False
-    with open(path, "r+b") as f:
-        f.seek(0)
-        f.write(tail)
-        f.truncate(len(tail))
     return True
 
 
@@ -86,9 +97,10 @@ def cleanup_logs(bus=None, settings=None):
     ) * 86400
     removed = 0
 
+    known_projects = _known_project_names()
     if config.PROJECT_LOGS.exists():
         for path in config.PROJECT_LOGS.iterdir():
-            if not path.is_file() or _is_rolling_project_log(path):
+            if not path.is_file() or _is_rolling_project_log(path, known_projects):
                 continue
             if _older_than(path, log_cutoff):
                 try:

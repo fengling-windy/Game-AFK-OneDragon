@@ -87,33 +87,43 @@ def _print_event(event):
 
 
 def cmd_run(args):
+    import queue
+
     bus, supervisor, _ = build_runtime()
-    q = bus.subscribe()
-    if getattr(args, "background", False):
-        supervisor.start_chain(background_only=True)
-    else:
-        supervisor.run_chain(args.groups or None)
-    while True:
-        try:
-            _print_event(q.get(timeout=1.0))
-        except Exception as exc:
-            logging.getLogger("afk.cli").warning("event print failed: %s", exc)
-        if supervisor.chain_status in ("success", "failed", "stopped") and not any(
-            r.alive for r in supervisor.runs.values()
-        ):
-            break
-    print("chain status:", supervisor.chain_status)
-    return 0 if supervisor.chain_status == "success" else 1
+    try:
+        q = bus.subscribe()
+        if getattr(args, "background", False):
+            supervisor.start_chain(background_only=True)
+        else:
+            supervisor.run_chain(args.groups or None)
+        while True:
+            try:
+                _print_event(q.get(timeout=1.0))
+            except queue.Empty:
+                pass
+            except Exception as exc:
+                logging.getLogger("afk.cli").warning("event print failed: %s", exc)
+            if supervisor.chain_status in ("success", "failed", "stopped") and not any(
+                r.alive for r in supervisor.runs.values()
+            ):
+                break
+        print("chain status:", supervisor.chain_status)
+        return 0 if supervisor.chain_status == "success" else 1
+    finally:
+        bus.stop_server()
 
 
 def cmd_start(args):
     bus, supervisor, _ = build_runtime()
-    run = supervisor.start_project(args.project)
-    if run is None:
-        return 1
-    run.finished_event.wait()
-    print("status:", run.status, "exit:", run.exit_code)
-    return 0 if run.status in ("success", "success_unverified") else 1
+    try:
+        run = supervisor.start_project(args.project)
+        if run is None:
+            return 1
+        run.finished_event.wait()
+        print("status:", run.status, "exit:", run.exit_code)
+        return 0 if run.status in ("success", "success_unverified") else 1
+    finally:
+        bus.stop_server()
 
 
 def cmd_stop(args):

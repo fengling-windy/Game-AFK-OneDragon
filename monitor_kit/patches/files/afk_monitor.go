@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -29,9 +30,13 @@ func afkEmit(kind string, level string, message string, data map[string]interfac
 	if port == 0 {
 		return
 	}
+	project := os.Getenv("AFK_PROJECT")
+	if project == "" {
+		project = "MaaEnd"
+	}
 	payload := map[string]interface{}{
 		"ts":      float64(time.Now().UnixNano()) / 1e9,
-		"project": "MaaEnd",
+		"project": project,
 		"run_id":  os.Getenv("AFK_RUN_ID"),
 		"kind":    kind,
 		"level":   level,
@@ -61,7 +66,19 @@ func afkEmit(kind string, level string, message string, data map[string]interfac
 	if err != nil {
 		return
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
+}
+
+var (
+	afkStopCh   = make(chan struct{})
+	afkStopOnce sync.Once
+)
+
+func afkMonitorStop() {
+	afkStopOnce.Do(func() {
+		close(afkStopCh)
+	})
 }
 
 func afkMonitorBootstrap() {
@@ -79,8 +96,13 @@ func afkMonitorStart() {
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			afkEmit("heartbeat", "debug", "", nil)
+		for {
+			select {
+			case <-afkStopCh:
+				return
+			case <-ticker.C:
+				afkEmit("heartbeat", "debug", "", nil)
+			}
 		}
 	}()
 }

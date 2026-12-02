@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -10,7 +11,23 @@ from .ansi import strip_ansi
 
 log = logging.getLogger("afk.report")
 
-MASK = re.compile(r"(pass|pwd|secret|token|cookie|key|auth)", re.IGNORECASE)
+MASK = re.compile(
+    r"(?:password|passwd|pwd|secret|token|cookie|api_?key|access_?key|private_?key|authorization|auth_?token|credential)",
+    re.IGNORECASE,
+)
+_TEXT_SECRET_RE = re.compile(
+    r"((?:X-AFK-Token|Authorization)\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?\S+"
+    r"|(?:Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{8,}"
+    r"|(?:password|passwd|secret|token|api_?key)\s*[:=]\s*['\"]?[^\s'\",;]{4,}['\"]?"
+    r"|gh[pousr]_[A-Za-z0-9]{16,})",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_text(text):
+    if not text:
+        return ""
+    return _TEXT_SECRET_RE.sub("***", text)
 
 
 def _mask(value, key=""):
@@ -71,27 +88,35 @@ def take_screenshot(target: Path):
         return False
 
 
-def _tail(path: Path, lines=200):
+def _tail(path: Path, lines=200, max_bytes=262144):
     try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            data = f.readlines()
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            read_size = min(size, max(4096, int(max_bytes)))
+            if read_size > 0:
+                f.seek(-read_size, os.SEEK_END)
+            raw = f.read(read_size).decode("utf-8", errors="ignore")
         # 子项目输出带 ANSI 颜色（MaaEnd 的 [ERR] 行就是 \x1b[31m…\x1b[0m），
         # 原样写进报告的话用户看到的是 `[31m` 这种垃圾，而且颜色码会混进
         # error_signature() 的关键字，让同一条错误算成两种、去重失效。
-        return strip_ansi("".join(data[-lines:]))
+        tail_lines = raw.splitlines(keepends=True)[-lines:]
+        return _sanitize_text(strip_ansi("".join(tail_lines)))
     except Exception:
         return ""
 
 
 def create_report(project, reason, run, watcher, bus, repair_log=None, extra=None):
-    ts = time.strftime("%Y%m%d_%H%M%S")
-    report_dir = config.REPORTS_DIR / "{0}_{1}".format(ts, project)
+    now = time.time()
+    ts = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+    ms = int((now - int(now)) * 1000)
+    report_dir = config.REPORTS_DIR / "{0}_{1:03d}_{2}".format(ts, ms, project)
     report_dir.mkdir(parents=True, exist_ok=True)
 
     events = []
     if run is not None:
         events = bus.project_events(project, run.run_id)
-    events_text = "\n".join(json.dumps(e, ensure_ascii=False) for e in events[-400:])
+    events_text = "\n".join(_sanitize_text(json.dumps(e, ensure_ascii=False)) for e in events[-400:])
     (report_dir / "events.jsonl").write_text(events_text, encoding="utf-8")
 
     display_events = [
@@ -99,7 +124,7 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
         if e.get("kind") != "heartbeat" and str(e.get("message", "")).strip()
     ]
 
-    error_text = watcher.error_text() if watcher else ""
+    error_text = _sanitize_text(watcher.error_text() if watcher else "")
     (report_dir / "error.txt").write_text(error_text, encoding="utf-8")
 
     if run is not None:

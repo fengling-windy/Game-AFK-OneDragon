@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTime, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -478,21 +478,16 @@ class MainWindow(QMainWindow):
         self.run_stage.open_order_requested.connect(lambda: self._navigate("order"))
         root.addWidget(self.run_stage, 0)
 
-        splitter = QSplitter(Qt.Vertical)
-        splitter.setChildrenCollapsible(False)
-        splitter.setMinimumHeight(SPLITTER_MIN_HEIGHT)
-        self._log_splitter = splitter
-
         auto_open_logs = bool((self.settings.get("gui") or {}).get("auto_open_running_logs", True))
         self.log_board = MultiColumnLogBoard(auto_open=auto_open_logs)
+        self.log_board.setMinimumHeight(SPLITTER_MIN_HEIGHT)
         self.log_board.set_column_providers(self._project_color, self._backfill_lines_for)
         self.log_board.auto_open_toggled.connect(self._toggle_auto_open_logs)
         self.log_board.rerender_requested.connect(self._rerender_log)
         self._sync_log_catalog()
         self.log_board.open_column(CORE_KEY, CORE_TITLE, self._project_color(CORE_KEY))
-
-        splitter.addWidget(self.log_board)
-        root.addWidget(splitter, 1)
+        self._log_splitter = self.log_board
+        root.addWidget(self.log_board, 1)
 
         self.stack.addWidget(overview)  # index 0 = 总览
 
@@ -516,6 +511,25 @@ class MainWindow(QMainWindow):
 
         self.chain_btn.clicked.connect(self.start_chain)
         self.stop_all_btn.clicked.connect(self.supervisor.stop_all)
+
+        # 全局快捷操作：Ctrl+Enter 一键挂机，Ctrl+K 跳转到总览并聚焦日志搜索
+        self._sc_start = QShortcut(QKeySequence("Ctrl+Return"), self)
+        self._sc_start.activated.connect(self._shortcut_start_chain)
+        self._sc_start_enter = QShortcut(QKeySequence("Ctrl+Enter"), self)
+        self._sc_start_enter.activated.connect(self._shortcut_start_chain)
+        self._sc_search = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._sc_search.activated.connect(self._shortcut_focus_log_search)
+
+    def _shortcut_start_chain(self):
+        if self.chain_btn.isEnabled():
+            self.start_chain()
+
+    def _shortcut_focus_log_search(self):
+        self._navigate("overview")
+        board = getattr(self, "log_board", None)
+        if board is not None and getattr(board, "search", None) is not None:
+            board.search.setFocus()
+            board.search.selectAll()
 
     # -- 路由级懒加载属性访问器（兼容直接取 window.order_page / projects_page / settings_page / advanced） --
     def _ensure_order_page(self):

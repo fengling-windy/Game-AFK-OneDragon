@@ -2,6 +2,11 @@
 """PyInstaller 打包配置：构建 Windows 桌面端 Auto-AFK.exe（--onedir 模式）。"""
 
 from pathlib import Path
+try:
+    from PyInstaller.utils.hooks import collect_submodules
+except ImportError:  # pragma: no cover
+    def collect_submodules(_name):
+        return []
 
 ROOT = Path(SPECPATH).resolve().parent
 ICON_PATH = ROOT / "gui" / "afk.ico"
@@ -15,6 +20,7 @@ hiddenimports = [
     "afk_core",
     "afk_core.ansi",
     "afk_core.autostart",
+    "afk_core.chain_planner",
     "afk_core.cli",
     "afk_core.completion",
     "afk_core.config",
@@ -38,6 +44,8 @@ hiddenimports = [
     "gui",
     "gui.advanced_panel",
     "gui.cards",
+    "gui.components",
+    "gui.components.flow",
     "gui.icons",
     "gui.idle_prompt",
     "gui.live_log_columns",
@@ -49,6 +57,8 @@ hiddenimports = [
     "gui.run_stage",
     "gui.settings_page",
     "gui.spring",
+    "gui.style",
+    "gui.style.qss",
     "gui.themes",
     "gui.widget",
     "yaml",
@@ -56,7 +66,7 @@ hiddenimports = [
     "mss",
     "winotify",
     "onepush",
-]
+] + collect_submodules("onepush.providers")
 
 excludes = [
     "PySide6.Qt3DAnimation",

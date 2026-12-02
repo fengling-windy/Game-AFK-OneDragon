@@ -49,6 +49,7 @@ class AfkClient:
         self._circuit_cooldown = 15.0
 
         self._lock = threading.Lock()
+        self._conn_lock = threading.Lock()
         self._spool_lock = threading.Lock()
         self._seq = 0
         self._closed = False
@@ -100,7 +101,8 @@ class AfkClient:
             return event
 
         if closed:
-            self._deliver(payload)
+            if self.spool:
+                self._spool_write(payload)
             return event
 
         try:
@@ -125,6 +127,10 @@ class AfkClient:
                 return
             self._closed = True
             worker = self._worker
+        try:
+            atexit.unregister(self.close)
+        except Exception:
+            pass
         if worker is not None and worker.is_alive():
             try:
                 self._queue.put_nowait(self._SENTINEL)
@@ -156,20 +162,21 @@ class AfkClient:
             self._close_conn()
 
     def _deliver(self, payload):
-        if self.port:
-            now = time.monotonic()
-            if now >= self._circuit_open_until:
-                if self._post(payload):
-                    self._consecutive_failures = 0
-                    self._circuit_open_until = 0.0
-                    return
-                self._consecutive_failures += 1
-                if self._consecutive_failures >= self._fail_threshold:
-                    self._circuit_open_until = now + self._circuit_cooldown
+        with self._conn_lock:
+            if self.port:
+                now = time.monotonic()
+                if now >= self._circuit_open_until:
+                    if self._post_locked(payload):
+                        self._consecutive_failures = 0
+                        self._circuit_open_until = 0.0
+                        return
+                    self._consecutive_failures += 1
+                    if self._consecutive_failures >= self._fail_threshold:
+                        self._circuit_open_until = now + self._circuit_cooldown
         if self.spool:
             self._spool_write(payload)
 
-    def _close_conn(self):
+    def _close_conn_locked(self):
         conn = self._conn
         self._conn = None
         if conn is not None:
@@ -178,7 +185,11 @@ class AfkClient:
             except OSError:
                 pass
 
-    def _post(self, payload):
+    def _close_conn(self):
+        with self._conn_lock:
+            self._close_conn_locked()
+
+    def _post_locked(self, payload):
         body = payload.encode("utf-8")
         headers = {
             "Content-Type": "application/json; charset=utf-8",
@@ -199,11 +210,15 @@ class AfkClient:
                     return True
                 return False
             except (http.client.HTTPException, OSError):
-                self._close_conn()
+                self._close_conn_locked()
                 if attempt == 0:
                     continue
                 return False
         return False
+
+    def _post(self, payload):
+        with self._conn_lock:
+            return self._post_locked(payload)
 
     def _spool_write(self, payload):
         if not self.spool:
@@ -225,7 +240,12 @@ _client_lock = threading.Lock()
 
 def get_client(project=None):
     global _client
+    old = None
     with _client_lock:
         if _client is None or (project and _client.project != project):
+            old = _client
             _client = AfkClient(project)
-        return _client
+        current = _client
+    if old is not None:
+        old.close(timeout=0.5)
+    return current
