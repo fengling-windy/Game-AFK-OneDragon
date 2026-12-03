@@ -43,9 +43,9 @@ from .chain_planner import (  # noqa: F401
 
 
 class Supervisor:
-    # chain_status 只可能是这五种；state.json 里读到别的东西（比如被手改成数字）
+    # chain_status 只可能是这六种；state.json 里读到别的东西（比如被手改成数字）
     # 一律当 idle 处理，避免界面上出现无法比较的状态。
-    CHAIN_STATUSES = ("idle", "running", "stopped", "success", "failed")
+    CHAIN_STATUSES = ("idle", "running", "paused", "stopped", "success", "failed")
 
     def __init__(self, bus, settings=None, repair=None, on_change=None):
         self.bus = bus
@@ -59,6 +59,9 @@ class Supervisor:
         self._chain_thread = None
         self._chain_stop = threading.Event()
         self._chain_soft = threading.Event()
+        self._chain_paused = threading.Event()
+        self._chain_resume = threading.Event()
+        self._chain_resume.set()
         self.startup_update_started = False
         self.startup_update_done = threading.Event()
         self._post_action_timer = None
@@ -180,7 +183,10 @@ class Supervisor:
                 if not isinstance(data, dict):
                     raise ValueError("顶层不是映射（读到 {0}）".format(type(data).__name__))
                 status = data.get("chain_status", "idle")
-                if isinstance(status, str) and status in self.CHAIN_STATUSES:
+                if status == "paused":
+                    # 进程重启后不存在待恢复的链线程，回到 idle 避免按钮卡在「继续」
+                    self.chain_status = "idle"
+                elif isinstance(status, str) and status in self.CHAIN_STATUSES:
                     self.chain_status = status
                 else:
                     logging.getLogger("afk.supervisor").warning(
@@ -1166,6 +1172,48 @@ class Supervisor:
         self.kill_tree(run.process)
         return True
 
+    def pause_chain(self):
+        """暂停任务链：立即停止当前正在运行的任务，但保留链进度与队列，不退出。"""
+        chain_alive = self._chain_thread is not None and self._chain_thread.is_alive()
+        if self.chain_status != "running" and not chain_alive:
+            return False
+        if self._chain_paused.is_set():
+            return True
+        self._chain_paused.set()
+        self._chain_resume.clear()
+        self.chain_status = "paused"
+        stopped = 0
+        for key in list(self.runs.keys()):
+            if self.stop_project(key):
+                stopped += 1
+        self._emit(
+            "core",
+            "chain",
+            "chain paused: stopped {0} current task(s), waiting to resume".format(stopped),
+            level="warn",
+        )
+        self._persist()
+        return True
+
+    def resume_chain(self):
+        """从暂停态恢复任务链继续运行。"""
+        if not self._chain_paused.is_set() and self.chain_status != "paused":
+            return False
+        self._chain_paused.clear()
+        self.chain_status = "running"
+        self._chain_resume.set()
+        self._emit("core", "chain", "chain resumed", level="info")
+        self._persist()
+        return True
+
+    def _wait_if_paused(self):
+        """若链处于暂停态则阻塞等待恢复或全部停止；返回是否曾暂停。"""
+        if not self._chain_paused.is_set():
+            return False
+        while self._chain_paused.is_set() and not self._chain_stop.is_set():
+            self._chain_resume.wait(0.2)
+        return True
+
     def stop_all(self):
         """停掉挂机链与所有在跑的项目；返回真正停掉的项目数。
 
@@ -1175,7 +1223,7 @@ class Supervisor:
         停止」——用户以为上次是异常中断的。而且整个过程一条日志都没有，点了
         看不出任何反应。
         """
-        chain_work = self.chain_status == "running" or (
+        chain_work = self.chain_status in ("running", "paused") or (
             self._chain_thread is not None and self._chain_thread.is_alive()
         )
         alive = [key for key, run in self.runs.items() if run.alive]
@@ -1191,6 +1239,8 @@ class Supervisor:
         if not chain_work and not alive:
             return 0
         self._chain_stop.set()
+        self._chain_paused.clear()
+        self._chain_resume.set()
         self.chain_status = "stopped"
         stopped = 0
         for key in list(self.runs.keys()):
@@ -1246,6 +1296,8 @@ class Supervisor:
             return True
         self._chain_stop.clear()
         self._chain_soft.clear()
+        self._chain_paused.clear()
+        self._chain_resume.set()
         self._chain_thread = threading.Thread(
             target=self._chain_worker, args=(group_ids, on_finish), daemon=True, name="afk-chain"
         )
@@ -1537,17 +1589,33 @@ class Supervisor:
                     continue
                 parallel = bool(step.get("parallel", True))
                 label = group.get("id") or "并行块"
-                self._emit(
-                    "core",
-                    "chain",
-                    "group {0} started: {1} (parallel={2})".format(label, runnable, parallel),
-                )
-                self._active_step_members = list(runnable)
-                try:
-                    self._launch_and_wait(runnable, parallel)
-                finally:
-                    self._active_step_members = []
-                if self._chain_stop.is_set():
+                while True:
+                    self._wait_if_paused()
+                    if self._chain_stop.is_set() or self._chain_soft.is_set() or aborted:
+                        break
+                    self._emit(
+                        "core",
+                        "chain",
+                        "group {0} started: {1} (parallel={2})".format(label, runnable, parallel),
+                    )
+                    self._active_step_members = list(runnable)
+                    try:
+                        self._launch_and_wait(runnable, parallel)
+                    finally:
+                        self._active_step_members = []
+                    if self._chain_stop.is_set():
+                        break
+                    if self._chain_paused.is_set():
+                        # 暂停中止了当前任务：不消耗重试次数，等待用户点击「继续」后重跑当前步
+                        for m in runnable:
+                            if self._chain_attempts.get(m, 0) > 0:
+                                self._chain_attempts[m] -= 1
+                        self._wait_if_paused()
+                        if self._chain_stop.is_set() or self._chain_soft.is_set():
+                            break
+                        continue
+                    break
+                if self._chain_stop.is_set() or self._chain_soft.is_set() or aborted:
                     break
                 failed = [
                     m

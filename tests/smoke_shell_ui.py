@@ -2087,20 +2087,25 @@ def test_main_window(app):
         window.supervisor.chain_status = "idle"
         window._poll()
         pump(app, 60)
-        check("空闲时「一键挂机」可点（{0}）".format(window.chain_btn.text()),
-              window.chain_btn.isEnabled() and window.chain_btn.text() == "一键挂机")
+        check("空闲时「开始」可点且暂停按钮隐藏（{0}）".format(window.chain_btn.text()),
+              window.chain_btn.isEnabled() and window.chain_btn.text() == "开始" and not window.pause_btn.isVisible())
         window.supervisor.chain_status = "running"
         window._poll()
         pump(app, 60)
-        check("链在跑时「一键挂机」置灰且换文案（{0}）".format(window.chain_btn.text()),
-              not window.chain_btn.isEnabled() and window.chain_btn.text() == "挂机中…")
+        check("链在跑时「开始」置灰且展示暂停按钮（{0}）".format(window.chain_btn.text()),
+              not window.chain_btn.isEnabled() and window.chain_btn.text() == "运行中…" and window.pause_btn.text() == "暂停")
         check("置灰时提示指向「全部停止」",
               "全部停止" in window.chain_btn.toolTip())
+        window.supervisor.chain_status = "paused"
+        window._poll()
+        pump(app, 60)
+        check("链暂停时暂停按钮切换为继续（{0}）".format(window.pause_btn.text()),
+              not window.chain_btn.isEnabled() and window.pause_btn.text() == "继续")
         window.supervisor.chain_status = "idle"
         window._poll()
         pump(app, 60)
-        check("链跑完后「一键挂机」恢复可点（{0}）".format(window.chain_btn.text()),
-              window.chain_btn.isEnabled() and window.chain_btn.text() == "一键挂机")
+        check("链跑完后「开始」恢复可点（{0}）".format(window.chain_btn.text()),
+              window.chain_btn.isEnabled() and window.chain_btn.text() == "开始")
 
         # 关窗口会 _quit() → supervisor.stop_all()，正在挂的项目被直接杀掉。
         # 历史缺陷：closeEvent 一句不问就退，minimize_to_tray 关掉之后用户以为

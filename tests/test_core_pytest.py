@@ -59,3 +59,11 @@ def test_process_cleanup_safe_helpers():
     dummy_run = types.SimpleNamespace(alive=False, process=None)
     assert ProcessCleaner.active_other_pids({"a": dummy_run}, exclude_run=None) == set()
     assert ProcessCleaner.window_titles_contain([]) is False
+
+
+def test_themes_chain_states_includes_paused():
+    from gui import themes
+
+    for tname in ("dark", "light"):
+        table = themes.chain_color_table(tname)
+        assert "paused" in table and table["paused"].startswith("#")

@@ -162,6 +162,7 @@ STATUS_PALETTE = {
 CHAIN_STATES = {
     "idle": "pending",
     "running": "running",
+    "paused": "hang",
     "success": "success",
     "failed": "failed",
     "stopped": "stopped",

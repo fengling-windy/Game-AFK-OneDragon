@@ -117,6 +117,7 @@ LEVEL_COLORS = {
 CHAIN_TEXT = {
     "idle": "空闲",
     "running": "运行中",
+    "paused": "已暂停",
     "success": "全部完成",
     "failed": "有失败",
     "stopped": "已停止",
@@ -472,13 +473,17 @@ class MainWindow(QMainWindow):
         primary_actions = QHBoxLayout()
         primary_actions.setSpacing(8)
         self.chain_pill = AnimatedPill("空闲", _theme_chain_colors()["idle"])
-        self.chain_btn = AnimatedButton("一键挂机", variant="primary")
+        self.chain_btn = AnimatedButton("开始", variant="primary")
         self.chain_btn.setObjectName("primary")
         add_shadow(self.chain_btn, alpha=105, blur=16, dy=2)
+        self.pause_btn = AnimatedButton("暂停", variant="default")
+        self.pause_btn.setToolTip("暂停任务链：停止当前任务，但不退出")
+        self.pause_btn.hide()
         self.stop_all_btn = AnimatedButton("全部停止", variant="danger")
         self.stop_all_btn.setObjectName("danger")
         primary_actions.addWidget(self.chain_pill)
         primary_actions.addWidget(self.chain_btn)
+        primary_actions.addWidget(self.pause_btn)
         primary_actions.addWidget(self.stop_all_btn)
         top.addLayout(primary_actions)
         header_layout.addLayout(top)
@@ -527,6 +532,7 @@ class MainWindow(QMainWindow):
         self._update_run_stage(self.supervisor.status_snapshot())
 
         self.chain_btn.clicked.connect(self.start_chain)
+        self.pause_btn.clicked.connect(self._toggle_pause_chain)
         self.stop_all_btn.clicked.connect(self.supervisor.stop_all)
 
         # 全局快捷操作：Ctrl+Enter 一键挂机，Ctrl+K 跳转到总览并聚焦日志搜索
@@ -1547,8 +1553,16 @@ class MainWindow(QMainWindow):
                         "refresh completion label failed: %s", exc
                     )
 
+    def _toggle_pause_chain(self):
+        chain = str(getattr(self.supervisor, "chain_status", "idle") or "idle")
+        if chain == "paused":
+            self.supervisor.resume_chain()
+        else:
+            self.supervisor.pause_chain()
+        self._sync_chain_controls()
+
     def _sync_chain_controls(self, snapshot=None):
-        """链在跑时把「一键挂机」置灰；状态未变时直接短路跳过属性写入。"""
+        """按链状态同步「开始 / 暂停·继续」按钮；状态未变时直接短路跳过属性写入。"""
         if snapshot is None:
             try:
                 snapshot = self.supervisor.status_snapshot()
@@ -1556,22 +1570,37 @@ class MainWindow(QMainWindow):
                 logging.getLogger("afk.gui").debug("status snapshot failed: %s", exc)
                 snapshot = {}
         chain = str((snapshot or {}).get("chain_status") or "idle")
-        busy = chain == "running"
-        if busy == self._last_chain_busy:
+        state = chain if chain in ("running", "paused") else "idle"
+        if state == self._last_chain_busy:
             return
-        self._last_chain_busy = busy
-        if busy:
+        self._last_chain_busy = state
+        if state == "running":
             if self.chain_btn.isEnabled():
                 self.chain_btn.setEnabled(False)
-            if self.chain_btn.text() != "挂机中…":
-                self.chain_btn.setText("挂机中…")
-            self.chain_btn.setToolTip("挂机链正在运行；要停止请用「全部停止」")
+            if self.chain_btn.text() != "运行中…":
+                self.chain_btn.setText("运行中…")
+            self.chain_btn.setToolTip("任务链正在运行；可点「暂停」停止当前任务或「全部停止」结束")
+            self.pause_btn.setText("暂停")
+            self.pause_btn.set_variant("default")
+            self.pause_btn.setToolTip("暂停任务链：停止当前任务，但不退出")
+            self.pause_btn.show()
+        elif state == "paused":
+            if self.chain_btn.isEnabled():
+                self.chain_btn.setEnabled(False)
+            if self.chain_btn.text() != "已暂停":
+                self.chain_btn.setText("已暂停")
+            self.chain_btn.setToolTip("任务链已暂停；点「继续」恢复运行，或点「全部停止」结束")
+            self.pause_btn.setText("继续")
+            self.pause_btn.set_variant("primary")
+            self.pause_btn.setToolTip("从暂停处继续运行任务链")
+            self.pause_btn.show()
         else:
             if not self.chain_btn.isEnabled():
                 self.chain_btn.setEnabled(True)
-            if self.chain_btn.text() != "一键挂机":
-                self.chain_btn.setText("一键挂机")
+            if self.chain_btn.text() != "开始":
+                self.chain_btn.setText("开始")
             self.chain_btn.setToolTip("按当前运行顺序把所有项目跑一遍")
+            self.pause_btn.hide()
 
     def _on_change(self):
         pass

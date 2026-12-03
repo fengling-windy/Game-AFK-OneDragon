@@ -27,6 +27,7 @@ from gui.modern import AnimatedButton, AnimatedPill, StatusDot, current_theme, s
 CHAIN_TEXT = {
     "idle": "空闲",
     "running": "运行中",
+    "paused": "已暂停",
     "success": "全部完成",
     "failed": "有失败",
     "stopped": "已停止",
