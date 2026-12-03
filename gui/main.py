@@ -462,16 +462,11 @@ class MainWindow(QMainWindow):
         self._header_logo = None
         title = QLabel("总览")
         title.setObjectName("title")
-        _subtitle_text = self._subtitle_text()
-        subtitle = ElidedLabel(_subtitle_text, min_width=100)
-        subtitle.setObjectName("subtitle")
-        subtitle.setToolTip(_subtitle_text)
-        # 存引用：注册表改过之后副标题要跟着重新生成（项目数量变了）
-        self._subtitle_label = subtitle
+        self._subtitle_label = None
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
         brand_row.addWidget(title, 0, Qt.AlignVCenter)
-        brand_row.addWidget(subtitle, 1, Qt.AlignVCenter)
+        brand_row.addStretch(1)
         top.addLayout(brand_row, 1)
 
         primary_actions = QHBoxLayout()

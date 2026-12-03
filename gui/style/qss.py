@@ -155,6 +155,11 @@ QPushButton#primary:hover {
     background: $accent_hover;
     border-color: $accent_hover;
 }
+QPushButton#primary:disabled {
+    background: $disabled_bg;
+    border-color: $disabled_border;
+    color: $text_muted;
+}
 QPushButton#danger {
     background: $danger_bg;
     border: 1px solid $danger_border;
@@ -163,6 +168,11 @@ QPushButton#danger {
 }
 QPushButton#danger:hover {
     background: $danger_bg_hover;
+}
+QPushButton#danger:disabled {
+    background: $disabled_bg;
+    border-color: $disabled_border;
+    color: $text_disabled;
 }
 QPushButton#mini {
     padding: 4px 9px;

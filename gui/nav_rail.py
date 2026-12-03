@@ -524,10 +524,7 @@ class NavRail(QWidget):
         logo_btn = _BrandLogoButton(self)
         logo_btn.clicked.connect(self._on_logo_clicked)
         self._logo_btn = logo_btn
-
-        brand_label = _FadingLabel(title, self)
-        brand_label.setObjectName("navBrand")
-        self._brand_label = brand_label
+        self._brand_label = None
 
         collapse_btn = _CollapseButton(self)
         collapse_btn.setFixedSize(scaled_px(34, minimum=28), scaled_px(34, minimum=28))
@@ -536,7 +533,7 @@ class NavRail(QWidget):
         self._collapse_btn = collapse_btn
 
         brand.addWidget(logo_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        brand.addWidget(brand_label, 1)
+        brand.addStretch(1)
         brand.addWidget(collapse_btn, 0, Qt.AlignVCenter)
         root.addLayout(brand)
         root.addSpacing(8)
@@ -830,7 +827,8 @@ class NavRail(QWidget):
     def _apply_visual_progress(self, progress, settled=False):
         p = max(0.0, min(1.0, float(progress)))
         brand_alpha = max(0.0, min(1.0, (p - 0.15) / 0.65))
-        self._brand_label.set_opacity(brand_alpha)
+        if self._brand_label is not None:
+            self._brand_label.set_opacity(brand_alpha)
         self._collapse_btn.set_opacity(brand_alpha)
         for item in self._items.values():
             item.set_expand_progress(p)
@@ -842,7 +840,8 @@ class NavRail(QWidget):
                 self._move_indicator(self._indicator_y)
         if settled:
             compact = p < 0.5
-            self._brand_label.setVisible(not compact)
+            if self._brand_label is not None:
+                self._brand_label.setVisible(not compact)
             self._collapse_btn.setVisible(not compact)
             self._logo_btn.set_compact(compact)
             for cap in self._sections:
@@ -877,9 +876,10 @@ class NavRail(QWidget):
             self._width_anim.setDuration(self.COLLAPSE_ANIM_MS)
             self._width_anim.setEasingCurve(md3_standard())
         else:
-            # 展开：使用 MD3 Emphasized Decelerate；文字和收起按钮随宽度淡入，不发生挤扁跳变
+            # 展开：使用 MD3 Emphasized Decelerate；收起按钮随宽度淡入，不发生挤扁跳变
             self._logo_btn.set_compact(False)
-            self._brand_label.setVisible(True)
+            if self._brand_label is not None:
+                self._brand_label.setVisible(True)
             self._collapse_btn.setVisible(True)
             self._width_anim.setDuration(self.EXPAND_ANIM_MS)
             self._width_anim.setEasingCurve(md3_emphasized_decelerate())
