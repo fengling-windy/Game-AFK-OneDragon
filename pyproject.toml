@@ -26,6 +26,14 @@ dependencies = [
 build = [
     "pyinstaller>=6.11",
 ]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
 
 [project.urls]
 Homepage = "https://github.com/fengling-windy/Game-AFK-OneDragon"

@@ -1106,148 +1106,25 @@ class Supervisor:
 
     def _active_other_pids(self, exclude_run):
         """收集当前其他在跑任务的进程树 PID，避免 cleanup_processes 跨项目误杀。"""
-        protected = set()
-        for other in list(self.runs.values()):
-            if other is exclude_run or not other.alive or other.process is None:
-                continue
-            try:
-                root = psutil.Process(other.process.pid)
-                protected.add(root.pid)
-                for child in root.children(recursive=True):
-                    protected.add(child.pid)
-            except (psutil.Error, OSError):
-                continue
-        return protected
+        from .process_cleanup import ProcessCleaner
+
+        return ProcessCleaner.active_other_pids(self.runs, exclude_run)
 
     def _cleanup_processes(self, run):
-        killed = []
-        if run.process is not None:
-            try:
-                dead_pid = run.process.pid
-                for proc in psutil.process_iter(["pid", "ppid", "create_time"]):
-                    try:
-                        if proc.info.get("ppid") == dead_pid:
-                            run.children.add((proc.info["pid"], proc.info.get("create_time")))
-                    except (psutil.Error, KeyError) as exc:
-                        logging.getLogger("afk.supervisor").debug("scan child pid failed: %s", exc)
-                        continue
-            except Exception as exc:
-                logging.getLogger("afk.supervisor").debug(
-                    "enumerate pids of %s failed: %s: %s", run.key, type(exc).__name__, exc)
-        for entry in list(run.children):
-            if isinstance(entry, tuple) and len(entry) == 2:
-                pid, expected_ct = entry
-            else:
-                pid, expected_ct = int(entry), None
-            try:
-                proc = psutil.Process(pid)
-                if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
-                    continue
-                if expected_ct is not None and abs(proc.create_time() - expected_ct) > 1.0:
-                    logging.getLogger("afk.supervisor").debug(
-                        "skip reused pid %s (expected ct=%s, actual=%s)", pid, expected_ct, proc.create_time()
-                    )
-                    continue
-                for child in proc.children(recursive=True):
-                    try:
-                        child.kill()
-                    except Exception as exc:
-                        # 子进程自己先退了是常态，只留 debug
-                        logging.getLogger("afk.supervisor").debug(
-                            "kill leftover child %s failed: %s", child.pid, exc)
-                proc.kill()
-                killed.append(pid)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-                logging.getLogger("afk.supervisor").debug("kill tracked pid %s failed: %s", pid, exc)
-                continue
-        run.children.clear()
-        cleanup_names = run.spec.get("cleanup_processes", []) or []
-        if cleanup_names:
-            protected_pids = self._active_other_pids(run)
-            for name in cleanup_names:
-                target = str(name).lower()
-                for proc in psutil.process_iter(["name", "pid"]):
-                    try:
-                        pid = proc.info.get("pid")
-                        if pid in protected_pids:
-                            continue
-                        pname = (proc.info.get("name") or "").lower()
-                        if pname == target:
-                            proc.kill()
-                            killed.append(pid)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-                        logging.getLogger("afk.supervisor").debug("kill process %s failed: %s", target, exc)
-                        continue
-        if killed:
-            self._emit(run.key, "cleanup", "cleaned leftover processes: {0}".format(sorted(set(killed))))
+        from .process_cleanup import ProcessCleaner
+
+        return ProcessCleaner.cleanup_run_processes(run, self.runs, emit_fn=self._emit)
 
     def kill_tree(self, process):
-        if process is None:
-            return
-        try:
-            parent = psutil.Process(process.pid)
-            children = parent.children(recursive=True)
-            for child in children:
-                try:
-                    child.kill()
-                except Exception as exc:
-                    # 子进程自己先退了是常态，这里只留 debug
-                    logging.getLogger("afk.supervisor").debug("kill child %s failed: %s", child.pid, exc)
-            try:
-                parent.kill()
-            except Exception as exc:
-                logging.getLogger("afk.supervisor").debug("kill parent %s failed: %s", process.pid, exc)
-        except Exception:
-            try:
-                process.kill()
-            except Exception as exc:
-                # 连「进程根本不存在」都杀失败，说明句柄不对或已被回收，
-                # 留一行线索避免「停止按钮点了但进程还在」
-                logging.getLogger("afk.supervisor").debug("kill tree %s failed: %s", getattr(process, "pid", "?"), exc)
+        from .process_cleanup import ProcessCleaner
+
+        return ProcessCleaner.kill_tree(process)
 
     def _window_titles_contain(self, keywords):
-        """Match visible top-level window titles against keywords (case-insensitive).
+        """Match visible top-level window titles against keywords (case-insensitive)."""
+        from .process_cleanup import ProcessCleaner
 
-        Borrowed from YukinoChan: the game window is the closest signal to the
-        player-visible task state, so title keywords drive completion tracking.
-        """
-        if not keywords or os.name != "nt":
-            return False
-        try:
-            import ctypes
-            from ctypes import wintypes
-        except Exception:
-            return False
-        needles = [str(k).lower() for k in keywords if str(k).strip()]
-        if not needles:
-            return False
-        user32 = ctypes.windll.user32
-        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        hits = []
-
-        def _callback(hwnd, lparam):
-            try:
-                if user32.IsWindowVisible(hwnd):
-                    length = user32.GetWindowTextLengthW(hwnd)
-                    if length > 0:
-                        buf = ctypes.create_unicode_buffer(length + 1)
-                        user32.GetWindowTextW(hwnd, buf, length + 1)
-                        title = (buf.value or "").lower()
-                        if any(needle in title for needle in needles):
-                            hits.append(title)
-            except Exception as exc:
-                # 回调必须返回 True 才能继续枚举剩下的窗口，所以这里不能往上抛；
-                # 但「某个窗口取名失败」会让完成判定漏掉它，留 debug 便于对账。
-                logging.getLogger("afk.supervisor").debug(
-                    "window title probe failed: %s: %s", type(exc).__name__, exc
-                )
-            return True
-
-        try:
-            user32.EnumWindows(enum_proc(_callback), 0)
-        except Exception:
-            return False
-        return bool(hits)
+        return ProcessCleaner.window_titles_contain(keywords)
 
     def _record_duration(self, key, run, runtime):
         if runtime is None or runtime <= 0:

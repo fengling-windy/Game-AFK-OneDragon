@@ -100,10 +100,17 @@ class LogColumn(QFrame):
         self.title_label.setObjectName("stageSideTitle")
         self.status_label = QLabel("")
         self.status_label.setObjectName("hintLabel")
-        self.follow_check = QCheckBox("跟随")
+        self.follow_check = AnimatedButton("↓", variant="parallel")
+        self.follow_check.setCheckable(True)
         self.follow_check.setChecked(True)
-        self.follow_check.setToolTip("有新日志时自动滚到底部（你往上翻着看时不会被拉回）")
-        self.clear_btn = AnimatedButton("清空", variant="mini")
+        self.follow_check.setFixedWidth(scaled_px(26))
+        self.follow_check.setToolTip("自动跟随最新日志（高亮=开启，往上翻阅时不会被拉回）")
+        self.follow_check.toggled.connect(
+            lambda checked: self.follow_check.set_variant("parallel" if checked else "mini")
+        )
+        self.clear_btn = AnimatedButton("清", variant="mini")
+        self.clear_btn.setFixedWidth(scaled_px(26))
+        self.clear_btn.setToolTip("清空此列日志")
         self.clear_btn.clicked.connect(self.clear)
         self.close_btn = AnimatedButton("×", variant="mini")
         self.close_btn.setFixedWidth(scaled_px(24))
@@ -237,6 +244,8 @@ class LogColumn(QFrame):
     def refresh_theme(self, color):
         self.setMinimumWidth(scaled_px(180))
         self._dot.refresh_scale()
+        self.follow_check.setFixedWidth(scaled_px(26))
+        self.clear_btn.setFixedWidth(scaled_px(26))
         self.close_btn.setFixedWidth(scaled_px(24))
         self.set_color(color)
         # 按新主题重设状态文字色
@@ -244,6 +253,7 @@ class LogColumn(QFrame):
         self._status_color = object()
         self.set_status(self.status_label.text(), prev_color)
         self.view.setFont(_mono_font())
+        self.follow_check.set_variant("parallel" if self.follow_check.isChecked() else "mini")
         for btn in (self.clear_btn, self.close_btn):
             btn.set_variant(btn.variant_name)
 
@@ -295,6 +305,12 @@ class MultiColumnLogBoard(QFrame):
         self._search_timer.setInterval(120)
         self._search_timer.timeout.connect(self.rerender_requested.emit)
         self.search.textChanged.connect(lambda *_: self._search_timer.start())
+        self.level_combo = QComboBox()
+        self.level_combo.setToolTip("按日志级别快速过滤")
+        self.level_combo.addItem("全部级别", "all")
+        self.level_combo.addItem("警告/错误", "warn")
+        self.level_combo.addItem("仅错误", "error")
+        self.level_combo.currentIndexChanged.connect(lambda *_: self.rerender_requested.emit())
         self.autoscroll_check = QCheckBox("自动滚动")
         self.autoscroll_check.setChecked(True)
         clear_all = AnimatedButton("清空全部", variant="mini")
@@ -305,6 +321,7 @@ class MultiColumnLogBoard(QFrame):
         bar.addWidget(self.add_combo)
         bar.addWidget(self.add_btn)
         bar.addWidget(self.search, 1)
+        bar.addWidget(self.level_combo)
         bar.addStretch(1)
         bar.addWidget(self.auto_open_check)
         bar.addWidget(self.autoscroll_check)
@@ -344,7 +361,17 @@ class MultiColumnLogBoard(QFrame):
     def keyword(self):
         return self.search.text().strip().lower()
 
+    def level_filter(self):
+        return self.level_combo.currentData() or "all"
+
     def accepts(self, event):
+        lvl_filter = self.level_filter()
+        if lvl_filter != "all":
+            lvl = str(event.get("level", "info") or "info").lower()
+            if lvl_filter == "error" and lvl != "error":
+                return False
+            if lvl_filter == "warn" and lvl not in ("warn", "warning", "error"):
+                return False
         word = self.keyword()
         if not word:
             return True

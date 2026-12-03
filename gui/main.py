@@ -1364,30 +1364,19 @@ class MainWindow(QMainWindow):
         return _project_color_for(base, self._active_theme(), custom)
 
     def _format_ts(self, ts=None):
-        raw = time.time() if ts is None else float(ts)
-        sec = int(raw)
-        if sec != self._ts_cache_sec:
-            self._ts_cache_sec = sec
-            self._ts_cache_str = time.strftime("%H:%M:%S", time.localtime(sec))
-        return self._ts_cache_str
+        if not hasattr(self, "_ts_formatter"):
+            from gui.log_formatter import TimestampFormatter
+
+            self._ts_formatter = TimestampFormatter()
+        return self._ts_formatter.format(ts)
 
     def _log_html(self, project, level, message, ts=None):
+        from gui.log_formatter import format_log_html
+
         project_color = self._project_color(project)
         level_colors = _theme_level_colors()
-        if level == "error":
-            message_color = level_colors["error"]
-        elif level == "warn":
-            message_color = level_colors["warn"]
-        else:
-            message_color = project_color
         ts_str = ts if isinstance(ts, str) and ts else self._format_ts(ts)
-        return '<span style="color:{0}">[{1}] [{2}]</span> <span style="color:{3}">{4}</span>'.format(
-            project_color,
-            ts_str,
-            _escape_html(str(project)),
-            message_color,
-            _escape_html(str(message)),
-        )
+        return format_log_html(project, level, message, project_color, level_colors, ts_str)
 
     def _event_to_html(self, event):
         return self._log_html(

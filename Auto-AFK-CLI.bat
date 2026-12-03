@@ -1,7 +1,7 @@
 @echo off
 set "ROOT=%~dp0"
 if not exist "%ROOT%.venv\Scripts\python.exe" (
-    echo [Auto-AFK] central venv missing, run setup\05_core_venv.ps1 first.
+    echo [Game-AFK-OneDragon] central venv missing, run setup\05_core_venv.ps1 first.
     pause
     exit /b 1
 )

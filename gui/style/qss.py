@@ -32,7 +32,7 @@ QFrame#header {
 QFrame#logCard {
     background: $panel;
     border: none;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 QFrame#toolbarDivider {
     background: $border;
@@ -50,7 +50,7 @@ QFrame#navDivider {
 QPushButton#navCollapseBtn {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 6px;
     padding: 0px;
 }
 QPushButton#navCollapseBtn:hover {
@@ -63,7 +63,7 @@ QPushButton#navCollapseBtn:pressed {
 QPushButton#navLogoBtn {
     background: transparent;
     border: none;
-    border-radius: 9px;
+    border-radius: 6px;
     padding: 0px;
 }
 QLabel#title {
@@ -87,7 +87,7 @@ QLabel#sectionTitle {
 QFrame#card {
     background: $card;
     border: 1px solid $card_border;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 QLabel#cardName {
     font-size: 15px;
@@ -128,7 +128,7 @@ QPushButton {
     background: $control_bg;
     color: $text_control;
     border: 1px solid $control_border;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 6px 13px;
     font-size: 13px;
     font-weight: 600;
@@ -186,7 +186,7 @@ QPushButton#mini {
    AnimatedTabWidget.paintEvent 填一条 $window 色的底。 */
 QTabWidget::pane {
     border: 1px solid $border;
-    border-radius: 12px;
+    border-radius: 10px;
     background: $panel;
     top: -1px;
 }
@@ -198,7 +198,7 @@ QTabBar::tab {
     color: $text_muted;
     padding: 8px 15px;
     margin-right: 4px;
-    border-radius: 8px;
+    border-radius: 6px;
     font-size: 13px;
     font-weight: 600;
 }
@@ -213,7 +213,7 @@ QTabBar::tab:selected {
 QPlainTextEdit, QTextEdit {
     background: $input_bg_deep;
     border: 1px solid $border;
-    border-radius: 9px;
+    border-radius: 6px;
     color: $text;
     selection-background-color: $selection;
     padding: 7px 9px;
@@ -223,7 +223,7 @@ QPlainTextEdit, QTextEdit {
 QLineEdit {
     background: $input_bg;
     border: 1px solid $input_border;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 5px 10px;
     color: $text_control;
     selection-background-color: $selection;
@@ -253,7 +253,7 @@ QProgressBar::chunk {
 QListWidget {
     background: $input_bg_deep;
     border: 1px solid $border;
-    border-radius: 9px;
+    border-radius: 6px;
     color: $text_control;
     padding: 4px;
     font-size: 13px;
@@ -272,7 +272,7 @@ QListWidget::item:selected {
 QComboBox, QTimeEdit {
     background: $input_bg;
     border: 1px solid $input_border;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 4px 10px;
     color: $text_control;
     min-width: 76px;
@@ -305,7 +305,7 @@ QComboBox::down-arrow {
 QComboBox QAbstractItemView {
     background: $card;
     border: 1px solid $control_border;
-    border-radius: 12px;
+    border-radius: 10px;
     padding: 6px;
     color: $text_control;
     selection-background-color: $selection;
@@ -316,7 +316,7 @@ QComboBox QAbstractItemView {
 QComboBox QAbstractItemView::item {
     min-height: 28px;
     padding: 5px 12px;
-    border-radius: 8px;
+    border-radius: 6px;
 }
 QComboBox QAbstractItemView::item:hover {
     background: $overlay_nav;
@@ -374,12 +374,12 @@ QWidget#subNavHolder {
 QFrame#subNavBar {
     background: $panel;
     border: 1px solid $border;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 QPushButton#subNavTab {
     background-color: $control_bg;
     border: 1px solid $control_border;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 6px 14px;
     min-height: 22px;
     color: $nav_text;
@@ -414,26 +414,45 @@ QFrame#stageHeroCard {
     border: 1px solid $card_border;
     border-radius: 14px;
 }
+QFrame#stageHeroCard[active="true"] {
+    border-top: 2px solid $accent;
+}
+QFrame#stageReadyBar {
+    background: $panel;
+    border: 1px solid $border;
+    border-radius: 10px;
+}
 QFrame#stageSideCard {
     background: $panel;
     border: 1px solid $border;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 QLabel#stageBadge {
     color: $text_dim;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
     letter-spacing: 0.6px;
 }
 QLabel#stageHeroTitle {
     color: $text_strong;
-    font-size: 19px;
+    font-size: 20px;
     font-weight: 700;
     letter-spacing: -0.3px;
 }
+QLabel#stageHeroTimer {
+    color: $text_strong;
+    font-family: "Cascadia Mono", "Consolas", "SF Mono", monospace;
+    font-size: 15px;
+    font-weight: 700;
+}
+QLabel#stageReadyTitle {
+    color: $text_strong;
+    font-size: 15px;
+    font-weight: 700;
+}
 QLabel#stageSideTitle {
     color: $text_control;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
 }
 QLabel#stageArrow {
@@ -446,7 +465,7 @@ QLabel#configPill {
     background: $overlay_subtle;
     border-radius: 6px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
 }
 /* 多列实时日志 */
@@ -516,7 +535,7 @@ QDialog, QMessageBox {
 }
 QMessageBox QLabel {
     color: $text;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
 }
 QMenu {
@@ -541,13 +560,13 @@ QWidget#sidebar {
     border-right: 1px solid $border;
 }
 QLabel#navBrand {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
     letter-spacing: -0.2px;
     color: $text_strong;
 }
 QLabel#navSubBrand {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: $text_dim;
 }
@@ -561,11 +580,11 @@ QLabel#navSection {
 QPushButton#navItem {
     background: transparent;
     border: none;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 8px 12px 8px 16px;
     text-align: left;
     color: $nav_text;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
 }
 QPushButton#navItem:hover {
@@ -580,10 +599,10 @@ QPushButton#navItem:checked {
 QWidget#pageBar {
     background: $panel;
     border: 1px solid $border;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 QLabel#pageTitle {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
     letter-spacing: -0.2px;
     color: $text_strong;
@@ -617,7 +636,7 @@ QLabel#hintLabel[status="ok"] {
 }
 QLabel#projectHeroTitle {
     color: $text_strong;
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 800;
     letter-spacing: -0.2px;
 }
@@ -637,13 +656,13 @@ QLabel#projectMetaKey {
 }
 QLabel#projectMetaVal {
     color: $text_strong;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 800;
 }
 QSpinBox {
     background: $input_bg;
     border: 1px solid $input_border;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 4px 10px;
     color: $text_control;
     min-width: 84px;

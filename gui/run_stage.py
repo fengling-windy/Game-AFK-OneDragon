@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
@@ -130,7 +131,7 @@ class _RunRow(QWidget):
         self.status = QLabel("")
         self.status.setObjectName("cardStatus")
         self.elapsed = QLabel("")
-        self.elapsed.setObjectName("hintLabel")
+        self.elapsed.setObjectName("stageHeroTimer")
         top.addWidget(self.dot)
         top.addWidget(self.title, 1)
         top.addWidget(self.config)
@@ -168,18 +169,48 @@ class RunStageWidget(QWidget):
         self._sig = None
         self._narrow = False
         self._can_gui = lambda key: False
-        outer = QBoxLayout(QBoxLayout.LeftToRight, self)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # 空闲态：单条紧凑「就绪条」，释放下方多列实时日志视口
+        self.ready_bar = QFrame()
+        self.ready_bar.setObjectName("stageReadyBar")
+        ready_layout = QHBoxLayout(self.ready_bar)
+        ready_layout.setContentsMargins(14, 9, 14, 9)
+        ready_layout.setSpacing(10)
+        self.ready_dot = StatusDot()
+        self.ready_title = QLabel("空闲待命")
+        self.ready_title.setObjectName("stageReadyTitle")
+        self.ready_detail = ElidedLabel("", min_width=80, max_hint_width=640)
+        self.ready_detail.setObjectName("cardDetail")
+        self.ready_order_btn = AnimatedButton("调整顺序", variant="mini")
+        self.ready_order_btn.clicked.connect(self.open_order_requested.emit)
+        ready_layout.addWidget(self.ready_dot)
+        ready_layout.addWidget(self.ready_title)
+        ready_layout.addWidget(self.ready_detail, 1)
+        ready_layout.addWidget(self.ready_order_btn)
+        root.addWidget(self.ready_bar)
+
+        # 运行态：三卡片焦点舞台（左/右侧卡 75% 权重 + 中央主卡顶部 2px 强调光带）
+        self.cards_container = QWidget()
+        outer = QBoxLayout(QBoxLayout.LeftToRight, self.cards_container)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
         self._outer = outer
 
         self.prev_card = _SideCard("上一个任务", "暂无上一项")
+        self._prev_opacity = QGraphicsOpacityEffect(self.prev_card)
+        self._prev_opacity.setOpacity(0.75)
+        self.prev_card.setGraphicsEffect(self._prev_opacity)
         self.arrow_left = QLabel("›")
         self.arrow_left.setObjectName("stageArrow")
         self.arrow_left.setAlignment(Qt.AlignCenter)
 
         self.hero = HoverGlowCard()
         self.hero.setObjectName("stageHeroCard")
+        self.hero.setProperty("active", "true")
         self.hero.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         hero_layout = QVBoxLayout(self.hero)
         hero_layout.setContentsMargins(18, 13, 18, 13)
@@ -211,6 +242,9 @@ class RunStageWidget(QWidget):
         self.arrow_right.setObjectName("stageArrow")
         self.arrow_right.setAlignment(Qt.AlignCenter)
         self.next_card = _SideCard("下一个任务", "队列已空")
+        self._next_opacity = QGraphicsOpacityEffect(self.next_card)
+        self._next_opacity.setOpacity(0.75)
+        self.next_card.setGraphicsEffect(self._next_opacity)
         self.order_btn = AnimatedButton("调整顺序", variant="mini")
         self.order_btn.clicked.connect(self.open_order_requested.emit)
         self.next_card.footer.addWidget(self.order_btn)
@@ -221,6 +255,8 @@ class RunStageWidget(QWidget):
         outer.addWidget(self.hero, 4)
         outer.addWidget(self.arrow_right)
         outer.addWidget(self.next_card, 2)
+        root.addWidget(self.cards_container)
+        self.cards_container.hide()
 
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -352,30 +388,45 @@ class RunStageWidget(QWidget):
             row.gui_btn.setVisible(bool(self._can_gui(key)))
             row.tick_elapsed()
         busy = bool(running)
+        self.ready_bar.setVisible(not busy)
+        self.cards_container.setVisible(busy)
         self.idle_title.setVisible(not busy)
         self.idle_detail.setVisible(not busy)
         self.idle_btn.setVisible(not busy)
         self.hero_count.setText("{0} 个并行".format(len(running)) if len(running) > 1 else "")
         if not busy:
+            chain_colors = themes.chain_color_table(current_theme())
             if chain_status == "success":
-                self.idle_title.setText("全部完成")
+                title_text = "全部完成"
+                dot_color = chain_colors.get("success")
             elif chain_status == "failed":
-                self.idle_title.setText("本轮有失败")
+                title_text = "本轮有失败"
+                dot_color = chain_colors.get("failed")
             elif chain_status == "stopped":
-                self.idle_title.setText("已停止")
+                title_text = "已停止"
+                dot_color = chain_colors.get("stopped")
             else:
-                self.idle_title.setText("空闲待命")
-            self.idle_detail.setText(
-                "队列里共有 {0} 个任务，点「一键挂机」按顺序开始。".format(len(tasks))
-                if tasks else "运行顺序里还没有任务，先去添加。"
+                title_text = "空闲待命"
+                dot_color = chain_colors.get("idle")
+            detail_text = (
+                "队列共 {0} 个任务，点击右上角「一键挂机」按顺序开始".format(len(tasks))
+                if tasks else "运行顺序里还没有任务，先去添加"
             )
+            if prev_key:
+                prev_status = status_of((runs.get(prev_key) or {}).get("status", "pending"))[0]
+                detail_text = "上次：{0}（{1}） · {2}".format(name_of(prev_key), prev_status, detail_text)
+            self.idle_title.setText(title_text)
+            self.idle_detail.setText(detail_text)
+            self.ready_title.setText(title_text)
+            self.ready_detail.setText(detail_text)
+            self.ready_dot.set_state(dot_color, pulse=False)
             self._timer.stop()
         elif self.isVisible() and not self._timer.isActive():
             self._timer.start()
 
     def refresh_theme(self):
         self._sig = None
-        buttons = [self.idle_btn, self.order_btn]
+        buttons = [self.idle_btn, self.order_btn, self.ready_order_btn]
         for row in self._rows.values():
             buttons += [row.stop_btn, row.gui_btn, row.log_btn]
         for btn in buttons:
