@@ -8,7 +8,10 @@ args = ""
 For i = 0 To WScript.Arguments.Count - 1
     args = args & " " & WScript.Arguments(i)
 Next
-exePath = root & "\Auto-AFK.exe"
+exePath = root & "\Game-AFK-OneDragon.exe"
+If Not fso.FileExists(exePath) Then
+    exePath = root & "\Auto-AFK.exe"
+End If
 If fso.FileExists(exePath) Then
     sh.Run """" & exePath & """" & args, 1, False
 Else

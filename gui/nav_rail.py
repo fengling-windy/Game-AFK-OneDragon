@@ -107,7 +107,11 @@ class _CollapseButton(QPushButton):
             bg.setAlpha(int(175 * self._hover))
             painter.setPen(Qt.NoPen)
             painter.setBrush(bg)
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0), self.height() * 0.5, self.height() * 0.5)
+            painter.drawRoundedRect(
+                QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0),
+                self.height() * 0.45,
+                self.height() * 0.45,
+            )
         icon = self.icon()
         if not icon.isNull():
             sz = self.iconSize()
@@ -527,7 +531,10 @@ class NavRail(QWidget):
         self._brand_label = None
 
         collapse_btn = _CollapseButton(self)
-        collapse_btn.setFixedSize(scaled_px(34, minimum=28), scaled_px(34, minimum=28))
+        collapse_btn.setFixedSize(
+            max(36, int(round(NavItem.BASE_PILL_W * self._ui_scale))),
+            max(34, int(round(NavItem.BASE_PILL_H * self._ui_scale))),
+        )
         collapse_btn.setToolTip("收起导航栏")
         collapse_btn.clicked.connect(self.toggle_collapsed)
         self._collapse_btn = collapse_btn
@@ -781,9 +788,10 @@ class NavRail(QWidget):
         if btn is None:
             return
         scale = float(getattr(self, "_ui_scale", 1.0))
-        box_sz = max(28, int(round(34 * scale)))
-        icon_sz = max(17, int(round(20 * scale)))
-        btn.setFixedSize(box_sz, box_sz)
+        btn_w = max(36, int(round(NavItem.BASE_PILL_W * scale)))
+        btn_h = max(34, int(round(NavItem.BASE_PILL_H * scale)))
+        icon_sz = max(18, int(round(22 * scale)))
+        btn.setFixedSize(btn_w, btn_h)
         col = themes.icon_color(current_theme(), subtle=False)
         btn.setIcon(icons.make("sidebar_collapse", col, icon_sz))
         btn.setIconSize(QSize(icon_sz, icon_sz))

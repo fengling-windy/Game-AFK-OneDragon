@@ -529,7 +529,7 @@ def _onerror(func, path, exc_info):
 
 
 def _is_link(path):
-    from . import config, listvalsync
+    from . import configsync
 
     return configsync._is_link(Path(path))
 
@@ -725,7 +725,7 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
     except Exception as exc:
         log_cb("监测补丁应用出现问题：{0}".format(exc))
     try:
-        from . import config, listvalsync
+        from . import configsync
 
         for line in configsync.ensure_links(reg_key, spec):
             log_cb(line)

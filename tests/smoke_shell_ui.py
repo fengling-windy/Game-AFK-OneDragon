@@ -1222,7 +1222,8 @@ def test_main_window(app):
         # 嵌入页已经整体移除，注册表里再多带 gui 段的项目也不会长出导航项。
         check("保存注册表后不会新增项目导航项",
               not [k for k in window.nav.item_keys() if str(k).startswith("page:")])
-        check("保存注册表后副标题跟随项目数量", "冒烟新增项目" in window._subtitle_label.text())
+        check("保存注册表后总览副标题保持隐藏且文本跟随项目数量",
+              window._subtitle_label is None and "冒烟新增项目" in window._subtitle_text())
         # 「项目状态」页同样要跟着注册表走。历史缺陷：它只在 __init__ 与切页时
         # reload，用户停在总览页存盘后，那页还是开窗时那份清单（卡片有了、
         # 状态页却说没有这个项目）。
@@ -1358,8 +1359,8 @@ def test_main_window(app):
         check("超长显示名保留完整文本", long_card.name_label.text() == long_name)
         check("超长显示名把完整文本放进 tooltip", long_card.name_label.toolTip() == long_name)
         check(
-            "超长显示名下副标题不撑宽头部",
-            window._subtitle_label.minimumSizeHint().width() <= 200,
+            "总览头部不再显示副标题",
+            window._subtitle_label is None,
         )
         window.advanced.registry_edit.setPlainText(yaml.safe_dump(original_registry, allow_unicode=True, sort_keys=False))
         window._save_text(window.advanced.registry_edit, config.PROJECTS_YAML)
