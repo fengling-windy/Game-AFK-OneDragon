@@ -12,6 +12,23 @@ ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) el
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--cli":
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        try:
+            import ctypes
+
+            # GUI 子系统 exe 默认无控制台；优先附着父控制台以输出 CLI 文本
+            if ctypes.windll.kernel32.AttachConsole(-1):
+                if sys.stdout is None or sys.stdout.closed:
+                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+                if sys.stderr is None or sys.stderr.closed:
+                    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        except Exception:
+            pass
+    from afk_core import cli as _afk_cli
+
+    sys.exit(_afk_cli.main(sys.argv[2:]))
+
 from PySide6.QtCore import QEvent, QSize, Qt, QTime, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (

@@ -10,7 +10,7 @@ housekeeping:
   events_max_mb: 50
 configsync:
   # 导入旧副本配置时的源根目录（读取 BAAH/BAAH_CONFIGS、March7thAssistant、MaaEnd 的配置）。
-  source_root: E:/GameAFK
+  source_root: ""
 chain:
   order: []
   # 需要同时运行的项目组，形如 [[A, B], [C, D]]。只有相邻的两个项目能配成一组
