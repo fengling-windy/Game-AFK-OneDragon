@@ -38,7 +38,7 @@ try {
         Copy-Item (Join-Path $Root $dir) (Join-Path $stage $dir) -Recurse -Force
     }
     Get-ChildItem $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon.bat", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat", "一键挂机.bat")) {
+    foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat", "一键挂机.bat")) {
         if (Test-Path (Join-Path $Root $f)) {
             Copy-Item (Join-Path $Root $f) $stage -Force
         }

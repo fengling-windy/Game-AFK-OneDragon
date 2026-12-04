@@ -65,7 +65,6 @@ Source: "..\configs\core\settings.yaml"; DestDir: "{app}\configs\core"; Flags: o
 Source: "..\monitor_kit\*"; DestDir: "{app}\monitor_kit"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\setup\*"; DestDir: "{app}\setup"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
-Source: "..\Game-AFK-OneDragon.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Game-AFK-OneDragon-Admin.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Game-AFK-OneDragon-CLI.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\一键挂机.bat"; DestDir: "{app}"; Flags: ignoreversion

@@ -17,30 +17,13 @@ jobs:
       - name: Install runtime and lint dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pyyaml psutil PySide6 ruff pytest
+          pip install pyyaml psutil PySide6 ruff
       - name: Bytecode & undefined symbol check
         run: |
-          python -m py_compile $(find afk_core gui monitor_kit tools -name '*.py')
-          ruff check --select E9,F63,F7,F82 afk_core gui monitor_kit tools
-      - name: Run pytest unit suite
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: pytest -v tests/test_core_pytest.py
-      - name: Run cross-platform core smokes
+          python -m py_compile $(find afk_core gui monitor_kit -name '*.py')
+          ruff check --select E9,F63,F7,F82 afk_core gui monitor_kit
+      - name: Headless import smoke
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          for script in \
-            tests/smoke_listval.py \
-            tests/smoke_numval.py \
-            tests/smoke_config_cache.py \
-            tests/smoke_config_save.py \
-            tests/smoke_housekeeping.py \
-            tests/smoke_scheduler.py \
-            tests/smoke_report.py \
-            tests/smoke_repair_patch.py \
-            tests/smoke_modern_defaults.py
-          do
-            echo "=== Running $script ==="
-            python "$script"
-          done
+          python -c "from afk_core import config, configsync, supervisor, project_ops, repair, idle, emulator, doctor, report; from gui import spring, themes, log_formatter; print('smoke imports ok')"

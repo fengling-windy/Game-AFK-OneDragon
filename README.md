@@ -64,19 +64,12 @@ powershell -ExecutionPolicy Bypass -File setup\05_core_venv.ps1
 .venv\Scripts\python.exe gui\main.py
 ```
 
-如需一键部署全套引导脚本，可按顺序执行 `setup\` 下编号脚本：
+如需安装工具链并在界面内安装子项目，可先执行基础初始化脚本：
 
 ```powershell
 cd setup
 powershell -ExecutionPolicy Bypass -File 10_install_tools.ps1
-powershell -ExecutionPolicy Bypass -File 20_clone.ps1
 powershell -ExecutionPolicy Bypass -File 05_core_venv.ps1
-powershell -ExecutionPolicy Bypass -File 30_build_m7a.ps1
-powershell -ExecutionPolicy Bypass -File 31_build_baah.ps1
-powershell -ExecutionPolicy Bypass -File 32_build_maaend.ps1
-powershell -ExecutionPolicy Bypass -File 33_build_bettergi.ps1
-powershell -ExecutionPolicy Bypass -File 40_apply_patches.ps1
-powershell -ExecutionPolicy Bypass -File 50_verify.ps1
 ```
 
 ---
@@ -92,8 +85,7 @@ Game-AFK-OneDragon/
 │  └─ core/               全局核心配置与项目注册表 (settings / afk_projects / repair_rules)
 ├─ packaging/             PyInstaller spec、Inno Setup (.iss) 与本地打包脚本
 ├─ setup/                 环境初始化、子项目构建与快捷方式生成脚本
-├─ tools/                 静默启动器 (VBS)、视觉预览与测试调度工具
-├─ tests/                 配置隔离的冒烟与回归测试套件
+├─ tools/                 静默/提权启动器 (VBS)
 ├─ LICENSE                GNU General Public License v3.0 (GPL-3.0)
 ├─ THIRD_PARTY_NOTICES.md 第三方依赖与集成项目开源许可声明
 ├─ pyproject.toml         标准 Python 项目元数据
@@ -105,7 +97,7 @@ Game-AFK-OneDragon/
 ## 常用启动与 CLI 命令
 
 - **桌面端入口**：
-  - `Game-AFK-OneDragon.exe`（单文件独立版）或 `Game-AFK-OneDragon.bat`：静默启动图形界面。
+  - `Game-AFK-OneDragon.exe`（单文件独立版）：直接双击静默启动图形界面。
   - `一键挂机.bat` / `--autorun`：启动界面并自动开始一轮任务链。
   - `Game-AFK-OneDragon-Admin.bat` / `--tray`：管理员权限启动或启动后驻留系统托盘。
 - **命令行工具（源码环境）**：
@@ -134,15 +126,6 @@ powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 
 - `Game-AFK-OneDragon-v2.1.0-win64-portable.zip`
 
 此外，仓库已配置 [GitHub Actions Release 工作流](.github/workflows/release.yml)：每次推送 `v*` 标签或手动触发 workflow 时会自动在云端 `windows-latest` 构建安装包与便携包并发布到 GitHub Releases。
-
----
-
-## 回归测试
-
-```powershell
-.venv\Scripts\python.exe tools\run_smokes.py            # 运行安全回归子集
-.venv\Scripts\python.exe tools\run_smokes.py --group ui # 仅运行 GUI 离屏测试
-```
 
 ---
 
