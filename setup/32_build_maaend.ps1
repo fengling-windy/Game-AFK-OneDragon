@@ -25,10 +25,12 @@ if ($token) {
     $env:GH_TOKEN = $token
     $env:GITHUB_TOKEN = $token
     Write-Host '[MaaEnd] using GitHub token from configs\core\github_token.txt'
+} elseif ($env:GITHUB_TOKEN -or $env:GH_TOKEN) {
+    if ($env:GITHUB_TOKEN -and -not $env:GH_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
+    if ($env:GH_TOKEN -and -not $env:GITHUB_TOKEN) { $env:GITHUB_TOKEN = $env:GH_TOKEN }
+    Write-Host '[MaaEnd] using GitHub token from environment'
 } else {
-    Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
-    Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
-    Write-Host '[MaaEnd] no valid token configured, using anonymous GitHub API'
+    Write-Host '[MaaEnd] no token configured, using anonymous GitHub API'
 }
 
 Push-Location $proj

@@ -661,6 +661,52 @@ def _ensure_spec(item, reg_key=None, target_folder=None):
     return False
 
 
+def _resolve_uv_python(version):
+    """绕开 %APPDATA%\\uv\\python 下的版本别名 <JUNCTION> 装入点，避免 Windows os error 448。"""
+    if os.name != "nt":
+        return version
+    raw = str(version or "").strip()
+    if not raw or Path(raw).is_absolute():
+        return raw
+    base = os.environ.get("UV_PYTHON_INSTALL_DIR") or (
+        str(Path(os.environ["APPDATA"]) / "uv" / "python") if os.environ.get("APPDATA") else ""
+    )
+    if not base:
+        return raw
+    base_dir = Path(base)
+    if not base_dir.is_dir():
+        return raw
+    prefix = "cpython-{0}.".format(raw)
+    try:
+        candidates = sorted(
+            (p for p in base_dir.iterdir() if p.is_dir() and p.name.startswith(prefix) and not _is_link(p)),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+    except OSError:
+        return raw
+    for cand in candidates:
+        exe = cand / "python.exe"
+        if exe.is_file():
+            return str(exe)
+    return raw
+
+
+def _rewrite_uv_args(uv_args):
+    args = list(uv_args or [])
+    out = []
+    i = 0
+    while i < len(args):
+        if args[i] in ("--python", "-p") and i + 1 < len(args):
+            out.append(args[i])
+            out.append(_resolve_uv_python(args[i + 1]))
+            i += 2
+        else:
+            out.append(args[i])
+            i += 1
+    return out
+
+
 def _rollback_spec(reg_key):
     data = config.load_yaml(config.PROJECTS_YAML, {}) or {}
     projects = data.get("projects")
@@ -688,9 +734,15 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
         log_cb("已把 {0} 写入项目注册表".format(reg_key))
     spec = _projects().get(reg_key) or item["default_spec"]
     project_dir = config.project_dir(spec)
-    if project_dir.exists() and not (project_dir / ".git").exists() and any(project_dir.iterdir()):
+    has_git = (project_dir / ".git").exists()
+    has_worktree = project_dir.exists() and any(p.name != ".git" for p in project_dir.iterdir())
+    if has_git and not has_worktree:
+        log_cb("检测到上次克隆中断残留的空 .git 目录，正在清理并重新克隆")
+        shutil.rmtree(project_dir, ignore_errors=True)
+        has_git = False
+    if project_dir.exists() and not has_git and has_worktree:
         log_cb("目录已存在且不是 git 仓库，跳过克隆：{0}".format(project_dir))
-    elif not (project_dir / ".git").exists():
+    elif not has_git:
         log_cb("git clone {0}".format(item["clone_url"]))
         code = _stream(["git", "clone"] + list(item["clone_args"]) + [item["clone_url"], str(project_dir)],
                        config.ROOT, log_cb)
@@ -726,7 +778,7 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
                 _rollback_spec(reg_key)
             return False, "构建失败（退出码 {0}）".format(code)
     elif spec.get("launch_type", "python") == "python":
-        uv_cmd = ["uv", "sync"] + list(item.get("uv_args") or [])
+        uv_cmd = ["uv", "sync"] + _rewrite_uv_args(item.get("uv_args"))
         log_cb(" ".join(uv_cmd))
         code = _stream(uv_cmd, project_dir, log_cb)
         if code != 0:

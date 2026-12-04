@@ -17,6 +17,6 @@ $code = Invoke-Logged -FilePath 'uv' -Arguments @(
 ) -LogFile (Join-Path $LogDir 'core_build.log') -Append
 if ($code -ne 0) { throw 'core deps install failed' }
 
-$code = Invoke-Logged -FilePath $py -Arguments @('-c', 'import PySide6, psutil, yaml, mss, winotify, onepush; print("core venv ok")') -LogFile (Join-Path $LogDir 'core_smoke.log')
+$code = Invoke-Logged -FilePath $py -Arguments @('-c', '"import PySide6, psutil, yaml, mss, winotify, onepush; print(''core venv ok'')"') -LogFile (Join-Path $LogDir 'core_smoke.log')
 if ($code -ne 0) { throw 'core venv smoke failed' }
 Write-Host '[core] done'

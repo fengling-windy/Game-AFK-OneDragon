@@ -60,10 +60,16 @@ function Invoke-Logged {
         [switch]$Append
     )
     $errFile = "$LogFile.err"
+    $inFile = "$LogFile.in"
     if (-not $Append -and (Test-Path $LogFile)) { Remove-Item -LiteralPath $LogFile -Force }
     if (Test-Path $errFile) { Remove-Item -LiteralPath $errFile -Force }
-    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
-        -RedirectStandardOutput $LogFile -RedirectStandardError $errFile
+    [System.IO.File]::WriteAllBytes($inFile, @())
+    try {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
+            -RedirectStandardInput $inFile -RedirectStandardOutput $LogFile -RedirectStandardError $errFile
+    } finally {
+        if (Test-Path $inFile) { Remove-Item -LiteralPath $inFile -Force -ErrorAction SilentlyContinue }
+    }
     if (Test-Path $errFile) {
         $errText = Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue
         if ($errText) { Add-Content -LiteralPath $LogFile -Value $errText }
