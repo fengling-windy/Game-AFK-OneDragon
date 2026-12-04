@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "game-afk-onedragon"
-version = "2.1.0"
+version = "2.1.1"
 description = "多游戏自动化一键挂机编排器：统一调度、监控、自动修复、多配置任务流与 PySide6 桌面界面"
 readme = "README.md"
 license = {file = "LICENSE"}
