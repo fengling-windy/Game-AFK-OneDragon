@@ -962,8 +962,10 @@ class MainWindow(QMainWindow):
         gui_cfg = self.settings.get("gui") or {}
         scale = normalize_ui_scale(gui_cfg.get("ui_scale", 1.0) if ui_scale is None else ui_scale)
         self._current_theme = name
+        scale_changed = abs(getattr(self, "_applied_ui_scale", 1.0) - scale) > 0.005
+        theme_changed = getattr(self, "_applied_theme", None) != name
         app = QApplication.instance()
-        if app is not None:
+        if app is not None and (theme_changed or scale_changed):
             apply_theme(app, name, ui_scale=scale)
         background = getattr(self, "background", None)
         if background is not None:
@@ -978,13 +980,11 @@ class MainWindow(QMainWindow):
                     what="gui.background_opacity",
                 )
             )
-        scale_changed = abs(getattr(self, "_applied_ui_scale", 1.0) - scale) > 0.005
-        theme_changed = getattr(self, "_applied_theme", None) != name
         self._applied_theme = name
         self._applied_ui_scale = scale
 
         nav = getattr(self, "nav", None)
-        if nav is not None and hasattr(nav, "set_icon_color"):
+        if (theme_changed or scale_changed) and nav is not None and hasattr(nav, "set_icon_color"):
             token = themes.resolve(name)
             nav.set_icon_color(token["nav_text"], accent=token["accent"])
         if scale_changed and nav is not None and hasattr(nav, "apply_ui_scale"):
@@ -992,7 +992,8 @@ class MainWindow(QMainWindow):
         if scale_changed and getattr(self, "chain_pill", None) is not None:
             self.chain_pill.refresh_scale()
 
-        self.setWindowIcon(make_icon(name))
+        if theme_changed:
+            self.setWindowIcon(make_icon(name))
         header_logo = getattr(self, "_header_logo", None)
         if header_logo is not None:
             logo_px = max(28, int(round(36 * scale)))

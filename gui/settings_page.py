@@ -194,7 +194,7 @@ class SettingsPage(QWidget):
         self._build_tabs()
         self._populate_from_settings(self._settings_snapshot)
         saved_order = ((self._settings_snapshot.get("gui") or {}).get("settings_tab_order") or [])
-        if saved_order:
+        if saved_order and set(self._tab_layouts.keys()).issubset(set(saved_order)):
             self.sub_nav.apply_order(saved_order)
         self.sub_nav.set_current("general", emit=False)
         self.pages.setCurrentIndex(0)
@@ -222,11 +222,11 @@ class SettingsPage(QWidget):
 
     def _build_tabs(self):
         rows = []
-        rows.extend(self._build_general_tab(self._make_tab("general", "常规与外观", "sliders")))
-        rows.extend(self._build_automation_tab(self._make_tab("automation", "自动化与任务链", "play")))
-        rows.extend(self._build_update_emulator_tab(self._make_tab("update_emulator", "更新与模拟器", "refresh")))
-        rows.extend(self._build_repair_notify_tab(self._make_tab("repair_notify", "修复与通知", "shield")))
-        rows.extend(self._build_maintenance_tab(self._make_tab("maintenance", "日志与维护", "file")))
+        rows.extend(self._build_general_tab(self._make_tab("general", "常规", "sliders")))
+        rows.extend(self._build_run_tab(self._make_tab("run", "运行", "play")))
+        rows.extend(self._build_emulator_tab(self._make_tab("emulator", "模拟器", "refresh")))
+        rows.extend(self._build_logs_tab(self._make_tab("logs", "日志", "file")))
+        rows.extend(self._build_other_tab(self._make_tab("other", "其他", "shield")))
         self._build_advanced_tab(self._make_tab("advanced", "高级设置", "tools"))
         self._build_about_tab(self._make_tab("about", "关于", "info"))
         self._responsive_rows = tuple(rows)
@@ -360,8 +360,8 @@ class SettingsPage(QWidget):
         gen.addStretch(1)
         return (bg_row, auto_row)
 
-    def _build_automation_tab(self, auto_tab):
-        # 2. 自动化与任务链
+    def _build_run_tab(self, auto_tab):
+        # 2. 运行（定时、空闲、任务链、结束后操作、运行前更新）
 
         self.schedule_card = _SectionCard(
             "定时启动",
@@ -497,17 +497,12 @@ class SettingsPage(QWidget):
         post_row.addStretch(1)
         self.post_card.body.addLayout(post_row)
         auto_tab.addWidget(self.post_card)
-        auto_tab.addStretch(1)
-        return (sched_row, days_row, idle_row, done_row, chain_row, post_row)
-
-    def _build_update_emulator_tab(self, upd_tab):
-        # 3. 更新与模拟器
 
         self.pre_run_card = _SectionCard(
             "运行前与启动更新",
-            "控制启动 Game-AFK-OneDragon 时或每次「一键挂机」前是否自动拉取项目代码及检查 MuMu 更新。",
+            "控制启动 Game-AFK-OneDragon 时或每次运行前是否自动拉取项目代码及检查 MuMu 更新。",
         )
-        self.pre_run_enabled_check = QCheckBox("一键挂机开始前执行运行前更新 (pre_run.enabled)")
+        self.pre_run_enabled_check = QCheckBox("任务链开始前执行运行前更新 (pre_run.enabled)")
         self.pre_run_enabled_check.toggled.connect(self._save_pre_run)
         self.pre_run_startup_check = QCheckBox("程序启动后在后台更新全部已启用项目 (at_startup)")
         self.pre_run_startup_check.toggled.connect(self._save_pre_run)
@@ -544,13 +539,15 @@ class SettingsPage(QWidget):
         self.update_all_btn = AnimatedButton("立即更新全部项目", variant="primary")
         self.update_all_btn.setObjectName("primary")
         self.update_all_btn.clicked.connect(self.run_updates_requested.emit)
-        self.update_mumu_btn = AnimatedButton("更新 MuMu 模拟器")
-        self.update_mumu_btn.clicked.connect(self.run_mumu_updater_requested.emit)
         upd_actions_row.addWidget(self.update_all_btn)
-        upd_actions_row.addWidget(self.update_mumu_btn)
         upd_actions_row.addStretch(1)
         self.pre_run_card.body.addLayout(upd_actions_row)
-        upd_tab.addWidget(self.pre_run_card)
+        auto_tab.addWidget(self.pre_run_card)
+        auto_tab.addStretch(1)
+        return (sched_row, days_row, idle_row, done_row, chain_row, post_row, upd_actions_row)
+
+    def _build_emulator_tab(self, upd_tab):
+        # 3. 模拟器
 
         self.emulator_card = _SectionCard(
             "MuMu 模拟器托管",
@@ -601,12 +598,19 @@ class SettingsPage(QWidget):
         self.emu_manager_edit, emu_mgr_row = self._make_exe_row("命令行 MuMuManager", "如 MuMuManager.exe")
         for row in (emu_main_row, emu_dev_row, emu_mgr_row):
             self.emulator_card.body.addLayout(row)
+        emu_actions_row = QHBoxLayout()
+        emu_actions_row.setSpacing(8)
+        self.update_mumu_btn = AnimatedButton("更新 MuMu 模拟器")
+        self.update_mumu_btn.clicked.connect(self.run_mumu_updater_requested.emit)
+        emu_actions_row.addWidget(self.update_mumu_btn)
+        emu_actions_row.addStretch(1)
+        self.emulator_card.body.addLayout(emu_actions_row)
         upd_tab.addWidget(self.emulator_card)
         upd_tab.addStretch(1)
-        return (upd_actions_row, emu_checks_row, emu_num_row, emu_main_row, emu_dev_row, emu_mgr_row)
+        return (emu_checks_row, emu_num_row, emu_main_row, emu_dev_row, emu_mgr_row, emu_actions_row)
 
-    def _build_repair_notify_tab(self, rn_tab):
-        # 4. 修复与通知
+    def _build_other_tab(self, rn_tab):
+        # 5. 其他（自动修复与通知推送）
 
         self.repair_card = _SectionCard(
             "自动修复引擎",
@@ -702,8 +706,8 @@ class SettingsPage(QWidget):
         rn_tab.addStretch(1)
         return (notify_top,)
 
-    def _build_maintenance_tab(self, maint_tab):
-        # 5. 日志与维护
+    def _build_logs_tab(self, maint_tab):
+        # 4. 日志（日志清理、报告目录与耗时统计）
 
         self.housekeeping_card = _SectionCard(
             "日志与错误报告自动清理",
@@ -951,11 +955,16 @@ class SettingsPage(QWidget):
             return
         cleaned = [str(k) for k in (order or []) if k]
 
-        def mutate(settings):
+        def _write():
+            settings = config.settings()
             gui_cfg = settings.setdefault("gui", {})
+            if list(gui_cfg.get("settings_tab_order") or []) == cleaned:
+                return
             gui_cfg["settings_tab_order"] = cleaned
+            config.save_yaml(config.SETTINGS_YAML, settings)
 
-        self._mutate_settings(mutate)
+        # 仅延迟静默持久化标签顺序，避免在松手动画帧内触发全量主题与页面重载造成卡顿
+        self._queue_save("tab_order", _write)
 
     def set_action_busy(self, kind, busy):
         """任务运行期间禁用设置的对应动作按钮，防止并发触发。"""
@@ -997,7 +1006,7 @@ class SettingsPage(QWidget):
         idx, _box = entry
         self.pages.setCurrentIndex(idx)
         self.sub_nav.set_current(key, emit=False)
-        if key == "maintenance":
+        if key == "logs":
             self._refresh_stats()
 
     def resizeEvent(self, ev):
@@ -1013,10 +1022,10 @@ class SettingsPage(QWidget):
         theme = current_theme()
         icon_map = {
             "general": "sliders",
-            "automation": "play",
-            "update_emulator": "refresh",
-            "repair_notify": "shield",
-            "maintenance": "file",
+            "run": "play",
+            "emulator": "refresh",
+            "logs": "file",
+            "other": "shield",
             "advanced": "tools",
             "about": "info",
         }
@@ -1139,7 +1148,7 @@ class SettingsPage(QWidget):
             _as_int(settings.get("report_dedupe_hours", 20), 20, 0, 168, what="report_dedupe_hours")
         )
         saved_order = list(gui_cfg.get("settings_tab_order") or [])
-        if saved_order:
+        if saved_order and set(self._tab_layouts.keys()).issubset(set(saved_order)):
             self.sub_nav.apply_order(saved_order)
         self._refresh_stats()
 

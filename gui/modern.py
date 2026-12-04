@@ -1317,7 +1317,8 @@ class SubNavBar(QFrame):
                             self._settling_btn = None
                             self._tabs_layout.setEnabled(True)
                             self._tabs_layout.activate()
-                        self.order_changed.emit(self.tab_keys())
+                        order_snapshot = self.tab_keys()
+                        QTimer.singleShot(0, self, lambda s=order_snapshot: self.order_changed.emit(s))
                         return True
         if self._inline_edit is not None and obj is self._inline_edit:
             if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
