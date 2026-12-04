@@ -12,8 +12,9 @@ if (-not $m.Success) { throw 'requirements.txt CORE section not found' }
 $coreReq = Join-Path $proj 'requirements-core.txt'
 [System.IO.File]::WriteAllText($coreReq, $m.Groups[1].Value.Trim() + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 
-Write-Host '[BAAH] create venv (Python 3.11, required by onnxruntime 1.16.2)...'
-$code = Invoke-Logged -FilePath 'uv' -Arguments @('venv', '--python', '3.11', (Join-Path $proj '.venv')) -LogFile (Join-Path $LogDir 'baah_build.log')
+$pySpec = Resolve-UvPython '3.11'
+Write-Host "[BAAH] create venv (Python: $pySpec, required by onnxruntime 1.16.2)..."
+$code = Invoke-Logged -FilePath 'uv' -Arguments @('venv', '--python', $pySpec, (Join-Path $proj '.venv')) -LogFile (Join-Path $LogDir 'baah_build.log')
 if ($code -ne 0) { throw "uv venv failed ($code)" }
 
 $py = Join-Path $proj '.venv\Scripts\python.exe'
@@ -22,6 +23,6 @@ $code = Invoke-Logged -FilePath 'uv' -Arguments @('pip', 'install', '--python', 
 if ($code -ne 0) { throw "pip install failed ($code)" }
 
 Write-Host '[BAAH] smoke test: import core modules'
-$code = Invoke-Logged -FilePath $py -Arguments @((Join-Path $Root 'tests\smoke_baah.py')) -LogFile (Join-Path $LogDir 'baah_smoke.log')
+$code = Invoke-Logged -FilePath $py -Arguments @('-c', 'import cv2, yaml, onnxruntime; print("baah core imports ok")') -LogFile (Join-Path $LogDir 'baah_smoke.log')
 if ($code -ne 0) { throw "smoke test failed ($code)" }
 Write-Host '[BAAH] done'

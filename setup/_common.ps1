@@ -1,4 +1,4 @@
-$Root = Split-Path -Parent $PSScriptRoot
+﻿$Root = Split-Path -Parent $PSScriptRoot
 $LogDir = Join-Path $Root 'logs\projects'
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 
@@ -24,6 +24,32 @@ function Add-PnpmToPath {
         return $npmPrefix
     }
     return $null
+}
+
+function Resolve-UvPython {
+    param([Parameter(Mandatory = $true)][string]$Version)
+    # 绕开 %APPDATA%\uv\python 下的版本别名 <JUNCTION> 装入点，
+    # 避免 Windows 报 os error 448 (ERROR_UNTRUSTED_MOUNT_POINT)。
+    $installDir = if ($env:UV_PYTHON_INSTALL_DIR) {
+        $env:UV_PYTHON_INSTALL_DIR
+    } elseif ($env:APPDATA) {
+        Join-Path $env:APPDATA 'uv\python'
+    } else {
+        ''
+    }
+    if ($installDir -and (Test-Path -LiteralPath $installDir)) {
+        $pattern = "cpython-$Version.*"
+        $candidates = Get-ChildItem -LiteralPath $installDir -Directory -Filter $pattern -ErrorAction SilentlyContinue |
+            Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0 } |
+            Sort-Object Name -Descending
+        foreach ($dir in $candidates) {
+            $exe = Join-Path $dir.FullName 'python.exe'
+            if (Test-Path -LiteralPath $exe) {
+                return $exe
+            }
+        }
+    }
+    return $Version
 }
 
 function Invoke-Logged {

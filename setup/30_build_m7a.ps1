@@ -7,8 +7,9 @@ if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'March7thAssistant source
 
 Push-Location $proj
 try {
-    Write-Host '[M7A] uv sync (Python 3.12)...'
-    $code = Invoke-Logged -FilePath 'uv' -Arguments @('sync', '--python', '3.12') -LogFile (Join-Path $LogDir 'm7a_build.log')
+    $pySpec = Resolve-UvPython '3.12'
+    Write-Host "[M7A] uv sync (Python: $pySpec)..."
+    $code = Invoke-Logged -FilePath 'uv' -Arguments @('sync', '--python', $pySpec) -LogFile (Join-Path $LogDir 'm7a_build.log')
     if ($code -ne 0) { throw "uv sync failed ($code)" }
 
     Write-Host '[M7A] smoke test: main.py -h'

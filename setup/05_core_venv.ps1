@@ -3,8 +3,9 @@ $ErrorActionPreference = 'Stop'
 
 $venv = Join-Path $Root '.venv'
 if (-not (Test-Path $venv)) {
-    Write-Host '[core] create central venv (Python 3.12)...'
-    $code = Invoke-Logged -FilePath 'uv' -Arguments @('venv', '--python', '3.12', $venv) -LogFile (Join-Path $LogDir 'core_build.log')
+    $pySpec = Resolve-UvPython '3.12'
+    Write-Host "[core] create central venv (Python: $pySpec)..."
+    $code = Invoke-Logged -FilePath 'uv' -Arguments @('venv', '--python', $pySpec, $venv) -LogFile (Join-Path $LogDir 'core_build.log')
     if ($code -ne 0) { throw 'central venv creation failed' }
 }
 
