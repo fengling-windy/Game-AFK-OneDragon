@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows-installer:
     runs-on: windows-latest
@@ -31,7 +35,13 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt pyinstaller ruff
+
+      - name: Pre-release lint & bytecode gate
+        shell: pwsh
+        run: |
+          python -m compileall -q afk_core gui monitor_kit
+          ruff check --select E9,F63,F7,F82 afk_core gui monitor_kit
 
       - name: Resolve version
         shell: pwsh
@@ -89,7 +99,7 @@ jobs:
             Copy-Item $dir "$stage\$dir" -Recurse -Force
           }
           Get-ChildItem $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat", "一键挂机.bat")) {
+          foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat")) {
             if (Test-Path $f) { Copy-Item $f $stage -Force }
           }
           Compress-Archive -Path "$stage\*" -DestinationPath "packaging\output\Game-AFK-OneDragon-v$env:APP_VERSION-win64-portable.zip" -CompressionLevel Optimal

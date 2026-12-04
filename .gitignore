@@ -18,12 +18,6 @@ Game-AFK-OneDragon.exe
 # runtime data
 logs/
 
-# code-review tool session artifacts (machine/session specific, not project source)
-.mimosa/
-
-# vision-router crop/preview artifacts (machine/session specific)
-.dsh-vision-router/
-
 # machine-specific shortcuts
 *.lnk
 
@@ -36,6 +30,7 @@ BAAH/
 MaaEnd/
 BetterGI/
 OK-AzurPromilia/
+ZenlessZoneZero-OneDragon/
 
 # per-machine user configs
 configs/BAAH/
@@ -43,6 +38,7 @@ configs/BetterGI/
 configs/MaaEnd/
 configs/March7thAssistant/
 configs/OK-AzurPromilia/
+configs/ZenlessZoneZero-OneDragon/
 configs/core/backups/
 configs/core/config/
 configs/core/github_token.txt

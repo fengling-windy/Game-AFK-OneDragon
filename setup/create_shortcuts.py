@@ -109,17 +109,13 @@ def create_shortcuts(icon_path):
         "}",
     ]
     admin_vbs = ROOT / "tools" / "launch_admin.vbs"
-    admin_autorun_vbs = ROOT / "tools" / "launch_admin_autorun.vbs"
     icon = icon_path or ""
-    # 两个快捷方式均为管理员模式：一个只开界面，一个开了自动挂机
     targets = [
-        ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(ROOT), admin_vbs, "Game-AFK-OneDragon 打开界面（管理员，不自动运行任务）"),
-        ("{0}\\Game-AFK-OneDragon 自动挂机(管理员).lnk".format(ROOT), admin_autorun_vbs, "Game-AFK-OneDragon 自动挂机（管理员，自动开始任务）"),
+        ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(ROOT), admin_vbs, "Game-AFK-OneDragon 管理员模式启动"),
     ]
     if desktop and os.path.isdir(desktop):
         targets += [
-            ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(desktop), admin_vbs, "Game-AFK-OneDragon 打开界面（管理员，不自动运行任务）"),
-            ("{0}\\Game-AFK-OneDragon 自动挂机(管理员).lnk".format(desktop), admin_autorun_vbs, "Game-AFK-OneDragon 自动挂机（管理员，自动开始任务）"),
+            ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(desktop), admin_vbs, "Game-AFK-OneDragon 管理员模式启动"),
         ]
     for path, vbs, desc in targets:
         args = '"{0}"'.format(vbs)

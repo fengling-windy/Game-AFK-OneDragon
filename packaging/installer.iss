@@ -67,12 +67,10 @@ Source: "..\setup\*"; DestDir: "{app}\setup"; Flags: ignoreversion recursesubdir
 Source: "..\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\Game-AFK-OneDragon-Admin.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Game-AFK-OneDragon-CLI.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\一键挂机.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Game-AFK-OneDragon"; Filename: "{app}\{#AppExeName}"
 Name: "{group}\Game-AFK-OneDragon (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"
-Name: "{group}\Game-AFK-OneDragon (Auto-Run Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin_autorun.vbs"""; IconFilename: "{app}\{#AppExeName}"
 Name: "{group}\Uninstall Game-AFK-OneDragon"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Game-AFK-OneDragon"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 Name: "{autodesktop}\Game-AFK-OneDragon (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopadmin

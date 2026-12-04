@@ -1,0 +1,19 @@
+name: 功能建议 (Feature Request)
+description: 提出新功能、体验优化或新游戏子项目适配建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 使用场景与痛点
+      description: 说明希望解决什么问题或改善哪类日常挂机体验。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 描述你期望的交互方式、配置项或行为。
+    validations:
+      required: true

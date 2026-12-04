@@ -1,5 +1,6 @@
 # Game-AFK-OneDragon — 多游戏自动化一键挂机编排器
 
+[![CI](https://github.com/fengling-windy/Game-AFK-OneDragon/actions/workflows/ci.yml/badge.svg)](https://github.com/fengling-windy/Game-AFK-OneDragon/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fengling-windy/Game-AFK-OneDragon?display_name=tag&color=3d7dfa)](https://github.com/fengling-windy/Game-AFK-OneDragon/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
@@ -96,11 +97,10 @@ Game-AFK-OneDragon/
 
 ## 常用启动与 CLI 命令
 
-- **桌面端入口**：
-  - `Game-AFK-OneDragon.exe`（单文件独立版）：直接双击静默启动图形界面。
-  - `一键挂机.bat` / `--autorun`：启动界面并自动开始一轮任务链。
-  - `Game-AFK-OneDragon-Admin.bat` / `--tray`：管理员权限启动或启动后驻留系统托盘。
-- **命令行工具（源码环境）**：
+- **三种启动方式**：
+  - **正常用户启动**：直接双击 `Game-AFK-OneDragon.exe`（单文件独立版）。
+  - **管理员模式启动**：运行 `Game-AFK-OneDragon-Admin.bat`（支持提权运行需管理员权限的游戏脚本）。
+  - **CLI 命令行启动**：运行 `Game-AFK-OneDragon-CLI.bat <命令>`：
   ```powershell
   Game-AFK-OneDragon-CLI.bat run            # 按顺序与并行组运行一键挂机
   Game-AFK-OneDragon-CLI.bat start BAAH     # 单独启动指定项目
