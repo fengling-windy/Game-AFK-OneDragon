@@ -118,12 +118,12 @@ Game-AFK-OneDragon/
 确保本机已安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 与 PyInstaller（`pip install pyinstaller`）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.1.1
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.1.2
 ```
 
 产物输出在 `packaging\output\`：
-- `Game-AFK-OneDragon-Setup-v2.1.1.exe`
-- `Game-AFK-OneDragon-v2.1.1-win64-portable.zip`
+- `Game-AFK-OneDragon-Setup-v2.1.2.exe`
+- `Game-AFK-OneDragon-v2.1.2-win64-portable.zip`
 
 此外，仓库已配置 [GitHub Actions Release 工作流](.github/workflows/release.yml)：每次推送 `v*` 标签或手动触发 workflow 时会自动在云端 `windows-latest` 构建安装包与便携包并发布到 GitHub Releases。
 
