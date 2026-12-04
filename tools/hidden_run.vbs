@@ -17,9 +17,6 @@ f.WriteLine Now & " hidden_run enter args=[" & args & "]"
 f.Close
 Err.Clear
 exePath = root & "\Game-AFK-OneDragon.exe"
-If Not fso.FileExists(exePath) Then
-    exePath = root & "\Auto-AFK.exe"
-End If
 If fso.FileExists(exePath) Then
     sh.Run """" & exePath & """" & args, 1, False
 Else

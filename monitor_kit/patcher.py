@@ -294,7 +294,7 @@ def _load_manifest(project_dir):
 
 
 def _save_manifest(project_dir, data):
-    _manifest_path(project_dir).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _write(_manifest_path(project_dir), json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _sha256(path):
@@ -328,15 +328,19 @@ def _apply_drops(project_dir, spec, kit_dir, dry_run, results):
 
 def _revert_drops(project_dir, spec, results):
     manifest = _load_manifest(project_dir)
+    recorded_drops = manifest.get("drops", {}) or {}
+    remaining_drops = {}
     for drop in spec.get("drops", []):
         dst = project_dir / drop["dst"]
-        if dst.exists() and manifest.get("drops", {}).get(drop["dst"]):
-            if not dst.read_text(encoding="utf-8", errors="ignore").startswith("package main"):
+        expected_sha = recorded_drops.get(drop["dst"])
+        if dst.exists() and expected_sha:
+            if _sha256(dst) != expected_sha:
                 results.append((drop["dst"], "skip-foreign"))
+                remaining_drops[drop["dst"]] = expected_sha
                 continue
             dst.unlink()
             results.append((drop["dst"], "removed"))
-    manifest["drops"] = {}
+    manifest["drops"] = remaining_drops
     _save_manifest(project_dir, manifest)
 
 

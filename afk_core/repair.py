@@ -2,6 +2,7 @@ import importlib.util
 import logging
 import re
 import shutil
+import threading
 from pathlib import Path
 
 from . import config
@@ -67,6 +68,7 @@ class RepairEngine:
         self.rules = []
         self._compiled_rules = []
         self.approve = approve
+        self._lock = threading.RLock()
         self.attempt_counts = {}
         # 补丁模块与它使用的 root 是注入点：正常运行时都是 None（现加载 +
         # config.ROOT），测试可以传自己的模块与临时根目录，避免为了造故障去改
@@ -76,7 +78,8 @@ class RepairEngine:
         self.reload()
 
     def reset(self):
-        self.attempt_counts = {}
+        with self._lock:
+            self.attempt_counts = {}
 
     def _compile_rules(self, rules):
         compiled = []
@@ -102,7 +105,8 @@ class RepairEngine:
         raw_rules = (config.repair_rules() or {}).get("rules", [])
         self.rules = raw_rules if isinstance(raw_rules, list) else []
         self._compiled_rules = self._compile_rules(self.rules)
-        self.attempt_counts = {}
+        with self._lock:
+            self.attempt_counts = {}
         return self.rules
 
     def _emit(self, project, message, level="warn", data=None):
@@ -147,11 +151,16 @@ class RepairEngine:
                 what="repair_rules.{0}.max_attempts".format(rule_id),
             )
             key = (project, rule_id)
-            used = self.attempt_counts.get(key, 0)
-            if used >= max_attempts:
+            with self._lock:
+                used = self.attempt_counts.get(key, 0)
+                if used >= max_attempts:
+                    exhausted = True
+                else:
+                    exhausted = False
+                    self.attempt_counts[key] = used + 1
+            if exhausted:
                 self._emit(project, "repair rule {0} exhausted ({1}/{2})".format(rule_id, used, max_attempts))
                 continue
-            self.attempt_counts[key] = used + 1
             self._emit(project, "repair rule matched: {0}".format(rule_id), data={"rule": rule_id, "groups": list(m.groups())})
             rule_ok = True
             for action in rule.get("actions", []):
@@ -294,7 +303,15 @@ class RepairEngine:
             return False, "refused to clear cache outside project dir: {0}".format(path)
         if not path.exists():
             return True, "cache dir absent"
-        shutil.rmtree(path, ignore_errors=True)
+        errors = []
+
+        def _onerror(func, target_path, exc_info):
+            errors.append("{0}: {1}".format(target_path, exc_info[1]))
+
+        shutil.rmtree(path, onerror=_onerror)
+        if path.exists():
+            detail = errors[0] if errors else "directory still exists"
+            return False, "failed to clear {0}: {1}".format(path, detail)
         return True, "cleared {0}".format(path)
 
     def _patcher(self):
@@ -388,10 +405,12 @@ class RepairEngine:
             module = self._patcher()
         except Exception as exc:
             return False, "补丁模块加载失败：{0}".format(exc)
-        # 项目目录以补丁定义里的 path 为准：真正被写文件的是它，不是注册表里
-        # 可能在别的层级的 path（例如 ZZZ 用的是绝对路径）。
+        # 正常运行时优先采用注册表 spec["path"]（支持多实例/自定义目录）；
+        # 仅在测试显式注入 patcher_root 或注册表无记录时回退到补丁定义的相对路径。
         patch_spec = (getattr(module, "PATCHES", {}) or {}).get(project) or {}
-        if patch_spec.get("path"):
+        if self.patcher_root is not None and patch_spec.get("path"):
+            project_dir = self._patch_root() / patch_spec["path"]
+        elif project_dir is None and patch_spec.get("path"):
             project_dir = self._patch_root() / patch_spec["path"]
         if project_dir is None or not Path(project_dir).exists():
             return False, "找不到项目目录：{0}".format(project_dir)

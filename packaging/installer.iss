@@ -48,8 +48,8 @@ Name: "{app}\logs"
 Name: "{app}\configs\core"
 
 [Files]
-; PyInstaller 主程序目录
-Source: "..\dist\Game-AFK-OneDragon\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; PyInstaller 单文件主程序
+Source: "..\dist\Game-AFK-OneDragon.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; 开源协议与文档
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,9 +65,9 @@ Source: "..\configs\core\settings.yaml"; DestDir: "{app}\configs\core"; Flags: o
 Source: "..\monitor_kit\*"; DestDir: "{app}\monitor_kit"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\setup\*"; DestDir: "{app}\setup"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
-Source: "..\Auto-AFK.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\Auto-AFK-Admin.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\Auto-AFK-CLI.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Game-AFK-OneDragon.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Game-AFK-OneDragon-Admin.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Game-AFK-OneDragon-CLI.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\一键挂机.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

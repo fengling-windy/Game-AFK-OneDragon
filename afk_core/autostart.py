@@ -41,8 +41,6 @@ def build_command(mode=MODE_TRAY, extra_args=("--tray",)):
         mode = MODE_TRAY
     args = [str(a) for a in (extra_args or ())]
     exe = _root() / "Game-AFK-OneDragon.exe"
-    if not exe.is_file():
-        exe = _root() / "Auto-AFK.exe"
     if exe.is_file() and mode == MODE_TRAY:
         parts = [str(exe)]
     else:

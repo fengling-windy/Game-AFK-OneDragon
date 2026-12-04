@@ -292,8 +292,8 @@ class MuMuController:
             self._emit("failed to start MuMu main app: {0}".format(exc), level="warn")
             return False
         self._main_started_by_us = True
-        deadline = time.time() + 60
-        while time.time() < deadline:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
             time.sleep(3)
             if self._main_app_running():
                 return True
@@ -345,8 +345,8 @@ class MuMuController:
             low=1,
             what="pre_run.emulator.ready_timeout_sec",
         )
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             time.sleep(5)
             if self.is_running():
                 self._emit("MuMu android started, waiting for adb")
@@ -551,8 +551,8 @@ class MuMuController:
             return
 
         def _loop():
-            deadline = time.time() + duration
-            while time.time() < deadline:
+            deadline = time.monotonic() + duration
+            while time.monotonic() < deadline:
                 time.sleep(3)
                 try:
                     self._minimize_once()
@@ -582,13 +582,14 @@ class MuMuController:
                 "launch_requested": False,
             }
         started = self.start()
+        adb_ok = bool(getattr(self, "_adb_ok", False)) if started else False
         if started:
             self._show_then_minimize()
         return {
             "started": started,
             "was_running": False,
-            "ready": started,
-            "adb_ok": bool(getattr(self, "_adb_ok", False)) if started else False,
+            "ready": bool(started and adb_ok),
+            "adb_ok": adb_ok,
             "main_started": bool(getattr(self, "_main_started_by_us", False)),
             # start() 超时返回 False，但模拟器可能已经被我们叫起来了
             # （MuMuManager 发过 launch）。上层要据此决定失败时是否收尾关闭。
@@ -620,10 +621,6 @@ class MuMuController:
         if not path.exists():
             self._emit("MuMu updater config not found: {0}".format(path), level="warn")
             return False
-        backup_dir = config.CORE_CONFIG_DIR / "backups" / "mumu"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        shutil.copy2(path, backup_dir / "{0}_{1}".format(stamp, path.name))
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception as exc:
@@ -642,8 +639,12 @@ class MuMuController:
             version["reminder"] = ""
             changed = True
         if changed:
+            backup_dir = config.CORE_CONFIG_DIR / "backups" / "mumu"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            shutil.copy2(path, backup_dir / "{0}_{1}".format(stamp, path.name))
             version["skip"] = ";".join(skip)
-            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            config.write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
             self._emit("MuMu update reminder suppressed (backup: {0})".format(backup_dir))
             return True
         self._emit("MuMu update reminder already suppressed")

@@ -287,12 +287,46 @@ class Supervisor:
                     continue
                 spec = (self._projects() or {}).get(key, {})
                 project = config.project_dir(spec) if spec else None
+                if project is None:
+                    continue
                 try:
                     cwd = Path(proc.cwd())
                 except Exception:
                     cwd = None
-                if cwd is not None and project is not None and cwd != project:
+                if cwd is None:
+                    self._emit(
+                        key,
+                        "cleanup",
+                        "skipped orphan pid={0}: unable to verify process cwd".format(pid),
+                        level="warn",
+                    )
                     continue
+                try:
+                    same_cwd = cwd.resolve() == project.resolve()
+                except Exception:
+                    same_cwd = cwd == project
+                if not same_cwd:
+                    continue
+                expected_ct = run.get("pid_create_time")
+                if expected_ct is not None:
+                    try:
+                        actual_ct = proc.create_time()
+                    except Exception:
+                        self._emit(
+                            key,
+                            "cleanup",
+                            "skipped orphan pid={0}: unable to verify process create_time".format(pid),
+                            level="warn",
+                        )
+                        continue
+                    if abs(float(actual_ct) - float(expected_ct)) > 2.0:
+                        self._emit(
+                            key,
+                            "cleanup",
+                            "skipped orphan pid={0}: create_time mismatch (pid reused)".format(pid),
+                            level="warn",
+                        )
+                        continue
                 for child in proc.children(recursive=True):
                     try:
                         child.kill()
@@ -541,7 +575,7 @@ class Supervisor:
             run.status = "failed"
             run.exit_code = -2
             run.finished_at = time.time()
-            run.last_message = "需要管理员权限：请使用 Auto-AFK-Admin.bat 以管理员身份启动"
+            run.last_message = "需要管理员权限：请使用 Game-AFK-OneDragon-Admin.bat 以管理员身份启动"
             run.finished_event.set()
             self._emit(key, "error", run.last_message, level="error")
             self._persist()
@@ -656,6 +690,10 @@ class Supervisor:
                         # 日志句柄关不掉 = 下一次同名日志被占用，子进程的
                         # stdout 也接不上。留一行便于排查「日志文件不更新」。
                         logging.getLogger("afk.supervisor").debug("close log handle failed: %s", exc)
+        try:
+            run.pid_create_time = psutil.Process(run.process.pid).create_time()
+        except Exception:
+            run.pid_create_time = None
         run.status = "running"
         self._emit(key, "status", "started pid={0} attempt={1}".format(run.process.pid, attempt), data={"cmd": cmd})
         self._persist()
@@ -787,16 +825,16 @@ class Supervisor:
             if not run.window_seen:
                 return False
             if window_absent_since is None:
-                window_absent_since = time.time()
+                window_absent_since = time.monotonic()
                 return False
-            return time.time() - window_absent_since >= window_absent_sec
+            return time.monotonic() - window_absent_since >= window_absent_sec
 
         def grace_then_kill(seconds, message, level="warn"):
             # wait before killing but keep draining logs/events so the GUI stays live
             if seconds > 0:
                 self._emit(key, "status", message, level=level)
-                deadline = time.time() + seconds
-                while run.alive and time.time() < deadline:
+                deadline = time.monotonic() + seconds
+                while run.alive and time.monotonic() < deadline:
                     time.sleep(0.5)
                     drain()
             if run.alive:
@@ -909,22 +947,22 @@ class Supervisor:
             and window_seen_now()
         ):
             self._emit(key, "status", "process exited but game window is still up, waiting for it to close", level="warn")
-            wait_deadline = time.time() + as_float(
+            wait_deadline = time.monotonic() + as_float(
                 spec.get("window_exit_wait_sec", hang_timeout or 1800),
                 hang_timeout or 1800,
                 low=0,
                 what="{0}.window_exit_wait_sec".format(key),
             )
             absent_since = None
-            while time.time() < wait_deadline:
+            while time.monotonic() < wait_deadline:
                 time.sleep(1.0)
                 drain(count_activity=False)
                 if window_seen_now():
                     absent_since = None
                     continue
                 if absent_since is None:
-                    absent_since = time.time()
-                elif time.time() - absent_since >= window_absent_sec:
+                    absent_since = time.monotonic()
+                elif time.monotonic() - absent_since >= window_absent_sec:
                     watcher.finish_hit = True
                     if window_finish:
                         run.finished_by_pattern = True
@@ -1288,20 +1326,25 @@ class Supervisor:
         return True
 
     def run_chain(self, group_ids=None, on_finish=None):
-        if self._chain_thread is not None and self._chain_thread.is_alive():
-            self._emit("core", "status", "chain already running", level="warn")
-            return False
         if os.environ.get("AFK_DRY_RUN") == "1":
             self._emit("core", "chain", "dry run: chain start skipped (AFK_DRY_RUN=1)", level="warn")
             return True
-        self._chain_stop.clear()
-        self._chain_soft.clear()
-        self._chain_paused.clear()
-        self._chain_resume.set()
-        self._chain_thread = threading.Thread(
-            target=self._chain_worker, args=(group_ids, on_finish), daemon=True, name="afk-chain"
-        )
-        self._chain_thread.start()
+        with self._lock:
+            if self._chain_thread is not None and self._chain_thread.is_alive():
+                already_running = True
+            else:
+                already_running = False
+                self._chain_stop.clear()
+                self._chain_soft.clear()
+                self._chain_paused.clear()
+                self._chain_resume.set()
+                self._chain_thread = threading.Thread(
+                    target=self._chain_worker, args=(group_ids, on_finish), daemon=True, name="afk-chain"
+                )
+                self._chain_thread.start()
+        if already_running:
+            self._emit("core", "status", "chain already running", level="warn")
+            return False
         return True
 
     def _chain_plan(self, groups, chain_order, only_keys=None, parallel_blocks=None, skip_keys=None):
@@ -1589,27 +1632,34 @@ class Supervisor:
                     continue
                 parallel = bool(step.get("parallel", True))
                 label = group.get("id") or "并行块"
-                while True:
+                pending_members = list(runnable)
+                while pending_members:
                     self._wait_if_paused()
                     if self._chain_stop.is_set() or self._chain_soft.is_set() or aborted:
                         break
                     self._emit(
                         "core",
                         "chain",
-                        "group {0} started: {1} (parallel={2})".format(label, runnable, parallel),
+                        "group {0} started: {1} (parallel={2})".format(label, pending_members, parallel),
                     )
-                    self._active_step_members = list(runnable)
+                    self._active_step_members = list(pending_members)
                     try:
-                        self._launch_and_wait(runnable, parallel)
+                        self._launch_and_wait(pending_members, parallel)
                     finally:
                         self._active_step_members = []
                     if self._chain_stop.is_set():
                         break
                     if self._chain_paused.is_set():
-                        # 暂停中止了当前任务：不消耗重试次数，等待用户点击「继续」后重跑当前步
-                        for m in runnable:
+                        # 暂停中止了当前任务：过滤已成功成员，仅对未完成成员回退计数并等待「继续」后续跑
+                        remaining = []
+                        for m in pending_members:
+                            run_obj = self.runs.get(m)
+                            if run_obj is not None and run_obj.status in ("success", "success_unverified"):
+                                continue
                             if self._chain_attempts.get(m, 0) > 0:
                                 self._chain_attempts[m] -= 1
+                            remaining.append(m)
+                        pending_members = remaining
                         self._wait_if_paused()
                         if self._chain_stop.is_set() or self._chain_soft.is_set():
                             break
@@ -1620,7 +1670,7 @@ class Supervisor:
                 failed = [
                     m
                     for m in runnable
-                    if (self.runs.get(m) is None or self.runs[m].status not in ("success", "success_unverified", "stopped"))
+                    if (self.runs.get(m) is None or self.runs[m].status not in ("success", "success_unverified"))
                 ]
                 if failed:
                     round_failed.extend(failed)
@@ -1660,7 +1710,7 @@ class Supervisor:
         else:
             overall_ok = not failed_keys
             final_status = "success" if overall_ok else "failed"
-        if final_status == "success":
+        if final_status == "success" and not group_ids:
             try:
                 completed_list = sorted(
                     set(done_today)
@@ -1706,15 +1756,24 @@ class Supervisor:
             low=0,
             what="post_actions.delay_sec",
         )
+        self.cancel_post_action()
+        timer = threading.Timer(delay, self._run_post_action, args=(action,))
+        timer.daemon = True
+        with self._lock:
+            if self._post_action_timer is not None:
+                self._post_action_timer.cancel()
+            self._post_action_timer = timer
+            timer.start()
         self._emit("core", "post_action", "post action '{0}' scheduled in {1}s".format(action, int(delay)))
-        self._post_action_timer = threading.Timer(delay, self._run_post_action, args=(action,))
-        self._post_action_timer.daemon = True
-        self._post_action_timer.start()
 
     def cancel_post_action(self):
-        if self._post_action_timer is not None:
-            self._post_action_timer.cancel()
-            self._post_action_timer = None
+        cancelled = False
+        with self._lock:
+            if self._post_action_timer is not None:
+                self._post_action_timer.cancel()
+                self._post_action_timer = None
+                cancelled = True
+        if cancelled:
             self._emit("core", "post_action", "post action cancelled", level="warn")
 
     def _run_post_action(self, action):

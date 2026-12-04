@@ -17,11 +17,11 @@ try {
     & $py -c "import setup.create_shortcuts as s; path = s.create_icon(); assert path, 'icon creation failed'"
     if ($LASTEXITCODE -ne 0) { throw "icon generation failed" }
 
-    Write-Host "[pack] 2/4 run PyInstaller (--onedir)..."
-    & $py -m PyInstaller --noconfirm --clean packaging\Auto-AFK.spec
+    Write-Host "[pack] 2/4 run PyInstaller (--onefile)..."
+    & $py -m PyInstaller --noconfirm --clean packaging\Game-AFK-OneDragon.spec
     if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
-    if (-not (Test-Path (Join-Path $Root "dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe"))) {
-        throw "dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe was not produced"
+    if (-not (Test-Path (Join-Path $Root "dist\Game-AFK-OneDragon.exe"))) {
+        throw "dist\Game-AFK-OneDragon.exe was not produced"
     }
 
     $outDir = Join-Path $PSScriptRoot "output"
@@ -31,14 +31,14 @@ try {
     $stage = Join-Path $outDir "portable_stage"
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
-    Copy-Item (Join-Path $Root "dist\Game-AFK-OneDragon\*") $stage -Recurse -Force
+    Copy-Item (Join-Path $Root "dist\Game-AFK-OneDragon.exe") $stage -Force
     New-Item -ItemType Directory -Force -Path (Join-Path $stage "configs\core") | Out-Null
     Copy-Item (Join-Path $Root "configs\core\*.yaml") (Join-Path $stage "configs\core") -Force
     foreach ($dir in @("monitor_kit", "setup", "tools")) {
         Copy-Item (Join-Path $Root $dir) (Join-Path $stage $dir) -Recurse -Force
     }
     Get-ChildItem $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Auto-AFK.bat", "Auto-AFK-Admin.bat", "Auto-AFK-CLI.bat", "一键挂机.bat")) {
+    foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon.bat", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat", "一键挂机.bat")) {
         if (Test-Path (Join-Path $Root $f)) {
             Copy-Item (Join-Path $Root $f) $stage -Force
         }

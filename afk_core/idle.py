@@ -83,6 +83,7 @@ class IdleWatcher:
         self._stop = threading.Event()
         self._thread = None
         self._armed = True
+        self._disarmed_date = None
         self._next_allowed_at = 0.0
         self._last_idle = idle_seconds()
         self.last_error = ""
@@ -219,22 +220,45 @@ class IdleWatcher:
                 logging.getLogger("afk.idle").debug("idle watcher tick failed", exc_info=True)
                 continue
 
+    @staticmethod
+    def _today_str():
+        return time.strftime("%Y-%m-%d")
+
     def _tick(self):
         cfg = self._cfg()
         idle = idle_seconds()
         self._last_idle = idle
         if not cfg.get("enabled", False):
             self._armed = True
+            self._disarmed_date = None
             return
         threshold = self.threshold_seconds()
         if idle < threshold:
             # 用户回来了：重新武装，冷却也一并清掉（下一次离开可以正常触发）
             self._armed = True
+            self._disarmed_date = None
             self._next_allowed_at = 0.0
             self.last_skip_reason = ""
             return
+        today = self._today_str()
         if not self._armed:
-            return
+            if self._disarmed_date is not None and self._disarmed_date != today:
+                done_now = False
+                if self.is_done_today is not None:
+                    try:
+                        done_now = bool(self.is_done_today())
+                    except Exception as exc:
+                        self._note_probe_error("is_done_today", exc)
+                        done_now = True
+                if not done_now:
+                    self._armed = True
+                    self._disarmed_date = None
+                    self._next_allowed_at = 0.0
+                    self.last_skip_reason = ""
+                else:
+                    return
+            else:
+                return
         if time.time() < self._next_allowed_at:
             return
         if self.is_busy is not None:
@@ -242,6 +266,7 @@ class IdleWatcher:
                 if self.is_busy():
                     # 任务已在跑：解除武装，本次离开不再提醒（用户回来后才重置）
                     self._armed = False
+                    self._disarmed_date = today
                     self._next_allowed_at = time.time() + self.cooldown_seconds()
                     return
             except Exception as exc:
@@ -251,12 +276,14 @@ class IdleWatcher:
                 if self.is_done_today():
                     # 今天已经正常完成过一轮：本次离开不再提醒（日常已做完）
                     self._armed = False
+                    self._disarmed_date = today
                     self._next_allowed_at = time.time() + self.cooldown_seconds()
                     self._note_skip("already completed today")
                     return
             except Exception as exc:
                 self._note_probe_error("is_done_today", exc)
         self._armed = False
+        self._disarmed_date = today
         self._next_allowed_at = time.time() + self.cooldown_seconds()
         if self.bus is not None:
             try:

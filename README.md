@@ -105,18 +105,18 @@ Game-AFK-OneDragon/
 ## 常用启动与 CLI 命令
 
 - **桌面端入口**：
-  - `Game-AFK-OneDragon.exe`（安装包/便携版）或 `Auto-AFK.bat`：静默启动图形界面。
+  - `Game-AFK-OneDragon.exe`（单文件独立版）或 `Game-AFK-OneDragon.bat`：静默启动图形界面。
   - `一键挂机.bat` / `--autorun`：启动界面并自动开始一轮任务链。
-  - `Auto-AFK-Admin.bat` / `--tray`：管理员权限启动或启动后驻留系统托盘。
+  - `Game-AFK-OneDragon-Admin.bat` / `--tray`：管理员权限启动或启动后驻留系统托盘。
 - **命令行工具（源码环境）**：
   ```powershell
-  Auto-AFK-CLI.bat run            # 按顺序与并行组运行一键挂机
-  Auto-AFK-CLI.bat start BAAH     # 单独启动指定项目
-  Auto-AFK-CLI.bat stop-chain     # 当前步骤完成后软停止任务链
-  Auto-AFK-CLI.bat status --json  # 查看运行状态快照
-  Auto-AFK-CLI.bat stats          # 查看各项目历史运行耗时统计
-  Auto-AFK-CLI.bat doctor         # 全项目与宿主环境自检
-  Auto-AFK-CLI.bat gui BAAH       # 打开指定项目原生界面
+  Game-AFK-OneDragon-CLI.bat run            # 按顺序与并行组运行一键挂机
+  Game-AFK-OneDragon-CLI.bat start BAAH     # 单独启动指定项目
+  Game-AFK-OneDragon-CLI.bat stop-chain     # 当前步骤完成后软停止任务链
+  Game-AFK-OneDragon-CLI.bat status --json  # 查看运行状态快照
+  Game-AFK-OneDragon-CLI.bat stats          # 查看各项目历史运行耗时统计
+  Game-AFK-OneDragon-CLI.bat doctor         # 全项目与宿主环境自检
+  Game-AFK-OneDragon-CLI.bat gui BAAH       # 打开指定项目原生界面
   ```
 
 ---

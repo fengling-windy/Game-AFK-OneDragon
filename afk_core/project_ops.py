@@ -582,6 +582,11 @@ def delete_project(key, delete_files=False, bus=None):
         chain["parallel_blocks"] = [[k for k in b if k not in dropped] for b in chain["parallel_blocks"]]
     else:
         chain["order"] = [k for k in (chain.get("order") or []) if k != key]
+        chain["parallel_blocks"] = [
+            [k for k in b if k != key]
+            for b in (chain.get("parallel_blocks") or [])
+            if isinstance(b, list) and len([k for k in b if k != key]) >= 2
+        ]
     settings["chain"] = chain
     gui = settings.setdefault("gui", {})
     gui["hidden_projects"] = [k for k in (gui.get("hidden_projects") or []) if k != key]
@@ -656,6 +661,14 @@ def _ensure_spec(item, reg_key=None, target_folder=None):
     return False
 
 
+def _rollback_spec(reg_key):
+    data = config.load_yaml(config.PROJECTS_YAML, {}) or {}
+    projects = data.get("projects")
+    if isinstance(projects, dict) and reg_key in projects:
+        projects.pop(reg_key, None)
+        config.save_yaml(config.PROJECTS_YAML, data)
+
+
 def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key=None):
     """克隆 + 构建 + 打监测补丁 + 建配置链接。支持多次安装到自定义文件夹。返回 (ok, message)。"""
     log_cb = log_cb or (lambda text: None)
@@ -670,7 +683,8 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
             return False, err
     reg_key = str(instance_key or clean_folder or key)
 
-    if _ensure_spec(item, reg_key=reg_key, target_folder=clean_folder):
+    spec_added = _ensure_spec(item, reg_key=reg_key, target_folder=clean_folder)
+    if spec_added:
         log_cb("已把 {0} 写入项目注册表".format(reg_key))
     spec = _projects().get(reg_key) or item["default_spec"]
     project_dir = config.project_dir(spec)
@@ -681,6 +695,8 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
         code = _stream(["git", "clone"] + list(item["clone_args"]) + [item["clone_url"], str(project_dir)],
                        config.ROOT, log_cb)
         if code != 0:
+            if spec_added:
+                _rollback_spec(reg_key)
             return False, "git clone 失败（退出码 {0}）".format(code)
     else:
         log_cb("源码已存在，跳过克隆")
@@ -706,12 +722,16 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
             log_cb,
         )
         if code != 0:
+            if spec_added:
+                _rollback_spec(reg_key)
             return False, "构建失败（退出码 {0}）".format(code)
     elif spec.get("launch_type", "python") == "python":
         uv_cmd = ["uv", "sync"] + list(item.get("uv_args") or [])
         log_cb(" ".join(uv_cmd))
         code = _stream(uv_cmd, project_dir, log_cb)
         if code != 0:
+            if spec_added:
+                _rollback_spec(reg_key)
             return False, "uv sync 失败（退出码 {0}）".format(code)
 
     try:
@@ -740,6 +760,15 @@ def reinstall_project(key, spec=None, bus=None, log_cb=None):
     """删源码（保留 configs/<项目>）再装一遍。"""
     log_cb = log_cb or (lambda text: None)
     spec = spec or _projects().get(key) or {}
+    template_key = str(spec.get("template") or key)
+    if supported_project(template_key) is None:
+        return False, "不支持重装的项目：{0}".format(key)
+    raw_path = spec.get("path")
+    target_folder = None
+    if raw_path:
+        ok_folder, clean_folder, _ = validate_folder_name(raw_path)
+        if ok_folder:
+            target_folder = clean_folder
     try:
         import importlib.util
 
@@ -753,4 +782,10 @@ def reinstall_project(key, spec=None, bus=None, log_cb=None):
         log_cb("删除旧源码（用户配置保留在 configs/）")
         if not safe_remove_project_dir(config.project_dir(spec), spec):
             return False, "旧源码目录没能删干净，请关闭占用它的程序后重试"
-    return install_project(key, bus=bus, log_cb=log_cb)
+    return install_project(
+        template_key,
+        bus=bus,
+        log_cb=log_cb,
+        target_folder=target_folder,
+        instance_key=key,
+    )

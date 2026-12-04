@@ -60,6 +60,7 @@ class ProjectRun:
         self.attempt = attempt
         self.run_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
         self.process = None
+        self.pid_create_time = None
         self.status = "pending"
         self.exit_code = None
         self.started_at = None
@@ -102,6 +103,7 @@ class ProjectRun:
             "managed_main": self.managed_main,
             "window_seen": self.window_seen,
             "pid": self.process.pid if self.process else None,
+            "pid_create_time": self.pid_create_time,
             "out_log": str(self.out_log),
             "err_log": str(self.err_log),
         }

@@ -365,20 +365,28 @@ class RunOrderPage(QWidget):
                 self._parallel_pending = None
                 self._sync_parallel_state()
                 return
-            target = None
-            for block in self._parallel_blocks:
-                if pending in block or key in block:
-                    target = block
-                    break
-            if target is None:
-                self._parallel_blocks.append([pending, key])
+            matched = [b for b in self._parallel_blocks if pending in b or key in b]
+            visible = self.visible_card_keys()
+            if not matched:
+                merged = sorted(
+                    [pending, key],
+                    key=lambda k: visible.index(k) if k in visible else 999,
+                )
+                self._parallel_blocks.append(merged)
             else:
-                if pending not in target:
-                    target.append(pending)
-                if key not in target:
-                    target.append(key)
-                visible = self.visible_card_keys()
-                target.sort(key=lambda k: visible.index(k) if k in visible else 999)
+                merged_set = {pending, key}
+                for block in matched:
+                    merged_set.update(block)
+                merged = sorted(
+                    merged_set,
+                    key=lambda k: visible.index(k) if k in visible else 999,
+                )
+                first_idx = self._parallel_blocks.index(matched[0])
+                matched_ids = {id(b) for b in matched}
+                self._parallel_blocks = [
+                    b for b in self._parallel_blocks if id(b) not in matched_ids
+                ]
+                self._parallel_blocks.insert(first_idx, merged)
             self._parallel_pending = None
             self._write_parallel_blocks(
                 log_text="并行：{0} 与 {1} 将上下合并同时运行".format(pending, key)

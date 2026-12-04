@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：构建 Windows 桌面端 Auto-AFK.exe（--onedir 模式）。"""
+"""PyInstaller 打包配置：构建单文件独立版 Game-AFK-OneDragon.exe（--onefile 模式，不依赖外部文件）。"""
 
 from pathlib import Path
 try:
@@ -11,10 +11,18 @@ except ImportError:  # pragma: no cover
 ROOT = Path(SPECPATH).resolve().parent
 ICON_PATH = ROOT / "gui" / "afk.ico"
 ASSETS_DIR = ROOT / "gui" / "assets"
+MONITOR_KIT_DIR = ROOT / "monitor_kit"
 
 datas = []
 if ASSETS_DIR.is_dir():
     datas.append((str(ASSETS_DIR), "gui/assets"))
+if ICON_PATH.is_file():
+    datas.append((str(ICON_PATH), "gui"))
+if MONITOR_KIT_DIR.is_dir():
+    for item in MONITOR_KIT_DIR.rglob("*"):
+        if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc":
+            rel_parent = item.relative_to(ROOT).parent.as_posix()
+            datas.append((str(item), rel_parent))
 
 hiddenimports = [
     "afk_core",
@@ -35,6 +43,7 @@ hiddenimports = [
     "afk_core.notify",
     "afk_core.numval",
     "afk_core.proc",
+    "afk_core.process_cleanup",
     "afk_core.project_ops",
     "afk_core.repair",
     "afk_core.report",
@@ -49,6 +58,7 @@ hiddenimports = [
     "gui.icons",
     "gui.idle_prompt",
     "gui.live_log_columns",
+    "gui.log_formatter",
     "gui.main",
     "gui.modern",
     "gui.nav_rail",
@@ -124,13 +134,16 @@ if version_file.is_file():
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="Game-AFK-OneDragon",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -138,14 +151,4 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     **exe_kwargs,
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    name="Game-AFK-OneDragon",
 )

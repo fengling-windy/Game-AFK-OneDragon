@@ -99,6 +99,7 @@ class IdlePromptDialog(QDialog):
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._tick)
         self._countdown = None
+        self._on_timeout = None
 
     # -- 生命周期 --------------------------------------------------------------
     def _hint_text(self):
@@ -108,6 +109,13 @@ class IdlePromptDialog(QDialog):
 
     def start_countdown(self, on_timeout=None):
         self._on_timeout = on_timeout
+        if self._remaining <= 0:
+            self.progress.setValue(0)
+            decision = decide_on_timeout()
+            if callable(self._on_timeout):
+                self._on_timeout(decision)
+            self._choose(decision)
+            return
         self._timer.start()
 
     def _tick(self):
@@ -115,7 +123,10 @@ class IdlePromptDialog(QDialog):
         if self._remaining <= 0:
             self._timer.stop()
             self.progress.setValue(0)
-            self._choose(decide_on_timeout())
+            decision = decide_on_timeout()
+            if callable(self._on_timeout):
+                self._on_timeout(decision)
+            self._choose(decision)
             return
         self.progress.setValue(self._remaining)
         self.hint_label.setText(self._hint_text())
@@ -160,6 +171,8 @@ def ask_idle(idle_text="", prompt_sec=30, parent=None, app=None):
     这是给 GUI 线程调用的阻塞式封装；测试可直接构造 IdlePromptDialog 并调用
     _choose()，无需事件循环。
     """
+    if int(prompt_sec or 0) <= 0:
+        return decide_on_timeout()
     if app is None:
         app = QApplication.instance()
     if app is None:

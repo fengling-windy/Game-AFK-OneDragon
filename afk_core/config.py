@@ -36,7 +36,19 @@ STATE_FILE = LOGS_DIR / "state.json"
 EVENTS_FILE = LOGS_DIR / "events.jsonl"
 ERROR_INDEX = LOGS_DIR / "errors.jsonl"
 DURATIONS_FILE = LOGS_DIR / "durations.jsonl"
-MONITOR_KIT = ROOT / "monitor_kit"
+def _monitor_kit_dir():
+    local = ROOT / "monitor_kit"
+    if local.exists():
+        return local
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "monitor_kit"
+        if bundled.exists():
+            return bundled
+    return local
+
+
+MONITOR_KIT = _monitor_kit_dir()
 PROJECTS_YAML = CORE_CONFIG_DIR / "afk_projects.yaml"
 SETTINGS_YAML = CORE_CONFIG_DIR / "settings.yaml"
 REPAIR_YAML = CORE_CONFIG_DIR / "repair_rules.yaml"

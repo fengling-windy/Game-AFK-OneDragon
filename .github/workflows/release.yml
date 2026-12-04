@@ -52,9 +52,9 @@ jobs:
       - name: Build Game-AFK-OneDragon.exe with PyInstaller
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean packaging\Auto-AFK.spec
-          if (-not (Test-Path dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe)) {
-            throw "dist\Game-AFK-OneDragon\Game-AFK-OneDragon.exe missing"
+          pyinstaller --noconfirm --clean packaging\Game-AFK-OneDragon.spec
+          if (-not (Test-Path dist\Game-AFK-OneDragon.exe)) {
+            throw "dist\Game-AFK-OneDragon.exe missing"
           }
 
       - name: Build Windows Installer (.exe) and Portable ZIP
@@ -82,14 +82,14 @@ jobs:
           $stage = "packaging\output\portable_stage"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "dist\Game-AFK-OneDragon\*" $stage -Recurse -Force
+          Copy-Item "dist\Game-AFK-OneDragon.exe" $stage -Force
           New-Item -ItemType Directory -Force -Path "$stage\configs\core" | Out-Null
           Copy-Item "configs\core\*.yaml" "$stage\configs\core" -Force
           foreach ($dir in @("monitor_kit", "setup", "tools")) {
             Copy-Item $dir "$stage\$dir" -Recurse -Force
           }
           Get-ChildItem $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Auto-AFK.bat", "Auto-AFK-Admin.bat", "Auto-AFK-CLI.bat", "一键挂机.bat")) {
+          foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon.bat", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat", "一键挂机.bat")) {
             if (Test-Path $f) { Copy-Item $f $stage -Force }
           }
           Compress-Archive -Path "$stage\*" -DestinationPath "packaging\output\Game-AFK-OneDragon-v$env:APP_VERSION-win64-portable.zip" -CompressionLevel Optimal

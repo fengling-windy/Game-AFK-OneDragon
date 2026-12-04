@@ -6,6 +6,7 @@ __pycache__/
 dist/
 build/
 packaging/output/
+Game-AFK-OneDragon.exe
 *.egg-info/
 .pytest_cache/
 .ruff_cache/

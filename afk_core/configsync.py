@@ -41,13 +41,16 @@ def _backup(store, name, source, keep=10):
             except OSError:
                 continue
     stamp = time.strftime("%Y%m%d_%H%M%S") + "." + "{:03d}".format(int(time.time() * 1000) % 1000)
-    shutil.copy2(source, backups / "{0}_{1}".format(stamp, name))
+    dest = backups / "{0}_{1}".format(stamp, name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, dest)
     for item in existing[max(0, keep - 1):]:
         try:
             item.unlink()
         except OSError as exc:
             # 旧备份删不掉就白占盘；备份目录还能无限长下去。
             log.debug("remove old backup %s failed: %s", item.name, exc)
+    return dest
 
 
 def _is_link(path):
@@ -164,6 +167,8 @@ def restore(key, spec):
     store = _store_dir(key, spec)
     project = config.project_dir(spec)
     results = []
+    restored_paths = set()
+    excluded_backups = set()
     for entry in spec.get("sync_files", []) or []:
         name = entry["path"]
         store_file = store / entry.get("store", name)
@@ -171,18 +176,27 @@ def restore(key, spec):
         if not store_file.exists():
             continue
         if project_file.exists():
-            _backup(store, name, project_file)
+            created = _backup(store, name, project_file)
+            if created is not None:
+                excluded_backups.add(created.name)
+        project_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(store_file, project_file)
+        restored_paths.add(name)
         results.append("{0}: restored".format(name))
     backups = store / "backups"
     if backups.exists():
         latest = {}
         for item in backups.iterdir():
+            if not item.is_file() or item.name in excluded_backups:
+                continue
             base = item.name.split("_", 2)[-1]
+            if base in restored_paths:
+                continue
             if base not in latest or item.name > latest[base].name:
                 latest[base] = item
         for base, item in latest.items():
             target = project / base
+            target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
             results.append("{0}: restored from {1}".format(base, item.name))
     return results

@@ -20,7 +20,7 @@ class RunWatcher:
         self.project = project
         self.run_id = run_id
         self.spec = spec
-        self.last_activity = time.time()
+        self.last_activity = time.monotonic()
         self.error_messages = []
         self.warn_messages = []
         self.success_hit = False
@@ -45,7 +45,7 @@ class RunWatcher:
             self._max_event_id = eid
         if event.get("kind") == "heartbeat":
             return
-        self.last_activity = time.time()
+        self.last_activity = time.monotonic()
         message = str(event.get("message", ""))
         level = str(event.get("level", "info"))
         if message.strip():
@@ -58,7 +58,7 @@ class RunWatcher:
         if not text:
             return
         if count_activity:
-            self.last_activity = time.time()
+            self.last_activity = time.monotonic()
         for line in text.splitlines():
             if not line.strip():
                 continue
@@ -98,7 +98,7 @@ class RunWatcher:
             del self.warn_messages[0:len(self.warn_messages) - 100]
 
     def hang_seconds(self):
-        return time.time() - self.last_activity
+        return time.monotonic() - self.last_activity
 
     def classify(
         self,

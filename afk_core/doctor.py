@@ -150,7 +150,7 @@ def run_checks():
             "group": "runtime",
             "name": "admin",
             "status": "ok" if elevated else "warn",
-            "detail": "running elevated" if elevated else "not elevated; March7thAssistant/BAAH require admin (use Auto-AFK-Admin.bat)",
+            "detail": "running elevated" if elevated else "not elevated; March7thAssistant/BAAH require admin (use Game-AFK-OneDragon-Admin.bat)",
         }
     )
     for name, cmd in TOOLS:
@@ -356,7 +356,7 @@ def run_project_checks(key, spec=None):
         results.append({
             "group": "runtime", "name": "admin",
             "status": "ok" if elevated else "warn",
-            "detail": "已提权" if elevated else "未提权：该项目需要管理员权限（请用 Auto-AFK-Admin.bat 启动）",
+            "detail": "已提权" if elevated else "未提权：该项目需要管理员权限（请用 Game-AFK-OneDragon-Admin.bat 启动）",
         })
 
     needed = ["git"]
