@@ -6,17 +6,17 @@
 - 窄于 720px 时箭头隐藏、三卡改为纵向堆叠。
 """
 
+import math
 import time
 
-from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -77,6 +77,125 @@ class _StageArrow(QWidget):
         painter.setPen(Qt.NoPen)
         painter.setBrush(col)
         painter.drawPath(poly)
+
+class _StageProgressBar(QWidget):
+    """按任务节点分段的红绿进度条：正常/完成为绿色，出错/卡死为红色，运行中带动态加载脉冲。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("stageProgress")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._nodes = []  # [(title, state), ...]  state in ok/error/running/hang/stopped/pending
+        self._phase = 0.55
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(40)
+        self._anim_timer.timeout.connect(self._advance_anim)
+        self.refresh_scale()
+
+    def refresh_scale(self):
+        self.setFixedHeight(scaled_px(6, minimum=5))
+        self.update()
+
+    def _has_active_node(self):
+        return any(state in ("running", "hang") for _, state in self._nodes)
+
+    def _sync_anim(self):
+        if self._has_active_node() and self.isVisible():
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+        else:
+            if self._anim_timer.isActive():
+                self._anim_timer.stop()
+
+    def _advance_anim(self):
+        self._phase = (self._phase + 0.025) % 1.0
+        self.update()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._sync_anim()
+
+    def hideEvent(self, ev):
+        if self._anim_timer.isActive():
+            self._anim_timer.stop()
+        super().hideEvent(ev)
+
+    def set_nodes(self, nodes, tooltip=""):
+        nodes = list(nodes or [])
+        if nodes == self._nodes and tooltip == self.toolTip():
+            return
+        self._nodes = nodes
+        self.setToolTip(tooltip)
+        self._sync_anim()
+        self.update()
+
+    def paintEvent(self, ev):
+        count = len(self._nodes)
+        if count <= 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        theme = current_theme()
+        is_dark = theme == "dark"
+        tok = themes.resolve(theme)
+        green = QColor(themes.status_color(theme, "success"))
+        red = QColor(themes.status_color(theme, "failed"))
+        track = QColor(255, 255, 255, 24) if is_dark else QColor(15, 23, 42, 26)
+        stopped_col = QColor(tok["text_disabled"])
+        stopped_col.setAlpha(155 if is_dark else 165)
+
+        w = float(self.width())
+        h = float(self.height())
+        gap = float(scaled_px(4, minimum=3)) if count > 1 else 0.0
+        total_gap = gap * (count - 1)
+        seg_w = max(4.0, (w - total_gap) / count)
+        radius = min(h * 0.5, seg_w * 0.5)
+
+        painter.setPen(Qt.NoPen)
+        for idx, (_, state) in enumerate(self._nodes):
+            x = idx * (seg_w + gap)
+            rect = QRectF(x, 0.0, seg_w, h)
+            if state == "ok":
+                painter.setBrush(green)
+                painter.drawRoundedRect(rect, radius, radius)
+            elif state == "error":
+                painter.setBrush(red)
+                painter.drawRoundedRect(rect, radius, radius)
+            elif state in ("running", "hang"):
+                base = red if state == "hang" else green
+                # 先铺低透明度底轨，再叠加呼吸/流动高亮，明确传达“正在加载该节点”
+                soft = QColor(base)
+                soft.setAlpha(72 if is_dark else 64)
+                painter.setBrush(soft)
+                painter.drawRoundedRect(rect, radius, radius)
+
+                clip = QPainterPath()
+                clip.addRoundedRect(rect, radius, radius)
+                painter.save()
+                painter.setClipPath(clip)
+
+                # 动态填充进度 + 柔和亮边，无蓝色残留
+                pulse = 0.5 + 0.5 * math.sin(self._phase * math.tau)
+                fill_ratio = 0.42 + 0.46 * (0.5 - 0.5 * math.cos(self._phase * math.pi))
+                fill_w = max(h, seg_w * fill_ratio)
+                grad = QLinearGradient(x, 0.0, x + fill_w, 0.0)
+                c_start = QColor(base)
+                c_start.setAlpha(int(185 + 45 * pulse))
+                c_end = QColor(base)
+                c_end.setAlpha(255)
+                grad.setColorAt(0.0, c_start)
+                grad.setColorAt(1.0, c_end)
+                painter.setBrush(grad)
+                painter.drawRoundedRect(QRectF(x, 0.0, fill_w, h), radius, radius)
+                painter.restore()
+            elif state == "stopped":
+                painter.setBrush(stopped_col)
+                painter.drawRoundedRect(rect, radius, radius)
+            else:
+                painter.setBrush(track)
+                painter.drawRoundedRect(rect, radius, radius)
+
 
 LIVE = ("running", "hang")
 TERMINAL = ("success", "success_unverified", "failed", "stopped", "hang")
@@ -269,12 +388,7 @@ class RunStageWidget(QWidget):
         head.addWidget(self.hero_progress_text)
         hero_layout.addLayout(head)
 
-        self.progress = QProgressBar()
-        self.progress.setObjectName("stageProgress")
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(scaled_px(4, minimum=3))
-        self.progress.setRange(0, 1)
-        self.progress.setValue(0)
+        self.progress = _StageProgressBar(self)
         hero_layout.addWidget(self.progress)
 
         self.rows_layout = QVBoxLayout()
@@ -379,6 +493,7 @@ class RunStageWidget(QWidget):
             len(upcoming),
             tuple(base).__len__(),
             chain_status,
+            tuple((k, (runs.get(k) or {}).get("status"), name_of(k)) for k in tasks),
             tuple((k, name_of(k), config_of(k)) for k in ([prev_key, next_key] + running) if k),
             tuple(color_of(k) for k in ([prev_key, next_key] + running) if k),
         )
@@ -464,18 +579,51 @@ class RunStageWidget(QWidget):
             1 for k in tasks
             if isinstance(runs.get(k), dict) and runs[k].get("status") in ("success", "success_unverified")
         )
-        restored_success = chain_status == "success" and done_cnt == 0
+        err_cnt = sum(
+            1 for k in tasks
+            if isinstance(runs.get(k), dict) and runs[k].get("status") in ("failed", "hang")
+        )
+        restored_success = chain_status == "success" and done_cnt == 0 and err_cnt == 0
         self.progress.setVisible(total_tasks > 0)
         if total_tasks > 0:
+            nodes = []
+            tip_lines = []
+            for idx, k in enumerate(tasks, 1):
+                title = name_of(k)
+                r = runs.get(k) if isinstance(runs.get(k), dict) else None
+                raw_st = (r.get("status") if r else None) or "pending"
+                if restored_success:
+                    seg_state = "ok"
+                    st_label = status_of("success")[0]
+                elif raw_st in ("success", "success_unverified"):
+                    seg_state = "ok"
+                    st_label = status_of(raw_st)[0]
+                elif raw_st == "failed":
+                    seg_state = "error"
+                    st_label = status_of("failed")[0]
+                elif raw_st == "hang":
+                    seg_state = "hang"
+                    st_label = status_of("hang")[0]
+                elif raw_st == "running":
+                    seg_state = "running"
+                    st_label = status_of("running")[0]
+                elif raw_st == "stopped":
+                    seg_state = "stopped"
+                    st_label = status_of("stopped")[0]
+                else:
+                    seg_state = "pending"
+                    st_label = status_of("pending")[0]
+                nodes.append((title, seg_state))
+                tip_lines.append("{0}. {1}：{2}".format(idx, title, st_label))
+            self.progress.set_nodes(nodes, "\n".join(tip_lines))
             if restored_success:
-                self.progress.setRange(0, 1)
-                self.progress.setValue(1)
                 self.hero_progress_text.setText("今日已完成")
+            elif err_cnt > 0:
+                self.hero_progress_text.setText("完成 {0}/{1} · 异常 {2}".format(done_cnt, total_tasks, err_cnt))
             else:
-                self.progress.setRange(0, total_tasks)
-                self.progress.setValue(min(done_cnt, total_tasks))
                 self.hero_progress_text.setText("已完成 {0}/{1}".format(done_cnt, total_tasks))
         else:
+            self.progress.set_nodes([], "")
             self.hero_progress_text.setText("")
 
         self.idle_title.setVisible(not busy)
@@ -520,7 +668,7 @@ class RunStageWidget(QWidget):
         self.next_card._refresh_empty_icon()
         self.arrow_left.refresh_scale()
         self.arrow_right.refresh_scale()
-        self.progress.setFixedHeight(scaled_px(4, minimum=3))
+        self.progress.refresh_scale()
         buttons = [self.idle_btn, self.order_btn]
         for row in self._rows.values():
             buttons += [row.stop_btn, row.gui_btn, row.log_btn]

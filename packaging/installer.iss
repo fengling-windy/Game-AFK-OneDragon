@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "2.1.3"
+  #define AppVersion "2.2.0"
 #endif
 
 #define AppName "Game-AFK-OneDragon"

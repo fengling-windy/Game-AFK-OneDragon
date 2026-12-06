@@ -360,15 +360,6 @@ QCheckBox::indicator:checked {
     border-color: $accent;
     image: url("__ASSET_DIR__/check.svg");
 }
-QProgressBar#stageProgress {
-    background: $overlay_subtle;
-    border: none;
-    border-radius: 2px;
-}
-QProgressBar#stageProgress::chunk {
-    background: $accent;
-    border-radius: 2px;
-}
 QSlider::groove:horizontal {
     height: 4px;
     background: $control_border;
