@@ -37,7 +37,9 @@ from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
     HoverGlowCard,
+    SegmentedControl,
     SubNavBar,
+    ToggleSwitch,
     current_theme,
     current_ui_scale,
     enable_smooth_scroll,
@@ -48,15 +50,14 @@ from gui.modern import (
 
 _LOG = logging.getLogger("afk.gui")
 
-UI_SCALE_OPTIONS = [
-    ("85%（紧凑）", 0.85),
-    ("90%（偏小）", 0.90),
-    ("100%（默认）", 1.00),
-    ("110%（偏大）", 1.10),
-    ("125%（大）", 1.25),
-    ("140%（特大）", 1.40),
-    ("150%（超大）", 1.50),
+UI_SCALE_SEGMENTS = [
+    (0.90, "90%"),
+    (1.00, "100%"),
+    (1.10, "110%"),
+    (1.25, "125%"),
+    (1.50, "150%"),
 ]
+UI_SCALE_OPTIONS = [(lbl, val) for val, lbl in UI_SCALE_SEGMENTS]
 
 POST_ACTION_LABELS = [
     ("none", "无操作"),
@@ -119,6 +120,37 @@ def _parse_hhmm(raw):
     except (TypeError, ValueError) as exc:
         _LOG.debug("invalid hh:mm %r, fallback to 04:00: %s", raw, exc)
     return QTime(4, 0)
+
+
+def _setting_row(title, desc="", control=None):
+    """现代设置行：左侧标题+灰说明，右侧控件。"""
+    wrap = QWidget()
+    row = QHBoxLayout(wrap)
+    row.setContentsMargins(0, 3, 0, 3)
+    row.setSpacing(12)
+    text_col = QVBoxLayout()
+    text_col.setContentsMargins(0, 0, 0, 0)
+    text_col.setSpacing(2)
+    t_lbl = QLabel(title)
+    t_lbl.setObjectName("projectMetaKey")
+    text_col.addWidget(t_lbl)
+    if desc:
+        d_lbl = QLabel(desc)
+        d_lbl.setObjectName("hintLabel")
+        d_lbl.setWordWrap(True)
+        text_col.addWidget(d_lbl)
+    row.addLayout(text_col, 1)
+    if control is not None:
+        if isinstance(control, QWidget):
+            row.addWidget(control, 0, Qt.AlignVCenter)
+        else:
+            row.addLayout(control)
+    return wrap
+
+
+def _toggle_row(title, desc="", checked=False):
+    sw = ToggleSwitch(checked=checked)
+    return _setting_row(title, desc, sw), sw
 
 
 class _SectionCard(HoverGlowCard):
@@ -227,138 +259,138 @@ class SettingsPage(QWidget):
         rows.extend(self._build_emulator_tab(self._make_tab("emulator", "模拟器", "refresh")))
         rows.extend(self._build_logs_tab(self._make_tab("logs", "日志", "file")))
         rows.extend(self._build_other_tab(self._make_tab("other", "其他", "shield")))
-        self._build_advanced_tab(self._make_tab("advanced", "高级设置", "tools"))
+        self._build_advanced_tab(self._make_tab("advanced", "高级", "terminal"))
         self._build_about_tab(self._make_tab("about", "关于", "info"))
         self._responsive_rows = tuple(rows)
 
     def _build_general_tab(self, gen):
         # 1. 常规与外观
-
         self.appearance_card = _SectionCard(
             "外观",
             "主题决定整套界面配色；背景图只作用在主窗口底板上，卡片与日志区保持可读性。",
         )
-        theme_row = QHBoxLayout()
-        theme_row.setSpacing(8)
-        theme_cap = QLabel("主题")
-        theme_cap.setObjectName("hintLabel")
-        self.theme_combo = QComboBox()
-        for name in ("dark", "light"):
-            self.theme_combo.addItem(themes.THEME_LABELS.get(name, name), name)
-        self.theme_combo.currentIndexChanged.connect(self._save_appearance)
-        theme_row.addWidget(theme_cap)
-        theme_row.addWidget(self.theme_combo)
-        theme_row.addStretch(1)
-        self.appearance_card.body.addLayout(theme_row)
+        self.theme_seg = SegmentedControl(
+            [("dark", "深色"), ("light", "浅色")],
+            current=themes.DEFAULT_THEME,
+        )
+        self.theme_seg.valueChanged.connect(self._save_appearance)
+        self.appearance_card.body.addWidget(
+            _setting_row("界面主题", "在深色与浅色配色方案之间即时切换", self.theme_seg)
+        )
 
-        scale_row = QHBoxLayout()
-        scale_row.setSpacing(8)
-        scale_cap = QLabel("UI 大小")
-        scale_cap.setObjectName("hintLabel")
-        self.ui_scale_minus_btn = AnimatedButton("-", variant="mini")
-        self.ui_scale_minus_btn.setFixedWidth(scaled_px(28, minimum=24))
-        self.ui_scale_minus_btn.setToolTip("缩小界面比例")
-        self.ui_scale_minus_btn.clicked.connect(lambda: self._step_ui_scale(-1))
-        self.ui_scale_combo = QComboBox()
-        for label, val in UI_SCALE_OPTIONS:
-            self.ui_scale_combo.addItem(label, val)
-        self.ui_scale_combo.currentIndexChanged.connect(self._save_appearance)
-        self.ui_scale_plus_btn = AnimatedButton("+", variant="mini")
-        self.ui_scale_plus_btn.setFixedWidth(scaled_px(28, minimum=24))
-        self.ui_scale_plus_btn.setToolTip("放大界面比例")
-        self.ui_scale_plus_btn.clicked.connect(lambda: self._step_ui_scale(1))
-        scale_row.addWidget(scale_cap)
-        scale_row.addWidget(self.ui_scale_minus_btn)
-        scale_row.addWidget(self.ui_scale_combo)
-        scale_row.addWidget(self.ui_scale_plus_btn)
-        scale_row.addStretch(1)
-        self.appearance_card.body.addLayout(scale_row)
+        self.ui_scale_seg = SegmentedControl(UI_SCALE_SEGMENTS, current=1.00)
+        self.ui_scale_seg.valueChanged.connect(self._save_appearance)
+        self.appearance_card.body.addWidget(
+            _setting_row("界面缩放", "调整文字与控件整体比例，立即生效", self.ui_scale_seg)
+        )
 
         bg_row = QHBoxLayout()
-        bg_row.setSpacing(8)
-        bg_cap = QLabel("背景图")
-        bg_cap.setObjectName("hintLabel")
+        bg_row.setContentsMargins(0, 0, 0, 0)
+        bg_row.setSpacing(6)
         self.bg_edit = QLineEdit()
-        self.bg_edit.setPlaceholderText("留空表示不用背景图（可填相对仓库根的路径）")
+        self.bg_edit.setPlaceholderText("留空表示不用背景图（可填相对路径）")
+        self.bg_edit.setMinimumWidth(scaled_px(240, minimum=180))
         self.bg_edit.editingFinished.connect(self._save_appearance)
         bg_pick = AnimatedButton("选择…", variant="mini")
         bg_pick.clicked.connect(self._pick_background)
         bg_clear = AnimatedButton("清除", variant="mini")
         bg_clear.clicked.connect(self._clear_background)
-        bg_row.addWidget(bg_cap)
         bg_row.addWidget(self.bg_edit, 1)
         bg_row.addWidget(bg_pick)
         bg_row.addWidget(bg_clear)
-        self.appearance_card.body.addLayout(bg_row)
+        self.appearance_card.body.addWidget(
+            _setting_row("自定义背景图", "为主窗口铺设背景图，卡片保持高可读性", bg_row)
+        )
 
         op_row = QHBoxLayout()
-        op_row.setSpacing(8)
-        op_cap = QLabel("背景不透明度")
-        op_cap.setObjectName("hintLabel")
+        op_row.setContentsMargins(0, 0, 0, 0)
+        op_row.setSpacing(6)
         self.bg_opacity = QSpinBox()
         self.bg_opacity.setRange(0, 100)
-        self.bg_opacity.setSuffix(" %")
+        self.bg_opacity.setMinimumWidth(scaled_px(76))
         self.bg_opacity.valueChanged.connect(
             lambda _v: self._queue_save("appearance", self._save_appearance)
         )
-        op_row.addWidget(op_cap)
+        op_unit = QLabel("%")
+        op_unit.setObjectName("hintLabel")
         op_row.addWidget(self.bg_opacity)
-        op_row.addStretch(1)
-        self.appearance_card.body.addLayout(op_row)
+        op_row.addWidget(op_unit)
+        self.appearance_card.body.addWidget(
+            _setting_row("背景不透明度", "数值越低背景越柔和，推荐 20% – 60%", op_row)
+        )
         gen.addWidget(self.appearance_card)
 
         self.window_card = _SectionCard(
             "窗口、托盘与小组件",
             "控制窗口关闭行为、启动联动、实时日志列自动展开与桌面小组件。",
         )
-        self.minimize_to_tray_check = QCheckBox("关闭窗口时最小化到系统托盘（不退出挂机）")
-        self.minimize_to_tray_check.toggled.connect(self._save_window_gui)
-        self.autostart_chain_check = QCheckBox("Game-AFK-OneDragon 启动后自动开始一键挂机")
-        self.autostart_chain_check.toggled.connect(self._save_window_gui)
-        self.widget_check = QCheckBox("显示桌面悬浮小组件")
-        self.widget_check.toggled.connect(self._save_window_gui)
-        self.auto_open_logs_check = QCheckBox("项目运行时自动打开对应实时日志列")
-        self.auto_open_logs_check.toggled.connect(self._save_window_gui)
-        for chk in (
-            self.minimize_to_tray_check,
-            self.autostart_chain_check,
-            self.widget_check,
-            self.auto_open_logs_check,
+        r_tray, self.minimize_to_tray_check = _toggle_row(
+            "关闭窗口时最小化到系统托盘",
+            "点击右上角关闭按钮时不退出后台挂机任务",
+        )
+        r_auto, self.autostart_chain_check = _toggle_row(
+            "启动后自动开始一键挂机",
+            "程序打开后自动按运行顺序依次执行已启用任务",
+        )
+        r_wid, self.widget_check = _toggle_row(
+            "显示桌面悬浮小组件",
+            "在桌面角落常驻精简的运行进度与控制条",
+        )
+        r_log, self.auto_open_logs_check = _toggle_row(
+            "项目运行时自动打开日志列",
+            "总览页自动为运行中的项目分栏展示实时输出",
+        )
+        for row_w, sw in (
+            (r_tray, self.minimize_to_tray_check),
+            (r_auto, self.autostart_chain_check),
+            (r_wid, self.widget_check),
+            (r_log, self.auto_open_logs_check),
         ):
-            self.window_card.body.addWidget(chk)
+            sw.toggled.connect(self._save_window_gui)
+            self.window_card.body.addWidget(row_w)
 
-        win_btn_row = QHBoxLayout()
-        win_btn_row.setSpacing(8)
+        win_sep = QFrame()
+        win_sep.setFrameShape(QFrame.HLine)
+        win_sep.setObjectName("sectionDivider")
+        self.window_card.body.addWidget(win_sep)
+
         self.reset_win_btn = AnimatedButton("重置窗口默认尺寸", variant="mini")
         self.reset_win_btn.clicked.connect(self.reset_window_size_requested.emit)
-        win_btn_row.addWidget(self.reset_win_btn)
-        win_btn_row.addStretch(1)
-        self.window_card.body.addLayout(win_btn_row)
+        self.window_card.body.addWidget(
+            _setting_row("窗口尺寸", "恢复主窗口为推荐的默认宽高与居中位置", self.reset_win_btn)
+        )
         gen.addWidget(self.window_card)
 
         self.autostart_card = _SectionCard(
             "开机启动",
-            "写当前用户注册表 Run 键（HKCU），不需要管理员权限；关闭开关即删除该项。",
+            "随 Windows 当前用户登录自动启动，无需管理员权限。",
         )
-        auto_row = QHBoxLayout()
-        auto_row.setSpacing(8)
-        self.autostart_check = QCheckBox("开机启动")
+        r_boot, self.autostart_check = _toggle_row(
+            "开机自动启动",
+            "关闭后将自动移除当前用户的开机启动项",
+        )
         self.autostart_check.toggled.connect(self._save_autostart)
+        self.autostart_card.body.addWidget(r_boot)
+
         self.autostart_mode = QComboBox()
         for value, label in AUTOSTART_MODES:
             self.autostart_mode.addItem(label, value)
         self.autostart_mode.currentIndexChanged.connect(self._save_autostart)
-        auto_row.addWidget(self.autostart_check)
-        auto_row.addWidget(self.autostart_mode)
-        auto_row.addStretch(1)
-        self.autostart_card.body.addLayout(auto_row)
+        self._autostart_mode_wrap = _setting_row(
+            "启动方式",
+            "选择开机启动时的窗口形态与权限级别",
+            self.autostart_mode,
+        )
+        self._autostart_mode_wrap.hide()
+        self.autostart_card.body.addWidget(self._autostart_mode_wrap)
+
         self.autostart_hint = QLabel("")
         self.autostart_hint.setObjectName("hintLabel")
         self.autostart_hint.setWordWrap(True)
         self.autostart_card.body.addWidget(self.autostart_hint)
         gen.addWidget(self.autostart_card)
         gen.addStretch(1)
-        return (bg_row, auto_row)
+        return (bg_row,)
 
     def _build_run_tab(self, auto_tab):
         # 2. 运行（定时、空闲、任务链、结束后操作、运行前更新）
@@ -367,17 +399,18 @@ class SettingsPage(QWidget):
             "定时启动",
             "到达设定时间且星期匹配时自动触发「一键挂机」，同一天只触发一次。",
         )
+        r_sched, self.sched_enabled_check = _toggle_row("启用定时启动", "在指定时间自动开始挂机任务链")
+        self.sched_enabled_check.toggled.connect(self._save_schedule)
+        self.schedule_card.body.addWidget(r_sched)
+
         sched_row = QHBoxLayout()
         sched_row.setSpacing(10)
-        self.sched_enabled_check = QCheckBox("启用定时启动")
-        self.sched_enabled_check.toggled.connect(self._save_schedule)
         self.sched_time_edit = QTimeEdit()
         self.sched_time_edit.setDisplayFormat("HH:mm")
         self.sched_time_edit.timeChanged.connect(
             lambda _t: self._queue_save("schedule", self._save_schedule)
         )
-        sched_row.addWidget(self.sched_enabled_check)
-        sched_row.addWidget(QLabel("触发时间:"))
+        sched_row.addWidget(QLabel("触发时间"))
         sched_row.addWidget(self.sched_time_edit)
         sched_row.addStretch(1)
         self.schedule_card.body.addLayout(sched_row)
@@ -398,10 +431,12 @@ class SettingsPage(QWidget):
             "空闲自动挂机",
             "电脑连续无鼠标/键盘输入达到设定分钟数后，弹出提示框；倒计时结束仍未选择则自动运行全部任务。",
         )
+        r_idle, self.idle_check = _toggle_row("启用空闲自动挂机", "检测键鼠空闲并在倒计时后自动启动任务链")
+        self.idle_check.toggled.connect(self._save_idle)
+        self.idle_card.body.addWidget(r_idle)
+
         idle_row = QHBoxLayout()
         idle_row.setSpacing(8)
-        self.idle_check = QCheckBox("启用")
-        self.idle_check.toggled.connect(self._save_idle)
         self.idle_minutes = QSpinBox()
         self.idle_minutes.setRange(1, 1440)
         self.idle_minutes.setSuffix(" 分钟无操作后提示")
@@ -414,16 +449,15 @@ class SettingsPage(QWidget):
         self.idle_cooldown.setRange(0, 1440)
         self.idle_cooldown.setSuffix(" 分钟冷却")
         self.idle_cooldown.valueChanged.connect(lambda _v: self._queue_save("idle", self._save_idle))
-        idle_row.addWidget(self.idle_check)
         idle_row.addWidget(self.idle_minutes)
         idle_row.addWidget(self.idle_prompt)
         idle_row.addWidget(self.idle_cooldown)
         idle_row.addStretch(1)
         self.idle_card.body.addLayout(idle_row)
 
-        self.idle_skip_check = QCheckBox("今天已正常完成则不再自动执行")
+        r_skip, self.idle_skip_check = _toggle_row("今天已正常完成则不再自动执行", "避免同一天内重复触发空闲挂机")
         self.idle_skip_check.toggled.connect(self._save_idle)
-        self.idle_card.body.addWidget(self.idle_skip_check)
+        self.idle_card.body.addWidget(r_skip)
 
         self.idle_hint = QLabel("")
         self.idle_hint.setObjectName("hintLabel")
@@ -445,12 +479,16 @@ class SettingsPage(QWidget):
             "任务链容错与全局超时",
             "控制单个任务失败后是否继续执行后续任务、是否在本轮结尾重试以及全局无输出卡死超时。",
         )
-        self.chain_continue_check = QCheckBox("单个任务失败后继续运行后续任务 (continue_on_failure)")
+        r_cont, self.chain_continue_check = _toggle_row(
+            "单个任务失败后继续运行后续任务", "对应配置项 continue_on_failure"
+        )
         self.chain_continue_check.toggled.connect(self._save_chain_policy)
-        self.chain_retry_end_check = QCheckBox("所有任务走完后重试本轮失败的任务 (retry_failed_at_end)")
+        r_retry, self.chain_retry_end_check = _toggle_row(
+            "所有任务走完后重试本轮失败的任务", "对应配置项 retry_failed_at_end"
+        )
         self.chain_retry_end_check.toggled.connect(self._save_chain_policy)
-        self.chain_card.body.addWidget(self.chain_continue_check)
-        self.chain_card.body.addWidget(self.chain_retry_end_check)
+        self.chain_card.body.addWidget(r_cont)
+        self.chain_card.body.addWidget(r_retry)
 
         chain_row = QHBoxLayout()
         chain_row.setSpacing(10)
@@ -502,21 +540,18 @@ class SettingsPage(QWidget):
             "运行前与启动更新",
             "控制启动 Game-AFK-OneDragon 时或每次运行前是否自动拉取项目代码及检查 MuMu 更新。",
         )
-        self.pre_run_enabled_check = QCheckBox("任务链开始前执行运行前更新 (pre_run.enabled)")
-        self.pre_run_enabled_check.toggled.connect(self._save_pre_run)
-        self.pre_run_startup_check = QCheckBox("程序启动后在后台更新全部已启用项目 (at_startup)")
-        self.pre_run_startup_check.toggled.connect(self._save_pre_run)
-        self.pre_run_projects_check = QCheckBox("更新挂机项目仓库与依赖 (update_projects)")
-        self.pre_run_projects_check.toggled.connect(self._save_pre_run)
-        self.pre_run_emulator_check = QCheckBox("更新 MuMu 模拟器 (update_emulator)")
-        self.pre_run_emulator_check.toggled.connect(self._save_pre_run)
-        for chk in (
-            self.pre_run_enabled_check,
-            self.pre_run_startup_check,
-            self.pre_run_projects_check,
-            self.pre_run_emulator_check,
+        r_pre1, self.pre_run_enabled_check = _toggle_row("任务链开始前执行运行前更新", "对应配置项 pre_run.enabled")
+        r_pre2, self.pre_run_startup_check = _toggle_row("程序启动后后台更新已启用项目", "对应配置项 pre_run.at_startup")
+        r_pre3, self.pre_run_projects_check = _toggle_row("更新挂机项目仓库与依赖", "对应配置项 pre_run.update_projects")
+        r_pre4, self.pre_run_emulator_check = _toggle_row("更新 MuMu 模拟器", "对应配置项 pre_run.update_emulator")
+        for row_w, sw in (
+            (r_pre1, self.pre_run_enabled_check),
+            (r_pre2, self.pre_run_startup_check),
+            (r_pre3, self.pre_run_projects_check),
+            (r_pre4, self.pre_run_emulator_check),
         ):
-            self.pre_run_card.body.addWidget(chk)
+            sw.toggled.connect(self._save_pre_run)
+            self.pre_run_card.body.addWidget(row_w)
 
         conc_row = QHBoxLayout()
         conc_row.setSpacing(8)
@@ -616,12 +651,14 @@ class SettingsPage(QWidget):
             "自动修复引擎",
             "挂机项目识别到已知错误特征时，按 repair_rules.yaml 自动执行修复与重跑。",
         )
-        self.repair_enabled_check = QCheckBox("启用自动修复")
+        r_rep1, self.repair_enabled_check = _toggle_row("启用自动修复", "匹配错误规则后自动执行修复动作")
         self.repair_enabled_check.toggled.connect(self._save_repair)
-        self.repair_unsafe_check = QCheckBox("允许自动执行非安全修复步骤 (auto_unsafe，如清理缓存/重建环境)")
+        r_rep2, self.repair_unsafe_check = _toggle_row(
+            "允许自动执行非安全修复步骤", "包含清理缓存或重建虚拟环境等操作（auto_unsafe）"
+        )
         self.repair_unsafe_check.toggled.connect(self._save_repair)
-        self.repair_card.body.addWidget(self.repair_enabled_check)
-        self.repair_card.body.addWidget(self.repair_unsafe_check)
+        self.repair_card.body.addWidget(r_rep1)
+        self.repair_card.body.addWidget(r_rep2)
 
         repair_row = QHBoxLayout()
         repair_row.setSpacing(8)
@@ -713,9 +750,9 @@ class SettingsPage(QWidget):
             "日志与错误报告自动清理",
             "启动 Game-AFK-OneDragon 时自动清理超过保留天数的项目运行日志与错误报告，并控制 events.jsonl 最大体积。",
         )
-        self.hk_enabled_check = QCheckBox("启用启动自动清理")
+        r_hk, self.hk_enabled_check = _toggle_row("启用启动自动清理", "按下方保留周期自动清理旧日志与报告")
         self.hk_enabled_check.toggled.connect(self._save_housekeeping)
-        self.housekeeping_card.body.addWidget(self.hk_enabled_check)
+        self.housekeeping_card.body.addWidget(r_hk)
 
         hk_row = QHBoxLayout()
         hk_row.setSpacing(8)
@@ -1026,7 +1063,7 @@ class SettingsPage(QWidget):
             "emulator": "refresh",
             "logs": "file",
             "other": "shield",
-            "advanced": "tools",
+            "advanced": "terminal",
             "about": "info",
         }
         col = themes.icon_color(theme, subtle=True)
@@ -1039,6 +1076,9 @@ class SettingsPage(QWidget):
             if edit is not None:
                 edit.setFont(mono)
         self._refresh_about_logo()
+        for sw in self.findChildren(ToggleSwitch):
+            sw._update_fixed_size()
+            sw.update()
         for btn in self.findChildren(AnimatedButton):
             btn.set_variant(btn.variant_name)
 
@@ -1191,22 +1231,14 @@ class SettingsPage(QWidget):
             settings = config.settings()
         gui_cfg = settings.get("gui") or {}
         theme = themes.normalize_theme(gui_cfg.get("theme"))
-        idx = self.theme_combo.findData(theme)
-        if idx < 0:
-            idx = self.theme_combo.findData(themes.DEFAULT_THEME)
-        self.theme_combo.blockSignals(True)
-        self.theme_combo.setCurrentIndex(max(0, idx))
-        self.theme_combo.blockSignals(False)
+        self.theme_seg.setValue(theme if theme in ("dark", "light") else themes.DEFAULT_THEME)
 
         ui_scale = normalize_ui_scale(gui_cfg.get("ui_scale", 1.0))
-        best_idx = min(
-            range(self.ui_scale_combo.count()),
-            key=lambda i: abs(float(self.ui_scale_combo.itemData(i)) - ui_scale),
+        nearest = min(
+            (val for val, _lbl in UI_SCALE_SEGMENTS),
+            key=lambda v: abs(v - ui_scale),
         )
-        self.ui_scale_combo.blockSignals(True)
-        self.ui_scale_combo.setCurrentIndex(best_idx)
-        self.ui_scale_combo.blockSignals(False)
-        self._sync_scale_step_buttons()
+        self.ui_scale_seg.setValue(nearest)
 
         self.bg_edit.setText(str(gui_cfg.get("background_image") or ""))
         opacity = _as_int(gui_cfg.get("background_opacity", 100), 100, 0, 100, what="gui.background_opacity")
@@ -1214,24 +1246,13 @@ class SettingsPage(QWidget):
         self.bg_opacity.setValue(opacity)
         self.bg_opacity.blockSignals(False)
 
-    def _sync_scale_step_buttons(self):
-        idx = self.ui_scale_combo.currentIndex()
-        self.ui_scale_minus_btn.setEnabled(idx > 0)
-        self.ui_scale_plus_btn.setEnabled(idx < self.ui_scale_combo.count() - 1)
-
-    def _step_ui_scale(self, delta):
-        idx = max(0, min(self.ui_scale_combo.count() - 1, self.ui_scale_combo.currentIndex() + int(delta)))
-        if idx != self.ui_scale_combo.currentIndex():
-            self.ui_scale_combo.setCurrentIndex(idx)
-
     def _save_appearance(self, *_):
         if self._loading:
             return
-        theme = str(self.theme_combo.currentData() or themes.DEFAULT_THEME)
-        ui_scale = normalize_ui_scale(self.ui_scale_combo.currentData())
+        theme = str(self.theme_seg.value() or themes.DEFAULT_THEME)
+        ui_scale = normalize_ui_scale(self.ui_scale_seg.value())
         image = self.bg_edit.text().strip()
         opacity = int(self.bg_opacity.value())
-        self._sync_scale_step_buttons()
 
         def mutate(settings):
             gui_cfg = settings.setdefault("gui", {})
@@ -1624,15 +1645,22 @@ class SettingsPage(QWidget):
     def _refresh_autostart_hint(self, info=None):
         if info is None:
             info = autostart.status()
+        enabled = bool(info.get("enabled")) and bool(info.get("supported"))
+        self._autostart_mode_wrap.setVisible(bool(self.autostart_check.isChecked()))
+        run_key = str(info.get("run_key") or "")
+        cmd = str(info.get("command") or "")
         if not info.get("supported"):
-            self.autostart_hint.setText("当前系统不支持写入注册表自启项。")
+            self.autostart_hint.setText("当前系统不支持写入开机启动项")
+            self.autostart_hint.setToolTip("")
             return
-        if info.get("enabled"):
-            self.autostart_hint.setText(
-                "已注册：{0}\n{1}".format(info.get("command", ""), info.get("run_key", ""))
-            )
+        if enabled:
+            mode = str(info.get("mode") or self.autostart_mode.currentData() or autostart.MODE_TRAY)
+            mode_lbl = autostart.MODE_LABELS.get(mode, mode)
+            self.autostart_hint.setText("状态：已启用（{0}）".format(mode_lbl))
+            self.autostart_hint.setToolTip("注册表位置：{0}\n启动命令：{1}".format(run_key, cmd))
         else:
-            self.autostart_hint.setText("当前未注册开机启动（{0}）。".format(info.get("run_key", "")))
+            self.autostart_hint.setText("状态：未启用")
+            self.autostart_hint.setToolTip("启用后将写入注册表：{0}".format(run_key) if run_key else "")
 
     def reload_from_disk(self):
         """只读一次 settings.yaml 刷新全部分组控件。"""

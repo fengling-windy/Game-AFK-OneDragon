@@ -11,7 +11,7 @@ from gui import themes
 
 APP_QSS_TEMPLATE = """
 * {
-    font-family: "Inter", "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-family: "Segoe UI Variable", "Segoe UI Variable Display", "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
     font-size: 13px;
     font-weight: 500;
     outline: none;
@@ -38,6 +38,14 @@ QFrame#toolbarDivider {
     background: $border;
     min-width: 1px;
     max-width: 1px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}
+QFrame#sectionDivider {
+    background: $border;
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
     margin-top: 4px;
     margin-bottom: 4px;
 }
@@ -332,10 +340,10 @@ QCheckBox {
     spacing: 6px;
 }
 QCheckBox::indicator {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     border-radius: 4px;
-    border: 1px solid $input_border_hover;
+    border: 1.5px solid $input_border_hover;
     background: $input_bg;
 }
 QCheckBox::indicator:hover {
@@ -350,6 +358,85 @@ QPushButton[kbFocus="true"], QComboBox[kbFocus="true"] {
 QCheckBox::indicator:checked {
     background: $accent;
     border-color: $accent;
+    image: url("__ASSET_DIR__/check.svg");
+}
+QProgressBar#stageProgress {
+    background: $overlay_subtle;
+    border: none;
+    border-radius: 2px;
+}
+QProgressBar#stageProgress::chunk {
+    background: $accent;
+    border-radius: 2px;
+}
+QFrame#parallelGroup {
+    background: $overlay_subtle;
+    border: 1px dashed $control_border;
+    border-radius: 10px;
+}
+QPushButton#iconBtn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+}
+QPushButton#iconBtn:hover {
+    background: $overlay_hover;
+    border-color: $control_border;
+}
+QPushButton#iconBtn:pressed {
+    background: $control_bg_press;
+}
+QPushButton#iconBtn[active="true"] {
+    background: $nav_checked_bg;
+    border-color: $accent;
+    color: $accent;
+}
+QPushButton#ghostBtn {
+    background: transparent;
+    color: $text_muted;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton#ghostBtn:hover {
+    background: $overlay_hover;
+    color: $text_strong;
+}
+QFrame#dangerCard {
+    background: $card;
+    border: 1px solid $danger_border;
+    border-radius: 10px;
+}
+QLabel#monoMeta {
+    font-family: "Cascadia Mono", "Consolas", "Segoe UI Variable", "Microsoft YaHei UI", monospace;
+    font-size: 12px;
+    color: $text_muted;
+}
+QFrame#segmentedWrap {
+    background: $input_bg;
+    border: 1px solid $control_border;
+    border-radius: 6px;
+    padding: 2px;
+}
+QPushButton#segmentedBtn {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: $text_muted;
+}
+QPushButton#segmentedBtn:hover {
+    color: $text_strong;
+    background: $overlay_subtle;
+}
+QPushButton#segmentedBtn:checked {
+    background: $accent;
+    color: $on_accent;
 }
 QSplitter::handle {
     background: transparent;
@@ -364,12 +451,9 @@ QSplitter::handle:horizontal:hover {
     border-radius: 3px;
 }
 /* 顶部子导航条（项目配置 / 设置共用）：独立圆角方框间隔 + 可拖动重排 */
-QScrollArea#navScroll, QScrollArea#subNavScroll {
+QScrollArea, QScrollArea > QWidget > QWidget, QScrollArea#navScroll, QScrollArea#subNavScroll, QWidget#navList, QWidget#subNavHolder {
     background: transparent;
     border: none;
-}
-QWidget#subNavHolder {
-    background: transparent;
 }
 QFrame#subNavBar {
     background: $panel;
@@ -560,7 +644,7 @@ QWidget#sidebar {
     border-right: 1px solid $border;
 }
 QLabel#navBrand {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     letter-spacing: -0.2px;
     color: $text_strong;
@@ -711,9 +795,15 @@ QSpinBox::down-arrow, QTimeEdit::down-arrow {
 """
 
 
-# 箭头图标目录。QSS 的 url() 用绝对路径最稳（相对路径依赖进程工作目录），
+# 箭头/对勾图标目录。QSS 的 url() 用绝对路径最稳（相对路径依赖进程工作目录），
 # 且必须 as_posix：Windows 反斜杠在 QSS 里会被当成转义符。
-ASSET_DIR = (Path(__file__).resolve().parents[1] / "assets").as_posix()
+import sys as _sys
+_meipass = getattr(_sys, "_MEIPASS", None)
+ASSET_DIR = (
+    (Path(_meipass) / "gui" / "assets").as_posix()
+    if _meipass and (Path(_meipass) / "gui" / "assets").is_dir()
+    else (Path(__file__).resolve().parents[1] / "assets").as_posix()
+)
 
 # 按主题名缓存编译后的 QSS 字符串：避免切换主题或重复查询时对 40+ 个设计令牌
 # 反复排序并全量扫描 400 行模板。

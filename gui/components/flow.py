@@ -417,8 +417,7 @@ class FlowLayout(QLayout):
 
             for c_idx, col in enumerate(row_cols):
                 x = effective.x() + offset + c_idx * (cell + self._h_spacing)
-                col_h = col_heights[c_idx]
-                card_y = y_rel + max(0.0, (row_h - col_h) * 0.5)
+                card_y = y_rel
                 for idx, item, _w, h in col:
                     placed_by_vis[idx] = (item, x, card_y, cell, h)
                     card_y += h + self._v_spacing
@@ -808,24 +807,22 @@ class ParallelLinks(QWidget):
             self._draw_step_arrows(painter)
 
     def _draw_parallel_group(self, painter, rects, is_active):
-        """用柔和的圆角分组外框包住同一并行组卡片，替代旧版竖向蓝色连接线。"""
+        """用柔和的圆角分组外框包住同一并行组卡片，并在左上角标注「并行」标签。"""
         left = min(r.left() for r in rects)
         top = min(r.top() for r in rects)
         right = max(r.right() for r in rects)
         bottom = max(r.bottom() for r in rects)
-        pad = 6.0
+        pad = 7.0
         box = QRectF(left - pad, top - pad, (right - left) + pad * 2, (bottom - top) + pad * 2)
 
         color = QColor(self._color)
         dark = current_theme() == "dark"
-        # 柔和底色填充
         fill = QColor(color)
         fill.setAlpha((26 if is_active else 16) if dark else (20 if is_active else 11))
         painter.setPen(Qt.NoPen)
         painter.setBrush(fill)
-        painter.drawRoundedRect(box, 14.0, 14.0)
+        painter.drawRoundedRect(box, 12.0, 12.0)
 
-        # 精致边框：并行运行中为实线微光，平时为柔和虚线
         border = QColor(color)
         border.setAlpha((175 if is_active else 95) if dark else (150 if is_active else 85))
         pen = QPen(border, 1.5 if is_active else 1.2)
@@ -835,7 +832,26 @@ class ParallelLinks(QWidget):
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(box, 14.0, 14.0)
+        painter.drawRoundedRect(box, 12.0, 12.0)
+
+        # 左上角小「并行」角标
+        badge_font = painter.font()
+        badge_font.setPixelSize(10)
+        badge_font.setBold(True)
+        painter.setFont(badge_font)
+        label = "并行"
+        fm = painter.fontMetrics()
+        bw = fm.horizontalAdvance(label) + 12.0
+        bh = 16.0
+        badge_rect = QRectF(box.left() + 10.0, box.top() - bh * 0.5, bw, bh)
+        tok = themes.resolve(current_theme())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(tok["panel"]))
+        painter.drawRoundedRect(badge_rect, 8.0, 8.0)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(badge_rect, 8.0, 8.0)
+        painter.setPen(color)
+        painter.drawText(badge_rect, int(Qt.AlignCenter), label)
 
     def _draw_arrowhead(self, painter, tip, ux, uy, color, size=7.5):
         """沿单位方向 (ux, uy) 在 tip 处画一个紧凑清晰的实心箭头。"""
@@ -919,25 +935,15 @@ class ParallelLinks(QWidget):
                     painter.setBrush(arrow_col)
                     painter.drawEllipse(hub, 2.5, 2.5)
             else:
-                # 折行衔接：从前一步右缘绕到下一行首卡左缘
-                src = prev_rects[-1]
+                # 折行时不画跨画布斜向虚线，改为下一行首卡左侧的短导入箭头，保持网格清爽
                 dst = next_rects[0]
-                start = QPointF(src.right() + 4.0, src.center().y())
                 end = QPointF(dst.left() - 5.0, dst.center().y())
-                mid_y = (src.bottom() + dst.top()) * 0.5
-                path = QPainterPath(start)
-                path.cubicTo(
-                    QPointF(start.x() + 22.0, start.y()),
-                    QPointF(start.x() + 22.0, mid_y),
-                    QPointF((start.x() + end.x()) * 0.5, mid_y),
-                )
-                path.cubicTo(
-                    QPointF(end.x() - 26.0, mid_y),
-                    QPointF(end.x() - 26.0, end.y()),
-                    end,
-                )
-                self._stroke_arrow_path(painter, path, arrow_col, glow_col, dashed=True)
-                self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col)
+                start = QPointF(max(4.0, end.x() - 16.0), end.y())
+                if end.x() - start.x() >= 6.0:
+                    path = QPainterPath(start)
+                    path.lineTo(end)
+                    self._stroke_arrow_path(painter, path, arrow_col, glow_col, dashed=True)
+                    self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col, size=6.5)
 
     def _stroke_arrow_path(self, painter, path, arrow_col, glow_col, dashed=False):
         painter.setBrush(Qt.NoBrush)

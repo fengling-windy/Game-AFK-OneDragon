@@ -4,12 +4,15 @@
 """
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -120,22 +123,29 @@ class ProjectCard(HoverGlowCard):
         self.setObjectName("card")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 11, 14, 11)
-        layout.setSpacing(7)
+        outer_h = QHBoxLayout(self)
+        outer_h.setContentsMargins(0, 0, 0, 0)
+        outer_h.setSpacing(0)
 
+        # 左侧 3px 竖向品牌强调条（与导航栏/项目配置页统一视觉语言）
         accent = AccentBar(color, radius=1.5, parent=self)
-        accent.setFixedHeight(scaled_px(3, minimum=2))
-        layout.addWidget(accent)
+        accent.setFixedWidth(scaled_px(3, minimum=3))
+        accent.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        accent_wrap = QVBoxLayout()
+        accent_wrap.setContentsMargins(0, 10, 0, 10)
+        accent_wrap.addWidget(accent)
+        outer_h.addLayout(accent_wrap)
         self.accent = accent
 
+        layout = QVBoxLayout()
+        layout.setContentsMargins(12, 11, 12, 11)
+        layout.setSpacing(8)
+        outer_h.addLayout(layout, 1)
+
         head = QHBoxLayout()
-        head.setSpacing(8)
+        head.setSpacing(6)
         display_name = str(spec.get("display_name", key))
         short_name = project_ops.project_nav_name(self.base_project, spec)
-        # 用 ElidedLabel 而不是 QLabel：QLabel 的 minimumSizeHint 等于整段文字宽度，
-        # 注册表里写个长 display_name（实测 128 字 → 1232px）会把项目卡和整个窗口
-        # 的最小宽度一起顶出去。
         self.name_label = ElidedLabel(short_name, min_width=72)
         self.name_label.setObjectName("cardName")
         if display_name != self.name_label.text():
@@ -149,36 +159,37 @@ class ProjectCard(HoverGlowCard):
             pill.setToolTip("同一项目的第 {0} 个配置任务（任务 ID: {1}）".format(suffix.lstrip("#"), self.key))
             head.addWidget(pill)
             self.instance_pill = pill
-        # 整张卡片空白或非交互子控件均可直接拖起排序
         self.setCursor(Qt.OpenHandCursor)
-        # 用语义状态胶囊替代左上角指示灯，置于标题行右侧
+
+        # 无框色点状态指示（去重胶囊套卡片的臃肿感）
         self._status_text = "等待"
         self._status_color = _theme_status_colors()["pending"]
-        self.status_pill = AnimatedPill(self._status_text, self._status_color, parent=self)
+        self.status_pill = AnimatedPill(
+            self._status_text, self._status_color, badge_style="dot", parent=self
+        )
         self.status_label = self.status_pill
         head.addWidget(self.status_pill)
-        # 删除任务卡
-        self.close_btn = AnimatedButton("", variant="mini")
-        self.close_btn.setObjectName("cardClose")
-        self.close_btn.setIcon(icons.make("close", themes.icon_color(current_theme(), subtle=True), 12))
-        self.close_btn.setFixedSize(scaled_px(22, minimum=18), scaled_px(22, minimum=18))
-        self.close_btn.setToolTip("从运行顺序中移除此任务")
-        self.close_btn.clicked.connect(lambda: self.on_remove(self.key) if self.on_remove else None)
-        head.addWidget(self.close_btn)
+
+        # 右上角 ⋯ 菜单按钮（收纳 界面 / 日志 / 并行 / 移除）
+        self.more_btn = QPushButton("")
+        self.more_btn.setObjectName("iconBtn")
+        self.more_btn.setCursor(Qt.PointingHandCursor)
+        self.more_btn.setToolTip("更多操作（界面 / 日志 / 并行 / 移除）")
+        self.more_btn.clicked.connect(self._open_more_menu)
+        self.close_btn = self.more_btn
+        head.addWidget(self.more_btn)
         layout.addLayout(head)
 
-        # 详情与尝试次数并排同行，卡片更紧凑
+        # 详情与尝试次数并排同行
         detail_row = QHBoxLayout()
         detail_row.setContentsMargins(0, 0, 0, 0)
         detail_row.setSpacing(8)
-        self.detail_label = QLabel("未运行")
+        self.detail_label = ElidedLabel("未运行", min_width=60)
         self.detail_label.setObjectName("cardDetail")
-        self.detail_label.setWordWrap(True)
-        self.detail_label.setMinimumHeight(scaled_px(24, minimum=20))
         self.attempt_label = QLabel("")
         self.attempt_label.setObjectName("cardAttempt")
         detail_row.addWidget(self.detail_label, 1)
-        detail_row.addWidget(self.attempt_label, 0, Qt.AlignTop)
+        detail_row.addWidget(self.attempt_label, 0, Qt.AlignVCenter)
         layout.addLayout(detail_row)
 
         # 配置文件 / 实例选择行
@@ -195,13 +206,14 @@ class ProjectCard(HoverGlowCard):
         layout.addLayout(cfg_row)
         self.set_config_options(config_options or [], current_config)
 
+        # 底部仅保留 1 个动态主操作按钮（未运行时「启动」，运行中切换为「停止」）+ 并行状态徽章
         buttons = QHBoxLayout()
-        buttons.setSpacing(5)
-        self.gui_btn = AnimatedButton("界面", variant="mini", parent=self)
-        self.start_btn = AnimatedButton("启动", variant="mini", parent=self)
-        self.stop_btn = AnimatedButton("停止", variant="mini", parent=self)
-        self.logs_btn = AnimatedButton("日志", variant="mini", parent=self)
-        # 并行：点一次进入「待配对」，再点相邻的另一张卡就组成一组
+        buttons.setSpacing(6)
+        self.action_btn = AnimatedButton("启动", variant="mini", parent=self)
+        self.action_btn.clicked.connect(self._on_primary_action)
+        self.start_btn = self.action_btn
+        self.stop_btn = self.action_btn
+
         self.parallel_btn = AnimatedButton("并行", variant="parallel", parent=self)
         self.parallel_btn.setObjectName("parallel")
         self.parallel_btn.setCheckable(True)
@@ -209,29 +221,63 @@ class ProjectCard(HoverGlowCard):
         self.parallel_btn.clicked.connect(
             lambda: self.on_parallel(self.key) if self.on_parallel else None
         )
-        # 点击时再看一眼 self.on_gui：注册表里的 gui 段可能在运行中被改掉，
-        # apply_spec 会把 on_gui 置空，这里不能把回调固定死在构造时的值上。
-        def _gui_clicked():
-            if self.on_gui is None:
-                return
-            # 防抖：点击后短暂禁用，避免双击拉起两个实例
-            self.gui_btn.setEnabled(False)
-            self.on_gui(self.key)
-            QTimer.singleShot(1500, self.gui_btn, lambda: self.gui_btn.setEnabled(True))
+        self.parallel_btn.hide()
 
-        self.gui_btn.clicked.connect(_gui_clicked)
-        self.start_btn.clicked.connect(lambda: self.on_start(self.key))
-        self.stop_btn.clicked.connect(lambda: self.on_stop(self.key))
-        self.logs_btn.clicked.connect(lambda: self.on_logs(self.key))
-        buttons.addWidget(self.gui_btn)
-        buttons.addWidget(self.start_btn)
-        buttons.addWidget(self.stop_btn)
-        buttons.addWidget(self.logs_btn)
+        self._gui_cooldown = False
+        buttons.addWidget(self.action_btn)
         buttons.addStretch(1)
         buttons.addWidget(self.parallel_btn)
         layout.addLayout(buttons)
-        self.gui_btn.setVisible(self.on_gui is not None)
+        self._refresh_more_icon()
         self._apply_enabled()
+
+    def _refresh_more_icon(self):
+        btn_sz = scaled_px(24, minimum=20)
+        ic_sz = scaled_px(14, minimum=12)
+        self.more_btn.setFixedSize(btn_sz, btn_sz)
+        self.more_btn.setIcon(icons.make("more", themes.icon_color(current_theme(), subtle=True), ic_sz))
+        self.more_btn.setIconSize(QSize(ic_sz, ic_sz))
+
+    def _on_primary_action(self):
+        if getattr(self, "_busy", False):
+            if self.on_stop:
+                self.on_stop(self.key)
+        else:
+            if self.on_start:
+                self.on_start(self.key)
+
+    def _trigger_gui(self):
+        if self.on_gui is None or self._gui_cooldown:
+            return
+        self._gui_cooldown = True
+        self.on_gui(self.key)
+        QTimer.singleShot(1500, self, lambda: setattr(self, "_gui_cooldown", False))
+
+    def _open_more_menu(self):
+        menu = QMenu(self)
+        if self.on_gui is not None:
+            act_gui = QAction("打开项目界面", menu)
+            act_gui.triggered.connect(self._trigger_gui)
+            menu.addAction(act_gui)
+        act_logs = QAction("查看此任务日志", menu)
+        act_logs.triggered.connect(lambda: self.on_logs(self.key) if self.on_logs else None)
+        menu.addAction(act_logs)
+        if self.on_parallel is not None and self.is_enabled():
+            if self._parallel:
+                par_text = "取消并行"
+            elif self._parallel_pending:
+                par_text = "取消并行配对"
+            else:
+                par_text = "与相邻任务并行"
+            act_par = QAction(par_text, menu)
+            act_par.triggered.connect(lambda: self.on_parallel(self.key))
+            menu.addAction(act_par)
+        if self.on_remove is not None:
+            menu.addSeparator()
+            act_rm = QAction("从运行顺序移除", menu)
+            act_rm.triggered.connect(lambda: self.on_remove(self.key))
+            menu.addAction(act_rm)
+        menu.exec(self.more_btn.mapToGlobal(self.more_btn.rect().bottomLeft()))
 
     # -- 启用状态 -----------------------------------------------------------
     @staticmethod
@@ -297,31 +343,27 @@ class ProjectCard(HoverGlowCard):
     def is_enabled(self):
         return bool(getattr(self, "_enabled", True))
 
-    # -- 启动 / 停止按钮 -----------------------------------------------------
+    # -- 启动 / 停止动态单按钮 ------------------------------------------------
     def _apply_buttons(self, busy=None):
-        """按「这个项目现在有没有在跑」调整启动/停止两个按钮（仅状态变化时写控件）。"""
+        """未运行时显示「启动」，运行中切换为红色「停止」，不显示无意义的禁用停止按钮。"""
         if busy is None:
             busy = bool(getattr(self, "_busy", False))
         self._busy = bool(busy)
         enabled = self.is_enabled()
-        self._set_enabled_if_changed(self.start_btn, enabled and not busy)
-        self._set_enabled_if_changed(self.stop_btn, busy)
-        if not enabled:
-            self._set_tooltip_if_changed(
-                self.stop_btn,
-                "停止这个项目（会连同它的子进程一起结束）" if busy else "",
-            )
-        elif busy:
-            self._set_tooltip_if_changed(
-                self.start_btn, "这个项目已经在运行；要重跑请先「停止」"
-            )
-            self._set_tooltip_if_changed(
-                self.stop_btn, "停止这个项目（会连同它的子进程一起结束）"
-            )
+        if self._busy:
+            self._set_text_if_changed(self.action_btn, "停止")
+            if self.action_btn.variant_name != "danger":
+                self.action_btn.set_variant("danger")
+            self._set_enabled_if_changed(self.action_btn, True)
+            self._set_tooltip_if_changed(self.action_btn, "停止此任务（会连同子进程一起结束）")
         else:
-            self._set_tooltip_if_changed(self.start_btn, "")
+            self._set_text_if_changed(self.action_btn, "启动")
+            if self.action_btn.variant_name != "mini":
+                self.action_btn.set_variant("mini")
+            self._set_enabled_if_changed(self.action_btn, enabled)
             self._set_tooltip_if_changed(
-                self.stop_btn, "这个项目没在运行，没有可停止的东西"
+                self.action_btn,
+                "" if enabled else "项目已在注册表禁用，请到「项目配置」开启",
             )
 
     # -- 并行状态 -----------------------------------------------------------
@@ -333,11 +375,14 @@ class ProjectCard(HoverGlowCard):
         self.parallel_btn.setChecked(self._parallel or self._parallel_pending)
         self.parallel_btn.blockSignals(False)
         if self._parallel:
-            text, tip = "并行中", "已与相邻项目同时运行，再点一次取消"
+            text, tip = "并行中", "已与相邻项目同时运行，点击取消"
+            self.parallel_btn.show()
         elif self._parallel_pending:
-            text, tip = "待配对", "再点相邻的另一张卡的「并行」按钮即可组成一组"
+            text, tip = "待配对…", "请点击相邻卡片右上角「⋯ → 与相邻任务并行」完成配对，或点此取消"
+            self.parallel_btn.show()
         else:
-            text, tip = "并行", "与相邻的项目同时运行：两张相邻的卡各点一次"
+            text, tip = "并行", "与相邻的项目同时运行"
+            self.parallel_btn.hide()
         self.parallel_btn.setText(text)
         self.parallel_btn.setToolTip(tip)
 
@@ -416,25 +461,19 @@ class ProjectCard(HoverGlowCard):
         self.name_label.setToolTip(display_name if display_name != short else "")
         if on_gui is not _UNSET:
             self.on_gui = on_gui
-        self.gui_btn.setVisible(self.on_gui is not None)
         if color and color != self.color:
             self.color = color
             self.accent.set_color(color)
-        # enabled 也可能在注册表里被改（false → true），刷新时要跟着恢复/置灰
         self._apply_enabled()
 
     def refresh_theme(self, color, run=None):
         """就地换肤：不销毁重建 C++ 控件，直接刷新色条、位图图标、按钮变体与状态色。"""
-        theme = current_theme()
-        self.accent.setFixedHeight(scaled_px(3, minimum=2))
-        self.close_btn.setFixedSize(scaled_px(22, minimum=18), scaled_px(22, minimum=18))
+        self.accent.setFixedWidth(scaled_px(3, minimum=3))
+        self._refresh_more_icon()
         if color:
             self.color = color
             self.accent.set_color(color)
-        self.close_btn.setIcon(
-            icons.make("close", themes.icon_color(theme, subtle=True), 12)
-        )
-        for btn in (self.close_btn, self.gui_btn, self.start_btn, self.stop_btn, self.logs_btn, self.parallel_btn):
+        for btn in (self.action_btn, self.parallel_btn):
             btn.set_variant(btn.variant_name)
         self._state_sig = None
         self.update_state(run)

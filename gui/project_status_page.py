@@ -10,34 +10,41 @@ import subprocess
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from afk_core import config, project_ops
+from afk_core import config, doctor, project_ops
 from gui import icons, themes
 from gui.modern import (
     AccentBar,
     AnimatedButton,
+    AnimatedPill,
     ElidedLabel,
     HoverGlowCard,
     SubNavBar,
+    ToggleSwitch,
     current_theme,
     current_ui_scale,
     enable_smooth_scroll,
@@ -142,6 +149,23 @@ def _repo_url(repo):
     if text.startswith("http"):
         return text
     return "https://github.com/" + text.strip("/")
+
+
+def _friendly_version(raw):
+    """把 git describe 原串整理为简洁友好的版本展示文本（原串留在 tooltip）。"""
+    text = str(raw or "").strip()
+    if not text or text == "未知":
+        return "未知版本"
+    dirty = text.endswith("-dirty")
+    core = text[:-6] if dirty else text
+    m = re.match(r"^(.+)-(\d+)-g([0-9a-f]{5,})$", core, re.I)
+    if m:
+        tag = m.group(1)
+        ahead = int(m.group(2))
+        base = "{0} (+{1})".format(tag, ahead) if ahead > 0 else tag
+    else:
+        base = core
+    return "{0} · 有本地改动".format(base) if dirty else base
 
 
 def _format_launch_args(args):
@@ -472,6 +496,63 @@ class _MultiInstallDialog(QDialog):
             set_label_color(self.hint_label, themes.status_color(current_theme(), "failed"))
 
 
+class _InstallProjectDialog(QDialog):
+    """「+ 添加项目」选择器弹窗：替代顶部令人困惑的下拉框 + 再次安装按钮。"""
+
+    def __init__(self, registry, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("添加受支持项目")
+        self.setModal(True)
+        self.setMinimumWidth(scaled_px(440))
+        self.setMinimumHeight(scaled_px(320))
+        self._registry = registry or {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
+
+        intro = QLabel("选择要安装的受支持项目；已安装项目可再次安装独立副本。")
+        intro.setObjectName("hintLabel")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setSpacing(2)
+        for item in project_ops.SUPPORTED_PROJECTS:
+            k = item["key"]
+            short = str(item["display_name"]).split("（")[0]
+            cnt = project_ops.count_installed_copies(k, self._registry)
+            if cnt > 1:
+                suffix = "已安装 {0} 份 · 可再装副本".format(cnt)
+            elif cnt == 1:
+                suffix = "已安装 · 可再装副本"
+            else:
+                suffix = "未安装"
+            row = QListWidgetItem("{0}  ({1})   —   {2}".format(short, k, suffix))
+            row.setData(Qt.UserRole, k)
+            self.list_widget.addItem(row)
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
+        self.list_widget.itemDoubleClicked.connect(lambda *_: self.accept())
+        root.addWidget(self.list_widget, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.ok_btn = btns.button(QDialogButtonBox.Ok)
+        cancel_btn = btns.button(QDialogButtonBox.Cancel)
+        if self.ok_btn is not None:
+            self.ok_btn.setText("安装选中项目")
+            self.ok_btn.setObjectName("primary")
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        root.addWidget(btns)
+
+    def selected_key(self):
+        cur = self.list_widget.currentItem()
+        return str(cur.data(Qt.UserRole) or "") if cur is not None else ""
+
+
 class ProjectConfigPage(QWidget):
     """项目配置页：顶部项目标签栏 + 安装支持项目 + 详情操作与参数编辑。"""
 
@@ -500,6 +581,8 @@ class ProjectConfigPage(QWidget):
         self._current_key = ""
         self._op_busy = False
         self._loading_form = False
+        self._dirty = False
+        self._output_expanded = False
         self._rendered_snapshot = None
         self._output_lines = []
 
@@ -520,10 +603,10 @@ class ProjectConfigPage(QWidget):
         inner = QWidget()
         inner.setObjectName("central")
         body = QVBoxLayout(inner)
-        body.setContentsMargins(2, 2, 6, 8)
+        body.setContentsMargins(2, 2, 6, 12)
         body.setSpacing(12)
 
-        self._empty_label = QLabel("当前没有已注册项目，可在右上角下拉框选择并安装支持的项目。")
+        self._empty_label = QLabel("当前没有已注册项目，点击右上角「+ 添加项目」即可安装。")
         self._empty_label.setObjectName("pagePlaceholder")
         self._empty_label.setAlignment(Qt.AlignCenter)
         body.addWidget(self._empty_label)
@@ -531,6 +614,7 @@ class ProjectConfigPage(QWidget):
         self._build_hero_card(body)
         self._build_meta_card(body)
         self._build_output_card(body)
+        self._build_danger_card(body)
 
         body.addStretch(1)
         scroll.setWidget(inner)
@@ -540,38 +624,38 @@ class ProjectConfigPage(QWidget):
         self.reload()
 
     def _build_top_bar(self, outer):
-        """顶部项目子导航栏 + 右侧安装控制区。"""
+        """顶部项目子导航栏 + 尾端「+ 添加项目」按钮。"""
         self.sub_nav = SubNavBar(editable=True)
         self.sub_nav.current_changed.connect(self.select_project)
         self.sub_nav.order_changed.connect(self._save_tab_order)
         self.sub_nav.tab_renamed.connect(self._on_nav_name_renamed)
 
-        self.install_combo = QComboBox()
-        self.install_combo.setMinimumWidth(scaled_px(190, minimum=150))
-        self.install_combo.setToolTip("选择要安装的受支持项目")
-        self.install_combo.currentIndexChanged.connect(lambda *_: self._sync_install_button())
+        self.install_btn = AnimatedButton("+ 添加项目", variant="mini")
+        self.install_btn.setToolTip("安装新的受支持项目，或为已安装项目新增独立副本")
+        self.install_btn.clicked.connect(lambda: self._on_install_clicked())
 
-        self.install_btn = AnimatedButton("安装项目", variant="primary")
-        self.install_btn.setObjectName("primary")
-        self.install_btn.clicked.connect(self._on_install_clicked)
-
-        self.sub_nav.add_trailing(self.install_combo)
         self.sub_nav.add_trailing(self.install_btn)
         outer.addWidget(self.sub_nav)
 
     def _build_hero_card(self, body):
-        """Card 1: 概览信息与快捷操作按钮。"""
+        """Card 1: 简洁单行项目页头（左侧名称/版本/安装状态 · 右侧次按钮 + ⋯菜单）。"""
         self.hero_card = HoverGlowCard()
         self.hero_card.setObjectName("card")
-        hero_layout = QVBoxLayout(self.hero_card)
-        hero_layout.setContentsMargins(18, 14, 18, 14)
+        hero_layout = QHBoxLayout(self.hero_card)
+        hero_layout.setContentsMargins(18, 13, 16, 13)
         hero_layout.setSpacing(10)
 
-        hero_top = QHBoxLayout()
-        hero_top.setSpacing(10)
         self.accent_bar = AccentBar(None, radius=2.0, parent=self.hero_card)
         self.accent_bar.setFixedSize(scaled_px(4, minimum=3), scaled_px(24, minimum=18))
-        self.title_label = ElidedLabel("", min_width=80, max_hint_width=460)
+
+        title_wrap = QVBoxLayout()
+        title_wrap.setContentsMargins(0, 0, 0, 0)
+        title_wrap.setSpacing(2)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(10)
+
+        self.title_label = ElidedLabel("", min_width=80, max_hint_width=420)
         self.title_label.setObjectName("projectHeroTitle")
         self.title_label.setCursor(Qt.IBeamCursor)
         self.title_label.installEventFilter(self)
@@ -581,65 +665,107 @@ class ProjectConfigPage(QWidget):
         self.title_edit.installEventFilter(self)
         self.title_edit.returnPressed.connect(lambda: self._finish_title_edit(commit=True))
 
+        self.install_status_pill = AnimatedPill(
+            "已安装",
+            themes.status_color(current_theme(), "success"),
+            badge_style="dot",
+            parent=self.hero_card,
+        )
+        title_row.addWidget(self.title_label)
+        title_row.addWidget(self.title_edit, 1)
+        title_row.addWidget(self.install_status_pill)
+        title_row.addStretch(1)
+
+        self.version_pill = QLabel("未知版本")
+        self.version_pill.setObjectName("monoMeta")
+        title_wrap.addLayout(title_row)
+        title_wrap.addWidget(self.version_pill)
+
+        self.gui_btn = AnimatedButton("启动 GUI", variant="default")
+        self.gui_btn.clicked.connect(
+            lambda: self.open_gui_requested.emit(self._current_key) if self._current_key else None
+        )
         self.update_btn = AnimatedButton("检测更新", variant="mini")
         self.update_btn.setToolTip("拉取最新代码更新并刷新当前版本号")
         self.update_btn.clicked.connect(self._on_update_clicked)
-        self.version_pill = QLabel("版本：未知")
-        self.version_pill.setObjectName("projectBadge")
-        self.repo_btn = AnimatedButton("GitHub 仓库", variant="mini")
-        self.repo_btn.clicked.connect(self._open_repo)
-        hero_top.addWidget(self.accent_bar)
-        hero_top.addWidget(self.title_label, 1)
-        hero_top.addWidget(self.title_edit, 1)
-        hero_top.addWidget(self.update_btn)
-        hero_top.addWidget(self.version_pill)
-        hero_top.addWidget(self.repo_btn)
-        hero_layout.addLayout(hero_top)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        self.gui_btn = AnimatedButton("启动GUI", variant="primary")
-        self.gui_btn.setObjectName("primary")
-        self.gui_btn.clicked.connect(lambda: self.open_gui_requested.emit(self._current_key) if self._current_key else None)
-        self.delete_btn = AnimatedButton("删除项目", variant="danger")
-        self.delete_btn.setObjectName("danger")
-        self.delete_btn.clicked.connect(self._on_delete_clicked)
-        actions.addWidget(self.gui_btn)
-        actions.addStretch(1)
-        actions.addWidget(self.delete_btn)
-        hero_layout.addLayout(actions)
+        self.hero_more_btn = QPushButton("")
+        self.hero_more_btn.setObjectName("iconBtn")
+        self.hero_more_btn.setCursor(Qt.PointingHandCursor)
+        self.hero_more_btn.setToolTip("更多操作（GitHub 仓库 / 打开目录 / 再装副本）")
+        self.hero_more_btn.clicked.connect(self._open_hero_menu)
+
+        hero_layout.addWidget(self.accent_bar, 0, Qt.AlignVCenter)
+        hero_layout.addLayout(title_wrap, 1)
+        hero_layout.addWidget(self.gui_btn)
+        hero_layout.addWidget(self.update_btn)
+        hero_layout.addWidget(self.hero_more_btn)
         body.addWidget(self.hero_card)
 
+    def _open_hero_menu(self):
+        key = self._current_key
+        if not key:
+            return
+        spec = self._projects().get(key) or {}
+        menu = QMenu(self)
+        url = _repo_url(spec.get("repo"))
+        if url:
+            act_repo = QAction("打开 GitHub 仓库", menu)
+            act_repo.triggered.connect(self._open_repo)
+            menu.addAction(act_repo)
+        pdir = self._project_path(key, spec)
+        if pdir and Path(pdir).exists():
+            act_dir = QAction("打开项目目录", menu)
+            act_dir.triggered.connect(lambda: self._emit_dir("project"))
+            menu.addAction(act_dir)
+        base_key = project_ops._base_key(key, spec)
+        if project_ops.supported_project(base_key) is not None and not self._op_busy:
+            menu.addSeparator()
+            act_reinstall = QAction("再安装一个独立副本…", menu)
+            act_reinstall.triggered.connect(lambda: self._on_install_clicked(preset_key=base_key))
+            menu.addAction(act_reinstall)
+        menu.exec(self.hero_more_btn.mapToGlobal(self.hero_more_btn.rect().bottomLeft()))
+
     def _build_meta_card(self, body):
-        """Card 2: 核心参数表单与运行配置区。"""
+        """Card 2: 统一两栏「左标签 + 右控件」表单与运行配置区。"""
         self.meta_card = HoverGlowCard()
         self.meta_card.setObjectName("card")
         meta_layout = QVBoxLayout(self.meta_card)
-        meta_layout.setContentsMargins(18, 14, 18, 14)
-        meta_layout.setSpacing(10)
+        meta_layout.setContentsMargins(18, 15, 18, 15)
+        meta_layout.setSpacing(12)
 
-        meta_cap = QLabel("核心参数与配置")
+        meta_cap = QLabel("路径与启动参数")
         meta_cap.setObjectName("sectionTitleCard")
         meta_layout.addWidget(meta_cap)
 
         self._meta_grid = QGridLayout()
         self._meta_grid.setHorizontalSpacing(14)
-        self._meta_grid.setVerticalSpacing(7)
+        self._meta_grid.setVerticalSpacing(8)
         self._meta_grid.setColumnStretch(1, 1)
         self._meta_values = {}
         self._meta_caps = []
-        self._open_project_dir_btn = AnimatedButton("打开目录", variant="mini")
+
+        self._open_project_dir_btn = QPushButton("")
+        self._open_project_dir_btn.setObjectName("iconBtn")
+        self._open_project_dir_btn.setCursor(Qt.PointingHandCursor)
+        self._open_project_dir_btn.setToolTip("在资源管理器中打开项目目录")
         self._open_project_dir_btn.clicked.connect(lambda: self._emit_dir("project"))
+
         self._browse_config_dir_btn = AnimatedButton("选择…", variant="mini")
         self._browse_config_dir_btn.clicked.connect(self._browse_config_dir)
-        self._open_config_dir_btn = AnimatedButton("打开配置", variant="mini")
+        self._open_config_dir_btn = QPushButton("")
+        self._open_config_dir_btn.setObjectName("iconBtn")
+        self._open_config_dir_btn.setCursor(Qt.PointingHandCursor)
+        self._open_config_dir_btn.setToolTip("在资源管理器中打开配置目录")
         self._open_config_dir_btn.clicked.connect(lambda: self._emit_dir("config"))
+
         self._browse_runner_btn = AnimatedButton("选择…", variant="mini")
         self._browse_runner_btn.clicked.connect(self._browse_runner)
-        self._refresh_configs_btn = AnimatedButton("读取新配置", variant="mini")
+
+        self._refresh_configs_btn = AnimatedButton("重新扫描", variant="mini")
         self._refresh_configs_btn.setToolTip("重新扫描当前配置目录，读取新加入的配置文件")
         self._refresh_configs_btn.clicked.connect(lambda: self._reload_discovered_configs(log_feedback=True))
-        self._import_config_btn = AnimatedButton("导入配置…", variant="mini")
+        self._import_config_btn = AnimatedButton("导入…", variant="mini")
         self._import_config_btn.setToolTip("从外部选择配置文件并复制到当前配置目录")
         self._import_config_btn.clicked.connect(self._import_config_file)
 
@@ -648,8 +774,15 @@ class ProjectConfigPage(QWidget):
         self.config_dir_edit.textChanged.connect(self._on_config_dir_edited)
         self.runner_edit = QLineEdit()
         self.runner_edit.setPlaceholderText("例如 .venv\\Scripts\\python.exe 或可执行文件路径")
+        self.runner_edit.textChanged.connect(self._mark_dirty)
         self.args_edit = QLineEdit()
         self.args_edit.setPlaceholderText("空格分隔启动参数，例如 main.py {config_name}")
+        self.args_edit.textChanged.connect(self._mark_dirty)
+
+        self.default_cfg_combo = QComboBox()
+        self.default_cfg_combo.setEditable(True)
+        self.default_cfg_combo.setMinimumWidth(scaled_px(200, minimum=160))
+        self.default_cfg_combo.currentTextChanged.connect(self._mark_dirty)
 
         cfg_dir_actions = QWidget()
         cfg_dir_box = QHBoxLayout(cfg_dir_actions)
@@ -670,102 +803,166 @@ class ProjectConfigPage(QWidget):
             ("config_dir", "配置目录", self.config_dir_edit, cfg_dir_actions),
             ("runner", "启动程序", self.runner_edit, self._browse_runner_btn),
             ("args", "启动参数", self.args_edit, None),
-            ("configs", "配置列表", None, cfg_list_actions),
+            ("configs", "已发现配置", None, cfg_list_actions),
+            ("default_cfg", "默认配置", self.default_cfg_combo, None),
         ]
         for r_idx, (field, label, editor, extra_widget) in enumerate(meta_rows):
             cap = QLabel(label)
             cap.setObjectName("projectMetaKey")
             cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if field == "default_cfg":
+                self.default_cfg_cap = cap
             if editor is not None:
                 val = editor
             else:
                 val = ElidedLabel("", min_width=60, max_hint_width=760)
-                val.setObjectName("projectMetaVal")
+                val.setObjectName("monoMeta" if field == "path" else "cardDetail")
             self._meta_grid.addWidget(cap, r_idx, 0)
             self._meta_grid.addWidget(val, r_idx, 1)
             if extra_widget is not None:
-                self._meta_grid.addWidget(extra_widget, r_idx, 2)
+                self._meta_grid.addWidget(extra_widget, r_idx, 2, Qt.AlignLeft | Qt.AlignVCenter)
             self._meta_caps.append(cap)
             self._meta_values[field] = val
-        self._sync_meta_cap_widths()
         meta_layout.addLayout(self._meta_grid)
 
         sep = QFrame()
         sep.setFrameShape(QFrame.HLine)
-        sep.setObjectName("toolbarDivider")
+        sep.setObjectName("sectionDivider")
         meta_layout.addWidget(sep)
 
-        edit_cap = QLabel("运行配置")
-        edit_cap.setObjectName("projectMetaKey")
+        edit_cap = QLabel("运行策略")
+        edit_cap.setObjectName("sectionTitleCard")
         meta_layout.addWidget(edit_cap)
 
-        form_row1 = QHBoxLayout()
-        form_row1.setSpacing(10)
-        self.enabled_check = QCheckBox("启用此项目")
+        # 统一两栏运行策略表单（单位放在输入框外，开关改用 ToggleSwitch）
+        run_grid = QGridLayout()
+        run_grid.setHorizontalSpacing(14)
+        run_grid.setVerticalSpacing(10)
+        run_grid.setColumnStretch(1, 1)
+
+        en_cap = QLabel("参与任务链")
+        en_cap.setObjectName("projectMetaKey")
+        en_cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._meta_caps.append(en_cap)
+        en_box = QHBoxLayout()
+        en_box.setContentsMargins(0, 0, 0, 0)
+        en_box.setSpacing(10)
+        self.enabled_check = ToggleSwitch(checked=True)
+        self.enabled_check.toggled.connect(self._mark_dirty)
+        en_hint = QLabel("开启后「一键挂机」会按顺序执行此项目")
+        en_hint.setObjectName("hintLabel")
+        en_box.addWidget(self.enabled_check)
+        en_box.addWidget(en_hint)
+        en_box.addStretch(1)
+        run_grid.addWidget(en_cap, 0, 0)
+        run_grid.addLayout(en_box, 0, 1)
+
+        limits_cap = QLabel("重试与超时")
+        limits_cap.setObjectName("projectMetaKey")
+        limits_cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._meta_caps.append(limits_cap)
+        limits_row = QHBoxLayout()
+        limits_row.setContentsMargins(0, 0, 0, 0)
+        limits_row.setSpacing(8)
+
         self.retry_spin = QSpinBox()
         self.retry_spin.setRange(0, 10)
-        self.retry_spin.setPrefix("重试 ")
-        self.retry_spin.setSuffix(" 次")
+        self.retry_spin.setMinimumWidth(scaled_px(64))
+        self.retry_spin.valueChanged.connect(self._mark_dirty)
+
         self.hang_spin = QSpinBox()
         self.hang_spin.setRange(60, 14400)
-        self.hang_spin.setPrefix("卡死超时 ")
-        self.hang_spin.setSuffix(" 秒")
+        self.hang_spin.setMinimumWidth(scaled_px(82))
+        self.hang_spin.valueChanged.connect(self._mark_dirty)
+
         self.min_runtime_spin = QSpinBox()
         self.min_runtime_spin.setRange(0, 3600)
-        self.min_runtime_spin.setPrefix("最短运行 ")
-        self.min_runtime_spin.setSuffix(" 秒")
-        form_row1.addWidget(self.enabled_check)
-        form_row1.addWidget(self.retry_spin)
-        form_row1.addWidget(self.hang_spin)
-        form_row1.addWidget(self.min_runtime_spin)
-        form_row1.addStretch(1)
-        meta_layout.addLayout(form_row1)
+        self.min_runtime_spin.setMinimumWidth(scaled_px(76))
+        self.min_runtime_spin.valueChanged.connect(self._mark_dirty)
 
-        form_row2 = QHBoxLayout()
-        form_row2.setSpacing(12)
+        def _add_unit_field(prefix_text, spin, unit_text):
+            lbl = QLabel(prefix_text)
+            lbl.setObjectName("hintLabel")
+            unit = QLabel(unit_text)
+            unit.setObjectName("hintLabel")
+            limits_row.addWidget(lbl)
+            limits_row.addWidget(spin)
+            limits_row.addWidget(unit)
+            limits_row.addSpacing(10)
+
+        _add_unit_field("失败重试", self.retry_spin, "次")
+        _add_unit_field("卡死超时", self.hang_spin, "秒")
+        _add_unit_field("最短运行", self.min_runtime_spin, "秒")
+        limits_row.addStretch(1)
+        run_grid.addWidget(limits_cap, 1, 0)
+        run_grid.addLayout(limits_row, 1, 1)
+
+        opts_cap = QLabel("行为选项")
+        opts_cap.setObjectName("projectMetaKey")
+        opts_cap.setAlignment(Qt.AlignRight | Qt.AlignTop)
+        self._meta_caps.append(opts_cap)
+        opts_grid = QGridLayout()
+        opts_grid.setHorizontalSpacing(22)
+        opts_grid.setVerticalSpacing(7)
         self.admin_check = QCheckBox("需要管理员权限")
         self.finish_check = QCheckBox("要求完成标记")
         self.emu_check = QCheckBox("接管模拟器")
         self.stop_err_check = QCheckBox("出错即停止")
         self.win_finish_check = QCheckBox("等窗口结束")
-        for chk in (self.admin_check, self.finish_check, self.emu_check, self.stop_err_check, self.win_finish_check):
-            form_row2.addWidget(chk)
-        form_row2.addStretch(1)
-        meta_layout.addLayout(form_row2)
+        checks = (
+            self.admin_check,
+            self.finish_check,
+            self.emu_check,
+            self.stop_err_check,
+            self.win_finish_check,
+        )
+        for idx, chk in enumerate(checks):
+            chk.toggled.connect(self._mark_dirty)
+            opts_grid.addWidget(chk, idx // 3, idx % 3)
+        opts_grid.setColumnStretch(3, 1)
+        run_grid.addWidget(opts_cap, 2, 0)
+        run_grid.addLayout(opts_grid, 2, 1)
 
-        form_row3 = QHBoxLayout()
-        form_row3.setSpacing(8)
-        self.default_cfg_cap = QLabel("默认配置文件 / 实例")
-        self.default_cfg_cap.setObjectName("projectMetaKey")
-        self.default_cfg_combo = QComboBox()
-        self.default_cfg_combo.setEditable(True)
-        self.default_cfg_combo.setMinimumWidth(scaled_px(200, minimum=160))
-        self.save_params_btn = AnimatedButton("保存参数", variant="primary")
-        self.save_params_btn.setObjectName("primary")
+        self._sync_meta_cap_widths()
+        meta_layout.addLayout(run_grid)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        self.dirty_hint = QLabel("有未保存的更改")
+        self.dirty_hint.setObjectName("hintLabel")
+        self.dirty_hint.hide()
+        self.save_params_btn = AnimatedButton("保存参数", variant="default")
         self.save_params_btn.clicked.connect(self._save_params)
-        form_row3.addWidget(self.default_cfg_cap)
-        form_row3.addWidget(self.default_cfg_combo)
-        form_row3.addStretch(1)
-        form_row3.addWidget(self.save_params_btn)
-        meta_layout.addLayout(form_row3)
+        footer.addStretch(1)
+        footer.addWidget(self.dirty_hint)
+        footer.addWidget(self.save_params_btn)
+        meta_layout.addLayout(footer)
         body.addWidget(self.meta_card)
 
     def _build_output_card(self, body):
-        """Card 3: 诊断 / 安装 / 更新输出面板。"""
+        """Card 3: 诊断 / 安装 / 更新输出面板（默认折叠，有输出时自动展开）。"""
         self.output_card = HoverGlowCard()
         self.output_card.setObjectName("card")
         out_layout = QVBoxLayout(self.output_card)
-        out_layout.setContentsMargins(18, 14, 18, 14)
+        out_layout.setContentsMargins(18, 12, 18, 12)
         out_layout.setSpacing(8)
         out_head = QHBoxLayout()
         out_head.setSpacing(8)
         self.output_title = QLabel("环境检测 / 操作输出")
         self.output_title.setObjectName("sectionTitleCard")
-        self.output_summary = QLabel("")
+        self.output_summary = QLabel("点击「运行环境检测」检查依赖与路径")
         self.output_summary.setObjectName("hintLabel")
+        self.doctor_btn = AnimatedButton("运行环境检测", variant="mini")
+        self.doctor_btn.clicked.connect(self._on_run_doctor_clicked)
+        self.toggle_output_btn = AnimatedButton("展开", variant="mini")
+        self.toggle_output_btn.clicked.connect(self._toggle_output_expanded)
         self.clear_output_btn = AnimatedButton("清空", variant="mini")
+        self.clear_output_btn.clicked.connect(self._clear_output)
+        self.clear_output_btn.hide()
         out_head.addWidget(self.output_title)
         out_head.addWidget(self.output_summary, 1)
+        out_head.addWidget(self.doctor_btn)
+        out_head.addWidget(self.toggle_output_btn)
         out_head.addWidget(self.clear_output_btn)
         out_layout.addLayout(out_head)
 
@@ -773,12 +970,107 @@ class ProjectConfigPage(QWidget):
         self.output_view.setReadOnly(True)
         self.output_view.setUndoRedoEnabled(False)
         self.output_view.setMaximumBlockCount(2000)
-        self.output_view.setMinimumHeight(scaled_px(180, minimum=140))
+        self.output_view.setMinimumHeight(scaled_px(170, minimum=130))
         self._apply_output_font()
         enable_smooth_scroll(self.output_view)
-        self.clear_output_btn.clicked.connect(self._clear_output)
+        self.output_view.hide()
         out_layout.addWidget(self.output_view)
         body.addWidget(self.output_card)
+
+    def _build_danger_card(self, body):
+        """Card 4: 独立危险区域（移除/删除项目）。"""
+        self.danger_card = QFrame()
+        self.danger_card.setObjectName("dangerCard")
+        d_layout = QHBoxLayout(self.danger_card)
+        d_layout.setContentsMargins(18, 13, 18, 13)
+        d_layout.setSpacing(12)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(2)
+        d_title = QLabel("危险区域")
+        d_title.setObjectName("sectionTitleCard")
+        d_desc = QLabel("删除后可选择仅移除配置或同时清理本地源码目录；用户配置目录（configs/<项目>）会被保留。")
+        d_desc.setObjectName("hintLabel")
+        d_desc.setWordWrap(True)
+        text_col.addWidget(d_title)
+        text_col.addWidget(d_desc)
+
+        self.delete_btn = AnimatedButton("删除项目", variant="danger")
+        self.delete_btn.setObjectName("danger")
+        self.delete_btn.clicked.connect(self._on_delete_clicked)
+
+        d_layout.addLayout(text_col, 1)
+        d_layout.addWidget(self.delete_btn, 0, Qt.AlignVCenter)
+        body.addWidget(self.danger_card)
+        self._refresh_action_icons()
+
+    def _refresh_action_icons(self):
+        btn_sz = scaled_px(28, minimum=24)
+        ic_sz = scaled_px(15, minimum=12)
+        subtle = themes.icon_color(current_theme(), subtle=True)
+        self.hero_more_btn.setFixedSize(btn_sz, btn_sz)
+        self.hero_more_btn.setIcon(icons.make("more", subtle, ic_sz))
+        self.hero_more_btn.setIconSize(QSize(ic_sz, ic_sz))
+        for btn in (self._open_project_dir_btn, self._open_config_dir_btn):
+            btn.setFixedSize(btn_sz, btn_sz)
+            btn.setIcon(icons.make("folder", subtle, ic_sz))
+            btn.setIconSize(QSize(ic_sz, ic_sz))
+
+    def _set_dirty(self, dirty):
+        self._dirty = bool(dirty)
+        self.dirty_hint.setVisible(self._dirty)
+        if self._dirty:
+            set_label_color(self.dirty_hint, themes.resolve(current_theme())["accent"])
+            self.save_params_btn.setObjectName("primary")
+            self.save_params_btn.set_variant("primary")
+            self.save_params_btn.setText("保存参数")
+        else:
+            set_label_color(self.dirty_hint, None)
+            self.save_params_btn.setObjectName("")
+            self.save_params_btn.set_variant("default")
+            self.save_params_btn.setText("保存参数")
+
+    def _mark_dirty(self, *_args):
+        if self._loading_form or not self._current_key:
+            return
+        if not self._dirty:
+            self._set_dirty(True)
+
+    def _set_output_expanded(self, expanded):
+        self._output_expanded = bool(expanded)
+        self.output_view.setVisible(self._output_expanded)
+        self.clear_output_btn.setVisible(self._output_expanded and bool(self._output_lines))
+        self.toggle_output_btn.setText("收起" if self._output_expanded else "展开")
+
+    def _toggle_output_expanded(self):
+        self._set_output_expanded(not self._output_expanded)
+
+    def _on_run_doctor_clicked(self):
+        key = self._current_key
+        if not key or self._op_busy:
+            return
+        spec = copy.deepcopy(self._projects().get(key) or {})
+        self._set_op_busy(True)
+        self.output_title.setText("环境检测：{0}".format(key))
+        self.output_summary.setText("正在检测运行环境…")
+        self._set_output_lines(["开始检测 {0} 的运行环境...".format(key)])
+
+        def worker():
+            try:
+                results = doctor.run_project_checks(key, spec)
+                for item in results:
+                    st = str(item.get("status") or "ok")
+                    name = str(item.get("name") or "")
+                    detail = str(item.get("detail") or "")
+                    self._op_line.emit("[{0:<4}] {1:<26} {2}".format(st, name, detail))
+                stat = doctor.summary(results)
+                ok = stat["fail"] == 0
+                msg = "检测完成：通过 {0}，告警 {1}，失败 {2}".format(stat["ok"], stat["warn"], stat["fail"])
+            except Exception as exc:
+                ok, msg = False, "环境检测异常：{0}".format(exc)
+            self._op_done.emit("doctor", ok, msg)
+
+        threading.Thread(target=worker, daemon=True, name="afk-doctor-" + key).start()
 
     def _sync_meta_cap_widths(self):
         if not self._meta_caps:
@@ -800,6 +1092,7 @@ class ProjectConfigPage(QWidget):
     def _clear_output(self):
         self._output_lines = []
         self.output_view.clear()
+        self.clear_output_btn.hide()
 
     def _set_output_lines(self, lines):
         raw = [str(x) for x in (lines or []) if str(x) != ""]
@@ -811,6 +1104,7 @@ class ProjectConfigPage(QWidget):
             self.output_view.appendHtml(
                 '<p style="margin:0">' + '</p><p style="margin:0">'.join(html_lines) + "</p>"
             )
+            self._set_output_expanded(True)
 
     def _rerender_output(self):
         if not self._output_lines:
@@ -837,39 +1131,10 @@ class ProjectConfigPage(QWidget):
         return str(config.ROOT / str(path))
 
     def _populate_install_combo(self, registry):
-        cur = self.install_combo.currentData()
-        self.install_combo.blockSignals(True)
-        self.install_combo.clear()
-        for item in project_ops.SUPPORTED_PROJECTS:
-            k = item["key"]
-            short = str(item["display_name"]).split("（")[0]
-            cnt = project_ops.count_installed_copies(k, registry)
-            if cnt > 1:
-                label = "{0}（已安装 {1} 份）".format(short, cnt)
-            elif cnt == 1:
-                label = "{0}（已安装）".format(short)
-            else:
-                label = "{0}（{1}）".format(short, k)
-            self.install_combo.addItem(label, k)
-        idx = self.install_combo.findData(cur)
-        self.install_combo.setCurrentIndex(max(0, idx))
-        self.install_combo.blockSignals(False)
         self._sync_install_button(registry)
 
     def _sync_install_button(self, registry=None):
-        registry = registry if registry is not None else self._registry_getter()
-        key = str(self.install_combo.currentData() or "")
-        cnt = project_ops.count_installed_copies(key, registry) if key else 0
-        if cnt > 0:
-            self.install_btn.setText("再次安装")
-            self.install_btn.setEnabled(bool(key) and not self._op_busy)
-            self.install_btn.setToolTip(
-                "{0} 已安装 {1} 份；点击确认并可自定义文件夹再安装新副本".format(key, cnt)
-            )
-        else:
-            self.install_btn.setText("安装项目")
-            self.install_btn.setEnabled(bool(key) and not self._op_busy)
-            self.install_btn.setToolTip("克隆并构建安装 {0}".format(key))
+        self.install_btn.setEnabled(not self._op_busy)
 
     def reload(self, force_versions=False):
         registry = self._registry_getter() or {}
@@ -909,6 +1174,7 @@ class ProjectConfigPage(QWidget):
         self.hero_card.setVisible(has)
         self.meta_card.setVisible(has)
         self.output_card.setVisible(has)
+        self.danger_card.setVisible(has)
 
         if has:
             ordered = self.sub_nav.tab_keys()
@@ -947,14 +1213,11 @@ class ProjectConfigPage(QWidget):
 
         pdir = self._project_path(key, spec)
         cached_ver = self._version_cache.get(pdir) or str(spec.get("version") or "")
-        ver_text = cached_ver or "未知"
-        self.version_pill.setText("版本：" + ver_text)
+        self.version_pill.setText(_friendly_version(cached_ver))
+        self.version_pill.setToolTip(cached_ver or "尚未检测到 Git 版本信息")
 
-        repo = str(spec.get("repo") or "").strip()
-        url = _repo_url(repo)
-        self.repo_btn.setVisible(bool(url))
-        self.repo_btn.setText("GitHub 仓库")
-        self.repo_btn.setToolTip(url)
+        st_col = themes.status_color(current_theme(), "success" if installed else "failed")
+        self.install_status_pill.set_state("已安装" if installed else "未安装", st_col)
 
         has_gui = bool(spec.get("gui"))
         self.gui_btn.setEnabled(has_gui and installed and not self._op_busy)
@@ -964,6 +1227,7 @@ class ProjectConfigPage(QWidget):
             else ("项目目录不存在，请先安装" if not installed else "注册表未配置 gui 入口")
         )
         self.update_btn.setEnabled(installed and not self._op_busy)
+        self.doctor_btn.setEnabled(not self._op_busy)
         self.delete_btn.setEnabled(not self._op_busy)
 
         # -- 元数据网格 -------------------------------------------------------
@@ -1007,30 +1271,31 @@ class ProjectConfigPage(QWidget):
             base_key = project_ops._base_key(key, spec)
             uses_instance = base_key == "MaaEnd" or any("{instance}" in str(a) for a in (spec.get("args") or []))
             cur_cfg = str(spec.get("instance" if uses_instance else "config_name") or "")
-            self.default_cfg_cap.setText("默认实例" if uses_instance else "默认配置文件")
+            self.default_cfg_cap.setText("默认实例" if uses_instance else "默认配置")
             self._fill_default_cfg_combo(discovered, cur_cfg)
         finally:
             self._loading_form = False
+        self._set_dirty(False)
 
     def refresh_theme(self):
         self._rendered_snapshot = None
         self.sub_nav.refresh_scale()
         self._sync_meta_cap_widths()
+        self._refresh_action_icons()
         self._apply_output_font()
         self._rerender_output()
         for btn in (
             self.install_btn,
-            self.repo_btn,
             self.gui_btn,
             self.update_btn,
             self.delete_btn,
-            self._open_project_dir_btn,
             self._browse_config_dir_btn,
-            self._open_config_dir_btn,
             self._browse_runner_btn,
             self._refresh_configs_btn,
             self._import_config_btn,
             self.save_params_btn,
+            self.doctor_btn,
+            self.toggle_output_btn,
             self.clear_output_btn,
         ):
             btn.set_variant(btn.variant_name)
@@ -1052,6 +1317,7 @@ class ProjectConfigPage(QWidget):
         cfg_dir = self._effective_config_dir(self._current_key)
         self.config_dir_edit.setToolTip(str(cfg_dir))
         self._open_config_dir_btn.setEnabled(cfg_dir.exists())
+        self._mark_dirty()
 
     def _fill_default_cfg_combo(self, discovered, selected=None):
         cur = selected if selected is not None else self.default_cfg_combo.currentText().strip()
@@ -1337,6 +1603,7 @@ class ProjectConfigPage(QWidget):
         except Exception as exc:
             QMessageBox.critical(self, "保存失败", str(exc))
             return
+        self._set_dirty(False)
         self._rendered_snapshot = None
         self.reload()
         self._log("core", "info", "已保存 {0} 的项目参数".format(key))
@@ -1346,6 +1613,7 @@ class ProjectConfigPage(QWidget):
         self._op_busy = bool(busy)
         for btn in (
             self.update_btn,
+            self.doctor_btn,
             self.delete_btn,
             self.save_params_btn,
             self._import_config_btn,
@@ -1367,24 +1635,34 @@ class ProjectConfigPage(QWidget):
         if len(self._output_lines) > 2000:
             self._output_lines = self._output_lines[-2000:]
         self.output_view.appendHtml(_format_log_html(line, current_theme()))
+        if not self._output_expanded:
+            self._set_output_expanded(True)
+        elif not self.clear_output_btn.isVisible():
+            self.clear_output_btn.show()
 
     def _on_op_done(self, kind, ok, summary):
         self._set_op_busy(False)
         self.output_summary.setText(summary)
         self._append_op_line("[{0}] {1}".format("完成" if ok else "失败", summary))
         self._log("core", "info" if ok else "error", summary)
-        self._rendered_snapshot = None
-        self.reload(force_versions=True)
+        if kind != "doctor":
+            self._rendered_snapshot = None
+            self.reload(force_versions=True)
         if kind in ("install",):
             self.projects_changed.emit()
 
-    def _on_install_clicked(self):
+    def _on_install_clicked(self, preset_key=None):
         if self._op_busy:
             return
-        key = str(self.install_combo.currentData() or "")
+        registry = self._registry_getter() or {}
+        key = str(preset_key or "")
+        if not key:
+            picker = _InstallProjectDialog(registry, parent=self)
+            if picker.exec() != QDialog.Accepted:
+                return
+            key = picker.selected_key()
         if not key:
             return
-        registry = self._registry_getter() or {}
         installed_cnt = project_ops.count_installed_copies(key, registry)
         target_folder = None
         reg_key = key
@@ -1532,12 +1810,13 @@ class ProjectConfigPage(QWidget):
         if key != self._current_key:
             return
         spec = self._projects().get(key) or {}
-        text = version or str(spec.get("version") or "") or "未知"
-        self.version_pill.setText("版本：" + text)
+        raw = version or str(spec.get("version") or "")
+        self.version_pill.setText(_friendly_version(raw))
+        self.version_pill.setToolTip(raw or "尚未检测到 Git 版本信息")
         lbl = self._meta_values.get("version")
         if lbl is not None:
-            lbl.setText(text)
-            lbl.setToolTip(text)
+            lbl.setText(raw or "未知")
+            lbl.setToolTip(raw or "未知")
 
 
 ProjectStatusPage = ProjectConfigPage

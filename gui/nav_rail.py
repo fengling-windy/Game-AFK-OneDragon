@@ -290,6 +290,14 @@ class NavItem(QPushButton):
             painter.drawEllipse(self._ripple_center, 4.0 + self._ripple * max_r, 4.0 + self._ripple * max_r)
             painter.restore()
 
+        # 0) 选中态左侧 3px 强调色竖条（与项目配置页标题竖条统一视觉语言）
+        if checked:
+            bar_h = max(14.0, h * 0.46)
+            bar_y = (h - bar_h) * 0.5
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(tok["accent"]))
+            painter.drawRoundedRect(QRectF(1.0, bar_y, 3.0, bar_h), 1.5, 1.5)
+
         # 1) 图标：严格锚定左侧 icon_center_x = _pill_w * 0.5（彻底消除缩放右偏/晃动）
         icon_px = max(15, int(round(self.ICON_SIZE * self._scale)))
         if self._icon_name:
@@ -481,7 +489,7 @@ class _BrandLogoButton(QPushButton):
 class NavRail(QWidget):
     """Material Design 3 左侧导航抽屉：图标恒定左对齐 + 平滑变形胶囊 + 底部设置。"""
 
-    EXPANDED_WIDTH = 204
+    EXPANDED_WIDTH = 216
     COMPACT_WIDTH = 64
     BASE_H_MARGIN = 10
     EXPAND_ANIM_MS = 280
@@ -490,7 +498,7 @@ class NavRail(QWidget):
     navigate = Signal(str)
     collapsed_changed = Signal(bool)
 
-    def __init__(self, title="Game-AFK-OneDragon", parent=None):
+    def __init__(self, title="OneDragon", parent=None):
         super().__init__(parent)
         self.setObjectName("sidebar")
         self._ui_scale = current_ui_scale()
@@ -528,19 +536,24 @@ class NavRail(QWidget):
         logo_btn = _BrandLogoButton(self)
         logo_btn.clicked.connect(self._on_logo_clicked)
         self._logo_btn = logo_btn
-        self._brand_label = None
+
+        brand_label = _FadingLabel(title, self)
+        brand_label.setObjectName("navBrand")
+        brand_label.setToolTip("Game-AFK-OneDragon")
+        brand_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._brand_label = brand_label
 
         collapse_btn = _CollapseButton(self)
         collapse_btn.setFixedSize(
-            max(36, int(round(NavItem.BASE_PILL_W * self._ui_scale))),
-            max(34, int(round(NavItem.BASE_PILL_H * self._ui_scale))),
+            max(30, int(round(34 * self._ui_scale))),
+            max(30, int(round(34 * self._ui_scale))),
         )
         collapse_btn.setToolTip("收起导航栏")
         collapse_btn.clicked.connect(self.toggle_collapsed)
         self._collapse_btn = collapse_btn
 
         brand.addWidget(logo_btn, 0, Qt.AlignLeft | Qt.AlignVCenter)
-        brand.addStretch(1)
+        brand.addWidget(brand_label, 1, Qt.AlignVCenter)
         brand.addWidget(collapse_btn, 0, Qt.AlignVCenter)
         root.addLayout(brand)
         root.addSpacing(8)
@@ -788,9 +801,9 @@ class NavRail(QWidget):
         if btn is None:
             return
         scale = float(getattr(self, "_ui_scale", 1.0))
-        btn_w = max(36, int(round(NavItem.BASE_PILL_W * scale)))
-        btn_h = max(34, int(round(NavItem.BASE_PILL_H * scale)))
-        icon_sz = max(18, int(round(22 * scale)))
+        btn_w = max(30, int(round(34 * scale)))
+        btn_h = max(30, int(round(34 * scale)))
+        icon_sz = max(16, int(round(20 * scale)))
         btn.setFixedSize(btn_w, btn_h)
         col = themes.icon_color(current_theme(), subtle=False)
         btn.setIcon(icons.make("sidebar_collapse", col, icon_sz))

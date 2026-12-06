@@ -506,9 +506,6 @@ class MainWindow(QMainWindow):
         header_layout.addLayout(top)
         root.addWidget(header)
 
-        stage_title = QLabel("运行状态")
-        stage_title.setObjectName("sectionTitle")
-        root.addWidget(stage_title)
         self.run_stage = RunStageWidget()
         self.run_stage.set_gui_probe(self._can_open_gui)
         self.run_stage.stop_requested.connect(self.stop_project)
@@ -523,6 +520,7 @@ class MainWindow(QMainWindow):
         self.log_board.set_column_providers(self._project_color, self._backfill_lines_for)
         self.log_board.auto_open_toggled.connect(self._toggle_auto_open_logs)
         self.log_board.rerender_requested.connect(self._rerender_log)
+        self.log_board.start_requested.connect(self.start_chain)
         self._sync_log_catalog()
         self.log_board.open_column(CORE_KEY, CORE_TITLE, self._project_color(CORE_KEY))
         self._log_splitter = self.log_board
@@ -1546,10 +1544,30 @@ class MainWindow(QMainWindow):
         if self._order_page_inst is not None:
             self._order_page_inst.update_runs(runs)
         chain = snapshot["chain_status"]
-        text = CHAIN_TEXT.get(chain, chain)
+        projects = self._registry_projects()
+        enabled_tasks = [
+            t["id"] for t in project_ops.load_tasks(self.settings, {"projects": projects}) if t.get("enabled", True)
+        ]
+        total_cnt = len(enabled_tasks)
+        done_cnt = sum(
+            1 for k in enabled_tasks
+            if isinstance(runs.get(k), dict) and runs[k].get("status") in ("success", "success_unverified")
+        )
+        if chain == "running":
+            pill_text = "运行中 · {0}/{1}".format(done_cnt, total_cnt) if total_cnt else "运行中"
+        elif chain == "paused":
+            pill_text = "已暂停 · {0}/{1}".format(done_cnt, total_cnt) if total_cnt else "已暂停"
+        elif chain == "success":
+            pill_text = "今日 {0}/{0}".format(total_cnt) if total_cnt else "今日已完成"
+        elif chain == "failed":
+            pill_text = "今日 {0}/{1} · 有失败".format(done_cnt, total_cnt) if total_cnt else "本轮有失败"
+        elif chain == "stopped":
+            pill_text = "已停止 · {0}/{1}".format(done_cnt, total_cnt) if total_cnt else "已停止"
+        else:
+            pill_text = "队列 {0} 项".format(total_cnt) if total_cnt else CHAIN_TEXT.get(chain, chain)
         chain_colors = _theme_chain_colors()
         color = chain_colors.get(chain, chain_colors["idle"])
-        self.chain_pill.set_state(text, color)
+        self.chain_pill.set_state(pill_text, color)
         self._sync_chain_controls(snapshot)
         done_today = self._is_done_today()
         if self.widget is not None and self.widget.isVisible():

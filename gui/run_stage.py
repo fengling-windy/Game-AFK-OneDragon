@@ -15,12 +15,13 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from gui import themes
+from gui import icons, themes
 from gui.modern import (
     AccentBar,
     AnimatedButton,
@@ -69,11 +70,15 @@ class _SideCard(QFrame):
         title_row.setSpacing(7)
         self.bar = AccentBar(None, radius=1.5, parent=self)
         self.bar.setFixedSize(scaled_px(3, minimum=2), scaled_px(16, minimum=12))
+        self.empty_icon = QLabel("")
+        self.empty_icon.setFixedSize(scaled_px(16, minimum=12), scaled_px(16, minimum=12))
+        self.empty_icon.setAlignment(Qt.AlignCenter)
         self.title = ElidedLabel("", min_width=40, max_hint_width=240)
         self.title.setObjectName("stageSideTitle")
         self.config = QLabel("")
         self.config.setObjectName("configPill")
         title_row.addWidget(self.bar)
+        title_row.addWidget(self.empty_icon)
         title_row.addWidget(self.title, 1)
         title_row.addWidget(self.config)
         layout.addLayout(title_row)
@@ -83,7 +88,15 @@ class _SideCard(QFrame):
         self.footer = QHBoxLayout()
         self.footer.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(self.footer)
-        self._sig = None
+        self._sig = object()
+        self._refresh_empty_icon()
+        self.set_info(None)
+
+    def _refresh_empty_icon(self):
+        sz = scaled_px(14, minimum=12)
+        self.empty_icon.setFixedSize(sz + 2, sz + 2)
+        col = themes.resolve(current_theme())["text_dim"]
+        self.empty_icon.setPixmap(icons.make("inbox", col, sz).pixmap(sz, sz))
 
     def set_info(self, info):
         """info=None 表示空状态。"""
@@ -92,6 +105,8 @@ class _SideCard(QFrame):
             return
         self._sig = sig
         if not info:
+            self.bar.hide()
+            self.empty_icon.show()
             self.title.setText(self._empty_text)
             set_label_color(self.title, themes.resolve(current_theme())["text_dim"])
             self.bar.set_color(None)
@@ -100,6 +115,8 @@ class _SideCard(QFrame):
             set_label_color(self.status, None)
             self.detail.setText("")
             return
+        self.empty_icon.hide()
+        self.bar.show()
         set_label_color(self.title, None)
         self.title.setText(info["title"])
         self.bar.set_color(info["color"])
@@ -176,7 +193,7 @@ class RunStageWidget(QWidget):
         outer.setSpacing(10)
         self._outer = outer
 
-        self.prev_card = _SideCard("上一个任务", "暂无上一项")
+        self.prev_card = _SideCard("上一个任务", "今天还没有完成的任务")
         self._prev_opacity = QGraphicsOpacityEffect(self.prev_card)
         self._prev_opacity.setOpacity(1.0)
         self.prev_card.setGraphicsEffect(self._prev_opacity)
@@ -196,10 +213,22 @@ class RunStageWidget(QWidget):
         self.hero_badge.setObjectName("stageBadge")
         self.hero_count = QLabel("")
         self.hero_count.setObjectName("hintLabel")
+        self.hero_progress_text = QLabel("")
+        self.hero_progress_text.setObjectName("monoMeta")
         head.addWidget(self.hero_badge)
         head.addStretch(1)
         head.addWidget(self.hero_count)
+        head.addWidget(self.hero_progress_text)
         hero_layout.addLayout(head)
+
+        self.progress = QProgressBar()
+        self.progress.setObjectName("stageProgress")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(scaled_px(4, minimum=3))
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        hero_layout.addWidget(self.progress)
+
         self.rows_layout = QVBoxLayout()
         self.rows_layout.setSpacing(12)
         hero_layout.addLayout(self.rows_layout)
@@ -217,7 +246,7 @@ class RunStageWidget(QWidget):
         self.arrow_right = QLabel("›")
         self.arrow_right.setObjectName("stageArrow")
         self.arrow_right.setAlignment(Qt.AlignCenter)
-        self.next_card = _SideCard("下一个任务", "队列已空")
+        self.next_card = _SideCard("下一个任务", "队列暂无待办任务")
         self._next_opacity = QGraphicsOpacityEffect(self.next_card)
         self._next_opacity.setOpacity(1.0)
         self.next_card.setGraphicsEffect(self._next_opacity)
@@ -228,7 +257,7 @@ class RunStageWidget(QWidget):
 
         outer.addWidget(self.prev_card, 2)
         outer.addWidget(self.arrow_left)
-        outer.addWidget(self.hero, 4)
+        outer.addWidget(self.hero, 5)
         outer.addWidget(self.arrow_right)
         outer.addWidget(self.next_card, 2)
 
@@ -370,6 +399,21 @@ class RunStageWidget(QWidget):
             self.hero.setProperty("active", active_val)
             self.hero.style().unpolish(self.hero)
             self.hero.style().polish(self.hero)
+        total_tasks = len(tasks)
+        done_cnt = sum(
+            1 for k in tasks
+            if isinstance(runs.get(k), dict) and runs[k].get("status") in ("success", "success_unverified")
+        )
+        if chain_status == "success" and total_tasks > 0 and done_cnt == 0:
+            done_cnt = total_tasks
+        self.progress.setVisible(total_tasks > 0)
+        if total_tasks > 0:
+            self.progress.setRange(0, total_tasks)
+            self.progress.setValue(min(done_cnt, total_tasks))
+            self.hero_progress_text.setText("已完成 {0}/{1}".format(done_cnt, total_tasks))
+        else:
+            self.hero_progress_text.setText("")
+
         self.idle_title.setVisible(not busy)
         self.idle_detail.setVisible(not busy)
         self.idle_btn.setVisible(not busy)
@@ -408,6 +452,9 @@ class RunStageWidget(QWidget):
 
     def refresh_theme(self):
         self._sig = None
+        self.prev_card._refresh_empty_icon()
+        self.next_card._refresh_empty_icon()
+        self.progress.setFixedHeight(scaled_px(4, minimum=3))
         buttons = [self.idle_btn, self.order_btn]
         for row in self._rows.values():
             buttons += [row.stop_btn, row.gui_btn, row.log_btn]

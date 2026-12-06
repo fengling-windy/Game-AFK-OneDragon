@@ -1,17 +1,21 @@
 """运行顺序页：可拖动重排任务卡片、设置相邻并行组、为同项目指定不同配置并添加多条任务。"""
 
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from afk_core import config, listval, project_ops
-from gui import themes
+from gui import icons, themes
 from gui.cards import CARDS_MIN_HEIGHT, CardsScrollArea, ProjectCard
 from gui.modern import (
     AnimatedButton,
@@ -21,8 +25,65 @@ from gui.modern import (
     current_theme,
     enable_smooth_scroll,
     links_color,
+    scaled_px,
 )
 from gui.spring import pick_drag_slot
+
+
+class _AddTaskDialog(QDialog):
+    """添加运行任务弹窗：带明确字段标签，取代顶部未标注双下拉框。"""
+
+    def __init__(self, projects, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("添加运行任务")
+        self.setMinimumWidth(scaled_px(360))
+        self._projects = projects or {}
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(14)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.project_combo = QComboBox()
+        for key, spec in self._projects.items():
+            short = project_ops.project_nav_name(key, spec)
+            self.project_combo.addItem(short, key)
+        self.project_combo.currentIndexChanged.connect(self._refresh_configs)
+
+        self.config_combo = QComboBox()
+        form.addRow("选择项目", self.project_combo)
+        form.addRow("配置 / 实例", self.config_combo)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        if ok_btn is not None:
+            ok_btn.setText("添加")
+            ok_btn.setObjectName("primary")
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._refresh_configs()
+
+    def _refresh_configs(self):
+        proj = str(self.project_combo.currentData() or "")
+        spec = self._projects.get(proj) or {}
+        self.config_combo.clear()
+        self.config_combo.addItem("默认配置", "")
+        if proj:
+            for label, val in project_ops.discover_project_configs(proj, spec):
+                self.config_combo.addItem(label, val)
+
+    def selection(self):
+        return (
+            str(self.project_combo.currentData() or ""),
+            str(self.config_combo.currentData() or ""),
+        )
 
 
 class RunOrderPage(QWidget):
@@ -67,37 +128,34 @@ class RunOrderPage(QWidget):
         bar = QFrame()
         bar.setObjectName("header")
         bar_layout = QHBoxLayout(bar)
-        bar_layout.setContentsMargins(16, 11, 16, 11)
+        bar_layout.setContentsMargins(16, 10, 16, 10)
         bar_layout.setSpacing(10)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
         title = QLabel("运行顺序")
-        title.setObjectName("sectionTitleCard")
-        hint = QLabel("按住卡片任意区域拖动调整执行先后；点相邻卡片「并行」将上下合并同时运行，箭头表示先后顺序。")
-        hint.setObjectName("hintLabel")
-        hint.setWordWrap(True)
-        title_col.addWidget(title)
-        title_col.addWidget(hint)
-        bar_layout.addLayout(title_col, 1)
+        title.setObjectName("title")
+        self.help_btn = QPushButton("")
+        self.help_btn.setObjectName("iconBtn")
+        self.help_btn.setCursor(Qt.PointingHandCursor)
+        self.help_btn.setToolTip(
+            "操作说明：\n"
+            "• 按住卡片空白区域拖动即可调整执行顺序\n"
+            "• 点击卡片右上角「⋯ → 与相邻任务并行」可让两张相邻卡片同时运行\n"
+            "• 箭头指示先后步骤顺序"
+        )
+        self._refresh_help_icon()
+        bar_layout.addWidget(title)
+        bar_layout.addWidget(self.help_btn)
+        bar_layout.addStretch(1)
 
-        add_box = QHBoxLayout()
-        add_box.setSpacing(6)
-        self.add_project_combo = QComboBox()
-        self.add_project_combo.setMinimumWidth(140)
-        self.add_project_combo.currentIndexChanged.connect(self._refresh_add_config_combo)
-        self.add_config_combo = QComboBox()
-        self.add_config_combo.setMinimumWidth(120)
         self.add_task_btn = AnimatedButton("+ 添加任务", variant="primary")
         self.add_task_btn.setObjectName("primary")
         self.add_task_btn.clicked.connect(self._on_add_task)
-        add_box.addWidget(self.add_project_combo)
-        add_box.addWidget(self.add_config_combo)
-        add_box.addWidget(self.add_task_btn)
-        bar_layout.addLayout(add_box)
+        bar_layout.addWidget(self.add_task_btn)
         outer.addWidget(bar)
 
-        self.cards_host = FlowHost(h_spacing=48, v_spacing=24, vertical_center=True)
+        self.cards_host = FlowHost(h_spacing=36, v_spacing=22, vertical_center=False)
+        self.cards_host.flow().setContentsMargins(10, 16, 10, 16)
+        self.cards_host.setObjectName("central")
         self.links = ParallelLinks(self.cards_host)
         self.links.set_color(links_color())
         self.cards_host.set_anim_step_hook(self.links.update)
@@ -116,32 +174,17 @@ class RunOrderPage(QWidget):
 
         self.reload_tasks()
 
+    def _refresh_help_icon(self):
+        btn_sz = scaled_px(26, minimum=22)
+        ic_sz = scaled_px(15, minimum=12)
+        self.help_btn.setFixedSize(btn_sz, btn_sz)
+        self.help_btn.setIcon(icons.make("help", themes.icon_color(current_theme(), subtle=True), ic_sz))
+        self.help_btn.setIconSize(QSize(ic_sz, ic_sz))
+
     # -- 数据与控件构建 -------------------------------------------------------
     def _populate_add_combos(self, registry=None):
         projects = (registry or self._registry_getter() or {}).get("projects", {}) or {}
-        current = self.add_project_combo.currentData()
-        self.add_project_combo.blockSignals(True)
-        self.add_project_combo.clear()
-        for key, spec in projects.items():
-            short = project_ops.project_nav_name(key, spec)
-            self.add_project_combo.addItem(short, key)
-        idx = self.add_project_combo.findData(current)
-        self.add_project_combo.setCurrentIndex(max(0, idx))
-        self.add_project_combo.blockSignals(False)
         self.add_task_btn.setEnabled(bool(projects))
-        self._refresh_add_config_combo(registry=registry)
-
-    def _refresh_add_config_combo(self, _idx=0, registry=None):
-        proj = str(self.add_project_combo.currentData() or "")
-        projects = (registry or self._registry_getter() or {}).get("projects", {}) or {}
-        spec = projects.get(proj) or {}
-        self.add_config_combo.blockSignals(True)
-        self.add_config_combo.clear()
-        self.add_config_combo.addItem("默认配置", "")
-        if proj:
-            for label, val in project_ops.discover_project_configs(proj, spec):
-                self.add_config_combo.addItem(label, val)
-        self.add_config_combo.blockSignals(False)
 
     def _make_card(self, task, spec, config_options):
         tid = task["id"]
@@ -206,12 +249,17 @@ class RunOrderPage(QWidget):
 
     # -- 任务增删 / 配置切换 --------------------------------------------------
     def _on_add_task(self):
-        proj = str(self.add_project_combo.currentData() or "")
+        registry = self._registry_getter() or {}
+        projects = registry.get("projects", {}) or {}
+        if not projects:
+            return
+        dlg = _AddTaskDialog(projects, parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        proj, cfg = dlg.selection()
         if not proj:
             return
-        cfg = str(self.add_config_combo.currentData() or "")
         settings = self._settings_getter()
-        registry = self._registry_getter()
         tid = project_ops.add_task(proj, cfg, settings=settings, registry=registry)
         self.reload_tasks(settings=self._settings_getter(), registry=registry)
         self._log(
@@ -525,6 +573,7 @@ class RunOrderPage(QWidget):
     def refresh_theme(self, color_getter=None, runs=None):
         if color_getter is not None:
             self._color_getter = color_getter
+        self._refresh_help_icon()
         self.links.set_color(links_color())
         self.add_task_btn.set_variant(self.add_task_btn.variant_name)
         runs = runs if runs is not None else (self._runs_getter() or {})

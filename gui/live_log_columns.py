@@ -8,8 +8,8 @@
 - 行追加遵循「只有追加前本来就停在底部才跟着滚」，用户往上翻着读历史不被拽走。
 """
 
-from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPalette
+from PySide6.QtCore import QSize, QTimer, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPalette
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,13 +17,16 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
+    QPushButton,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from gui import themes
+from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
     ElidedLabel,
@@ -72,9 +75,10 @@ class _ColorDot(QWidget):
 
 
 class LogColumn(QFrame):
-    """一列日志：标题行（色点 + 名称 + 状态 + 自动滚动 + 清空 + 关闭）+ 文本区。"""
+    """一列日志：标题行（色点 + 名称 + 状态 + 图标操作）+ 文本区 / 空状态引导。"""
 
     close_requested = Signal(str)
+    start_requested = Signal()
 
     def __init__(self, key, title, color, parent=None):
         super().__init__(parent)
@@ -93,29 +97,34 @@ class LogColumn(QFrame):
         header.setObjectName("logColumnHeader")
         self._header = header
         head = QHBoxLayout(header)
-        head.setContentsMargins(10, 7, 6, 7)
+        head.setContentsMargins(10, 6, 8, 6)
         head.setSpacing(6)
         self._dot = _ColorDot(color, parent=header)
         self.title_label = ElidedLabel(title, min_width=40, max_hint_width=200)
         self.title_label.setObjectName("stageSideTitle")
         self.status_label = QLabel("")
         self.status_label.setObjectName("hintLabel")
-        self.follow_check = AnimatedButton("↓", variant="parallel")
+
+        self.follow_check = QPushButton("")
+        self.follow_check.setObjectName("iconBtn")
         self.follow_check.setCheckable(True)
         self.follow_check.setChecked(True)
-        self.follow_check.setFixedWidth(scaled_px(26))
+        self.follow_check.setCursor(Qt.PointingHandCursor)
         self.follow_check.setToolTip("自动跟随最新日志（高亮=开启，往上翻阅时不会被拉回）")
-        self.follow_check.toggled.connect(
-            lambda checked: self.follow_check.set_variant("parallel" if checked else "mini")
-        )
-        self.clear_btn = AnimatedButton("清", variant="mini")
-        self.clear_btn.setFixedWidth(scaled_px(26))
+        self.follow_check.toggled.connect(self._sync_follow_style)
+
+        self.clear_btn = QPushButton("")
+        self.clear_btn.setObjectName("iconBtn")
+        self.clear_btn.setCursor(Qt.PointingHandCursor)
         self.clear_btn.setToolTip("清空此列日志")
         self.clear_btn.clicked.connect(self.clear)
-        self.close_btn = AnimatedButton("×", variant="mini")
-        self.close_btn.setFixedWidth(scaled_px(24))
+
+        self.close_btn = QPushButton("")
+        self.close_btn.setObjectName("iconBtn")
+        self.close_btn.setCursor(Qt.PointingHandCursor)
         self.close_btn.setToolTip("关闭这一列（本次运行内不会再自动打开）")
         self.close_btn.clicked.connect(lambda: self.close_requested.emit(self.key))
+
         head.addWidget(self._dot)
         head.addWidget(self.title_label, 1)
         head.addWidget(self.status_label)
@@ -124,14 +133,67 @@ class LogColumn(QFrame):
         head.addWidget(self.close_btn)
         outer.addWidget(header)
 
+        self._body_stack = QStackedWidget()
         self.view = QPlainTextEdit()
         self.view.setReadOnly(True)
         self.view.setUndoRedoEnabled(False)
         self.view.setMaximumBlockCount(4000)
         self.view.setFont(_mono_font())
         enable_smooth_scroll(self.view)
-        outer.addWidget(self.view, 1)
+
+        self._empty_pane = QWidget()
+        empty_lay = QVBoxLayout(self._empty_pane)
+        empty_lay.setAlignment(Qt.AlignCenter)
+        empty_lay.setSpacing(8)
+        self._empty_icon = QLabel("")
+        self._empty_icon.setAlignment(Qt.AlignCenter)
+        empty_txt = QLabel("开始运行后，各项目日志会在这里分栏显示")
+        empty_txt.setObjectName("hintLabel")
+        empty_txt.setAlignment(Qt.AlignCenter)
+        self._empty_start_btn = AnimatedButton("开始运行", variant="mini")
+        self._empty_start_btn.clicked.connect(self.start_requested.emit)
+        empty_lay.addWidget(self._empty_icon)
+        empty_lay.addWidget(empty_txt)
+        empty_lay.addWidget(self._empty_start_btn, 0, Qt.AlignCenter)
+
+        self._body_stack.addWidget(self._empty_pane)
+        self._body_stack.addWidget(self.view)
+        self._body_stack.setCurrentWidget(self._empty_pane)
+        outer.addWidget(self._body_stack, 1)
+
+        self._refresh_icons()
         self.set_color(color)
+
+    def _sync_follow_style(self, checked=None):
+        is_on = self.follow_check.isChecked() if checked is None else bool(checked)
+        self.follow_check.setProperty("active", "true" if is_on else "false")
+        self.follow_check.style().unpolish(self.follow_check)
+        self.follow_check.style().polish(self.follow_check)
+        tok = themes.resolve(current_theme())
+        ic_sz = scaled_px(14, minimum=12)
+        col = tok["accent"] if is_on else themes.icon_color(current_theme(), subtle=True)
+        self.follow_check.setIcon(icons.make("arrow_down", col, ic_sz))
+        self.follow_check.setIconSize(QSize(ic_sz, ic_sz))
+
+    def _refresh_icons(self):
+        btn_sz = scaled_px(26, minimum=22)
+        ic_sz = scaled_px(14, minimum=12)
+        for btn in (self.follow_check, self.clear_btn, self.close_btn):
+            btn.setFixedSize(btn_sz, btn_sz)
+        subtle = themes.icon_color(current_theme(), subtle=True)
+        self._sync_follow_style()
+        self.clear_btn.setIcon(icons.make("trash", subtle, ic_sz))
+        self.clear_btn.setIconSize(QSize(ic_sz, ic_sz))
+        self.close_btn.setIcon(icons.make("close", subtle, ic_sz))
+        self.close_btn.setIconSize(QSize(ic_sz, ic_sz))
+        e_sz = scaled_px(28, minimum=22)
+        self._empty_icon.setPixmap(icons.make("inbox", themes.resolve(current_theme())["text_dim"], e_sz).pixmap(e_sz, e_sz))
+
+    def _sync_empty_view(self):
+        has_content = not self.view.document().isEmpty()
+        target = self.view if has_content else self._empty_pane
+        if self._body_stack.currentWidget() is not target:
+            self._body_stack.setCurrentWidget(target)
 
     def set_color(self, color):
         self._dot.set_color(color)
@@ -176,6 +238,7 @@ class LogColumn(QFrame):
             return
         stick = follow and self.follow_check.isChecked() and self._at_bottom()
         self._write_html_chunk(lines)
+        self._sync_empty_view()
         if stick:
             self._scroll_bottom()
 
@@ -196,6 +259,7 @@ class LogColumn(QFrame):
                     self._scroll_bottom()
             finally:
                 self.view.setUpdatesEnabled(True)
+            self._sync_empty_view()
             return
 
         # 超过单帧安全阈值时分片异步写入，首片立即渲染，后续按事件循环切片追赶
@@ -208,6 +272,7 @@ class LogColumn(QFrame):
                 self._scroll_bottom()
         finally:
             self.view.setUpdatesEnabled(True)
+        self._sync_empty_view()
 
         offset = [chunk_size]
 
@@ -240,22 +305,19 @@ class LogColumn(QFrame):
         self._rendering_chunks = False
         self._pending_tail.clear()
         self.view.clear()
+        self._sync_empty_view()
 
     def refresh_theme(self, color):
         self.setMinimumWidth(scaled_px(180))
         self._dot.refresh_scale()
-        self.follow_check.setFixedWidth(scaled_px(26))
-        self.clear_btn.setFixedWidth(scaled_px(26))
-        self.close_btn.setFixedWidth(scaled_px(24))
+        self._refresh_icons()
         self.set_color(color)
         # 按新主题重设状态文字色
         prev_color = self._status_color
         self._status_color = object()
         self.set_status(self.status_label.text(), prev_color)
         self.view.setFont(_mono_font())
-        self.follow_check.set_variant("parallel" if self.follow_check.isChecked() else "mini")
-        for btn in (self.clear_btn, self.close_btn):
-            btn.set_variant(btn.variant_name)
+        self._empty_start_btn.set_variant(self._empty_start_btn.variant_name)
 
 
 class MultiColumnLogBoard(QFrame):
@@ -264,6 +326,7 @@ class MultiColumnLogBoard(QFrame):
     auto_open_toggled = Signal(bool)
     rerender_requested = Signal()
     columns_changed = Signal()
+    start_requested = Signal()
 
     def __init__(self, auto_open=True, parent=None):
         super().__init__(parent)
@@ -288,44 +351,60 @@ class MultiColumnLogBoard(QFrame):
         title.setObjectName("sectionTitleCard")
         self.count_label = QLabel("")
         self.count_label.setObjectName("hintLabel")
-        self.add_combo = QComboBox()
-        self.add_combo.setMinimumWidth(110)
-        self.add_btn = AnimatedButton("打开列", variant="mini")
-        self.add_btn.clicked.connect(self._on_add_clicked)
-        self.auto_open_check = QCheckBox("运行时自动开启")
-        self.auto_open_check.setChecked(bool(auto_open))
-        self.auto_open_check.setToolTip("项目开始运行时自动为它新开一列日志")
-        self.auto_open_check.toggled.connect(self.auto_open_toggled.emit)
+
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索日志关键字…")
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(220)
+        self.search.setMinimumWidth(scaled_px(160))
+        self.search.setMaximumWidth(scaled_px(250))
+        self._search_icon_action = self.search.addAction(
+            icons.make("search", themes.icon_color(current_theme(), subtle=True), scaled_px(14, minimum=12)),
+            QLineEdit.LeadingPosition,
+        )
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(120)
         self._search_timer.timeout.connect(self.rerender_requested.emit)
         self.search.textChanged.connect(lambda *_: self._search_timer.start())
+
         self.level_combo = QComboBox()
         self.level_combo.setToolTip("按日志级别快速过滤")
         self.level_combo.addItem("全部级别", "all")
         self.level_combo.addItem("警告/错误", "warn")
         self.level_combo.addItem("仅错误", "error")
         self.level_combo.currentIndexChanged.connect(lambda *_: self.rerender_requested.emit())
-        self.autoscroll_check = QCheckBox("自动滚动")
+
+        self.add_combo = QComboBox()
+        self.add_combo.setMinimumWidth(scaled_px(110))
+        self.add_btn = AnimatedButton("打开列", variant="mini")
+        self.add_btn.clicked.connect(self._on_add_clicked)
+
+        # 隐藏的兼容 CheckBox（保持历史调用方读写 .auto_open_check / .autoscroll_check 不变）
+        self.auto_open_check = QCheckBox("运行时自动开启", self)
+        self.auto_open_check.setChecked(bool(auto_open))
+        self.auto_open_check.hide()
+        self.auto_open_check.toggled.connect(self.auto_open_toggled.emit)
+
+        self.autoscroll_check = QCheckBox("自动滚动", self)
         self.autoscroll_check.setChecked(True)
-        clear_all = AnimatedButton("清空全部", variant="mini")
-        clear_all.clicked.connect(self.clear_all)
+        self.autoscroll_check.hide()
+
+        self.options_btn = QPushButton("")
+        self.options_btn.setObjectName("iconBtn")
+        self.options_btn.setCursor(Qt.PointingHandCursor)
+        self.options_btn.setToolTip("日志选项（自动开启 / 自动滚动 / 清空全部）")
+        self.options_btn.clicked.connect(self._open_options_menu)
+        self._refresh_board_icons()
+
         bar.addWidget(title)
         bar.addWidget(self.count_label)
-        bar.addSpacing(6)
-        bar.addWidget(self.add_combo)
-        bar.addWidget(self.add_btn)
+        bar.addSpacing(4)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.level_combo)
         bar.addStretch(1)
-        bar.addWidget(self.auto_open_check)
-        bar.addWidget(self.autoscroll_check)
-        bar.addWidget(clear_all)
+        bar.addWidget(self.add_combo)
+        bar.addWidget(self.add_btn)
+        bar.addWidget(self.options_btn)
         outer.addLayout(bar)
 
         self.splitter = QSplitter(Qt.Horizontal)
@@ -449,6 +528,7 @@ class MultiColumnLogBoard(QFrame):
         default_dot = themes.resolve(current_theme())["nav_text"]
         col = LogColumn(key, title or self._title_for(key), color or default_dot)
         col.close_requested.connect(lambda k: self.close_column(k, user_initiated=True))
+        col.start_requested.connect(self.start_requested.emit)
         self._columns[key] = col
         self.splitter.addWidget(col)
         if backfill_lines:
@@ -597,7 +677,38 @@ class MultiColumnLogBoard(QFrame):
             else:
                 col.set_status("", None)
 
+    def _refresh_board_icons(self):
+        btn_sz = scaled_px(28, minimum=24)
+        ic_sz = scaled_px(15, minimum=12)
+        subtle = themes.icon_color(current_theme(), subtle=True)
+        self.options_btn.setFixedSize(btn_sz, btn_sz)
+        self.options_btn.setIcon(icons.make("more", subtle, ic_sz))
+        self.options_btn.setIconSize(QSize(ic_sz, ic_sz))
+        if hasattr(self, "_search_icon_action"):
+            self._search_icon_action.setIcon(icons.make("search", subtle, scaled_px(14, minimum=12)))
+
+    def _open_options_menu(self):
+        menu = QMenu(self)
+        act_auto = QAction("运行时自动开启项目日志列", menu)
+        act_auto.setCheckable(True)
+        act_auto.setChecked(self.auto_open_check.isChecked())
+        act_auto.toggled.connect(self.auto_open_check.setChecked)
+        menu.addAction(act_auto)
+
+        act_scroll = QAction("新日志自动滚动到底部", menu)
+        act_scroll.setCheckable(True)
+        act_scroll.setChecked(self.autoscroll_check.isChecked())
+        act_scroll.toggled.connect(self.autoscroll_check.setChecked)
+        menu.addAction(act_scroll)
+
+        menu.addSeparator()
+        act_clear = QAction("清空全部日志列", menu)
+        act_clear.triggered.connect(self.clear_all)
+        menu.addAction(act_clear)
+        menu.exec(self.options_btn.mapToGlobal(self.options_btn.rect().bottomLeft()))
+
     def refresh_theme(self, color_fn=None):
+        self._refresh_board_icons()
         for key, col in self._columns.items():
             color = color_fn(key) if color_fn is not None else None
             col.refresh_theme(color or "#8b97ad")

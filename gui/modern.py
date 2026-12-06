@@ -33,6 +33,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
+    Signal,
 )
 from PySide6.QtGui import (
     QColor,
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QGraphicsOpacityEffect,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QLayout,
     QPushButton,
@@ -99,6 +101,7 @@ class ElidedLabel(QLabel):
 
     def setText(self, text):
         self._full_text = str(text)
+        self.updateGeometry()
         self._apply_elide()
 
     def text(self):
@@ -135,9 +138,11 @@ class ElidedLabel(QLabel):
 
     def sizeHint(self):
         hint = super().sizeHint()
-        if self._max_hint_width > 0 and hint.width() > self._max_hint_width:
-            return QSize(self._max_hint_width, hint.height())
-        return hint
+        full_w = self.fontMetrics().horizontalAdvance(self._full_text) + 6 if self._full_text else self._min_width
+        w = max(self._min_width, full_w)
+        if self._max_hint_width > 0:
+            w = min(w, self._max_hint_width)
+        return QSize(w, hint.height())
 
 
 
@@ -984,14 +989,15 @@ class StatusDot(QWidget):
 # ---------------------------------------------------------------------------
 
 class AnimatedPill(QWidget):
-    """背景/边框/文字颜色平滑过渡的状态胶囊（替代 QLabel#pill）。"""
+    """背景/边框/文字颜色平滑过渡的状态胶囊或无边框圆点状态标签。"""
 
     def text(self):
         return self._text
 
-    def __init__(self, text="", color=None, parent=None):
+    def __init__(self, text="", color=None, parent=None, badge_style="pill"):
         super().__init__(parent)
         self._text = str(text)
+        self._badge_style = badge_style
         # 同 StatusDot：默认「等待」色跟当前主题走，别把深色主题的值带进浅色。
         color = color or themes.status_color(current_theme(), "pending")
         self._cur = QColor(str(color))
@@ -999,14 +1005,15 @@ class AnimatedPill(QWidget):
         self.refresh_scale()
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(300)
+        self._anim.setDuration(260)
         self._anim.setEasingCurve(md3_emphasized_decelerate())
         self._anim.valueChanged.connect(self._on_value)
 
     def refresh_scale(self):
         font = QFont("Microsoft YaHei UI")
-        font.setPixelSize(max(10, int(round(13 * current_ui_scale()))))
-        font.setWeight(QFont.Bold)
+        px = 12 if self._badge_style == "dot" else 13
+        font.setPixelSize(max(10, int(round(px * current_ui_scale()))))
+        font.setWeight(QFont.DemiBold if self._badge_style == "dot" else QFont.Bold)
         self.setFont(font)
         self.updateGeometry()
         self.update()
@@ -1021,12 +1028,8 @@ class AnimatedPill(QWidget):
         self._text = text
         target = QColor(str(color))
         if text_changed:
-            # 只有文字变了才需要让布局重算 sizeHint；配色变了不影响尺寸。
-            # 300ms 轮询下胶囊每轮都会被 set_state 一次，无条件 updateGeometry
-            # 会把整条布局链都标脏（实测空转 20 轮白打 20 次布局失效）。
             self.updateGeometry()
         if target == self._target:
-            # 状态未变（如 300ms 轮询重复设置）：不打断进行中的过渡动画
             if text_changed:
                 self.update()
             return
@@ -1039,11 +1042,26 @@ class AnimatedPill(QWidget):
 
     def sizeHint(self):
         fm = self.fontMetrics()
-        return QSize(fm.horizontalAdvance(self._text) + 30, fm.height() + 12)
+        if self._badge_style == "dot":
+            return QSize(fm.horizontalAdvance(self._text) + 18, fm.height() + 6)
+        return QSize(fm.horizontalAdvance(self._text) + 28, fm.height() + 10)
 
     def paintEvent(self, ev):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        if self._badge_style == "dot":
+            h = float(self.height())
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(self._cur))
+            painter.drawEllipse(QPointF(5.5, h * 0.5), 3.6, 3.6)
+            painter.setPen(QColor(self._cur))
+            painter.setFont(self.font())
+            painter.drawText(
+                QRectF(14.0, 0.0, max(0.0, float(self.width()) - 14.0), h),
+                int(Qt.AlignLeft | Qt.AlignVCenter),
+                self._text,
+            )
+            return
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = rect.height() / 2.0
 
@@ -1574,4 +1592,152 @@ class CardBackground(QWidget):
         x = (scaled.width() - self.width()) // 2
         y = (scaled.height() - self.height()) // 2
         painter.drawPixmap(-x, -y, scaled)
+
+
+class ToggleSwitch(QWidget):
+    """现代胶囊拨动开关（兼容 QCheckBox 的 isChecked/setChecked/toggled 接口）。"""
+
+    toggled = Signal(bool)
+
+    def __init__(self, checked=False, parent=None):
+        super().__init__(parent)
+        self._checked = bool(checked)
+        self._pos = 1.0 if self._checked else 0.0
+        self._hover = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(160)
+        self._anim.setEasingCurve(md3_emphasized_decelerate())
+        self._anim.valueChanged.connect(self._on_pos)
+        self._update_fixed_size()
+
+    def _update_fixed_size(self):
+        w = max(36, scaled_px(40))
+        h = max(20, scaled_px(22))
+        self.setFixedSize(w, h)
+
+    def _on_pos(self, val):
+        self._pos = float(val)
+        self.update()
+
+    def isChecked(self):
+        return self._checked
+
+    def setChecked(self, state):
+        state = bool(state)
+        if state == self._checked:
+            return
+        self._checked = state
+        self._anim.stop()
+        if not self.isVisible():
+            self._pos = 1.0 if state else 0.0
+        else:
+            self._anim.setStartValue(self._pos)
+            self._anim.setEndValue(1.0 if state else 0.0)
+            self._anim.start()
+        self.toggled.emit(state)
+        self.update()
+
+    def enterEvent(self, ev):
+        self._hover = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hover = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.isEnabled() and self.rect().contains(ev.position().toPoint()):
+            self.setChecked(not self._checked)
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter) and self.isEnabled():
+            self.setChecked(not self._checked)
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def paintEvent(self, ev):
+        tok = themes.resolve(current_theme())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        w = float(self.width())
+        h = float(self.height())
+        r = h * 0.5
+        rect = QRectF(0.75, 0.75, w - 1.5, h - 1.5)
+
+        off_bg = QColor(tok["input_bg"])
+        on_bg = QColor(tok["accent_hover"] if self._hover else tok["accent"])
+        track_col = _mix(off_bg, on_bg, self._pos)
+        border_off = QColor(tok["input_border_hover"] if self._hover else tok["input_border"])
+        border_col = _mix(border_off, on_bg, self._pos)
+
+        if not self.isEnabled():
+            track_col.setAlpha(120)
+            border_col.setAlpha(120)
+
+        painter.setPen(QPen(border_col, 1.3))
+        painter.setBrush(track_col)
+        painter.drawRoundedRect(rect, r - 0.75, r - 0.75)
+
+        margin = 3.0
+        knob_d = h - margin * 2.0
+        knob_x = margin + (w - margin * 2.0 - knob_d) * self._pos
+        knob_col = QColor(tok["on_accent"]) if self._pos > 0.35 else QColor(tok["text_muted"])
+        if not self.isEnabled():
+            knob_col.setAlpha(140)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(knob_col)
+        painter.drawEllipse(QRectF(knob_x, margin, knob_d, knob_d))
+
+
+class SegmentedControl(QFrame):
+    """横向分段选择器（用于 UI 缩放等有限枚举选项）。"""
+
+    valueChanged = Signal(object)
+
+    def __init__(self, options, current=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("segmentedWrap")
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(2)
+        self._buttons = []
+        self._value = current
+        for val, label in options:
+            btn = QPushButton(str(label))
+            btn.setObjectName("segmentedBtn")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.clicked.connect(lambda _checked=False, v=val: self._select(v, emit=True))
+            lay.addWidget(btn)
+            self._buttons.append((val, btn))
+        if current is not None:
+            self.setValue(current)
+
+    def value(self):
+        return self._value
+
+    def _select(self, val, emit=False):
+        changed = val != self._value
+        self._value = val
+        for v, btn in self._buttons:
+            btn.blockSignals(True)
+            btn.setChecked(v == val)
+            btn.blockSignals(False)
+        if emit and changed:
+            self.valueChanged.emit(val)
+
+    def setValue(self, val):
+        self._select(val, emit=False)
+
 

@@ -358,6 +358,88 @@ def icon_info(color=None):
     return _icon(pix)
 
 
+def icon_more(color=None):
+    """更多菜单：横向三点。"""
+    color = color or default_color()
+    pix, p = _canvas()
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    for cx in (6.0, 12.0, 18.0):
+        p.drawEllipse(QPointF(cx, 12.0), 1.6, 1.6)
+    p.end()
+    return _icon(pix)
+
+
+def icon_arrow_down(color=None):
+    """跟随到底部：向下箭头 + 底线。"""
+    color = color or default_color()
+    pix, p = _canvas()
+    _pen(p, color)
+    p.drawLine(QPointF(12.0, 4.5), QPointF(12.0, 15.5))
+    p.drawPolyline([QPointF(7.5, 11.5), QPointF(12.0, 16.0), QPointF(16.5, 11.5)])
+    p.drawLine(QPointF(6.0, 19.5), QPointF(18.0, 19.5))
+    p.end()
+    return _icon(pix)
+
+
+def icon_help(color=None):
+    """帮助：圆圈 + 问号。"""
+    color = color or default_color(subtle=True)
+    pix, p = _canvas()
+    _pen(p, color)
+    p.drawEllipse(QRectF(3.5, 3.5, 17.0, 17.0))
+    path = QPainterPath()
+    path.moveTo(QPointF(9.5, 9.5))
+    path.cubicTo(QPointF(9.5, 7.2), QPointF(14.5, 7.2), QPointF(14.5, 9.8))
+    path.cubicTo(QPointF(14.5, 11.5), QPointF(12.0, 11.8), QPointF(12.0, 13.6))
+    p.drawPath(path)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawEllipse(QPointF(12.0, 16.6), 1.15, 1.15)
+    p.end()
+    return _icon(pix)
+
+
+def icon_inbox(color=None):
+    """空状态：收件箱托盘。"""
+    color = color or default_color(subtle=True)
+    pix, p = _canvas()
+    _pen(p, color, width=1.8)
+    p.drawRoundedRect(QRectF(3.5, 5.0, 17.0, 14.0), 3.0, 3.0)
+    p.drawPolyline([QPointF(3.8, 13.0), QPointF(8.5, 13.0), QPointF(10.0, 15.2),
+                    QPointF(14.0, 15.2), QPointF(15.5, 13.0), QPointF(20.2, 13.0)])
+    p.end()
+    return _icon(pix)
+
+
+def icon_stop(color=None):
+    """停止：圆角方块。"""
+    color = color or default_color()
+    pix, p = _canvas()
+    _pen(p, color)
+    p.drawRoundedRect(QRectF(6.5, 6.5, 11.0, 11.0), 2.0, 2.0)
+    p.end()
+    return _icon(pix)
+
+
+def icon_folder(color=None):
+    """文件夹。"""
+    color = color or default_color(subtle=True)
+    pix, p = _canvas()
+    _pen(p, color, width=1.9)
+    path = QPainterPath()
+    path.moveTo(QPointF(3.5, 7.5))
+    path.lineTo(QPointF(9.0, 7.5))
+    path.lineTo(QPointF(11.0, 9.5))
+    path.lineTo(QPointF(20.5, 9.5))
+    path.lineTo(QPointF(20.5, 18.5))
+    path.lineTo(QPointF(3.5, 18.5))
+    path.closeSubpath()
+    p.drawPath(path)
+    p.end()
+    return _icon(pix)
+
+
 # 图标是「只与 (名字, 实际颜色, 像素尺寸) 有关」的纯函数产物。
 # 建卡、切换主题、重建状态页都会反复取同一批图标，按三元组缓存后避免重复创建
 # 72x72 QPixmap 与 QPainter 光栅化开销（上限 128 条防止任意自定义色无限增长）。
@@ -398,6 +480,12 @@ ICONS = {
     "sidebar_collapse": icon_sidebar_collapse,
     "sidebar_expand": icon_sidebar_expand,
     "info": icon_info,
+    "more": icon_more,
+    "arrow_down": icon_arrow_down,
+    "help": icon_help,
+    "inbox": icon_inbox,
+    "stop": icon_stop,
+    "folder": icon_folder,
 }
 
 
