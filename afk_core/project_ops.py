@@ -46,11 +46,9 @@ SUPPORTED_PROJECTS = [
             "allow_nonzero_on_finish": True,
             "min_runtime_sec": 120,
             "config_dir": "configs\\March7thAssistant",
-            "links": [
-                {"link": "config", "store": "config"},
-                {"link": "settings", "store": "settings"},
-            ],
-            "sync_files": [{"path": "config.yaml", "store": "config.yaml"}],
+            "env": {"M7A_DATA_DIR": "{config_dir}\\userdata"},
+            "links": [],
+            "sync_files": [{"path": "{config_dir}\\userdata\\config.yaml", "store": "config.yaml"}],
             "success_patterns": ["停止运行"],
             "error_patterns": ["发生错误", "Traceback \\(most recent call last\\)"],
             "finish_patterns": ["停止运行"],
@@ -778,9 +776,21 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
                 _rollback_spec(reg_key)
             return False, "构建失败（退出码 {0}）".format(code)
     elif spec.get("launch_type", "python") == "python":
-        uv_cmd = ["uv", "sync"] + _rewrite_uv_args(item.get("uv_args"))
-        log_cb(" ".join(uv_cmd))
-        code = _stream(uv_cmd, project_dir, log_cb)
+        rewritten = _rewrite_uv_args(item.get("uv_args"))
+        has_lock = (project_dir / "uv.lock").is_file()
+        if has_lock and "--frozen" not in rewritten and "--locked" not in rewritten:
+            uv_cmd = ["uv", "sync", "--frozen"] + rewritten
+            log_cb(" ".join(uv_cmd))
+            code = _stream(uv_cmd, project_dir, log_cb)
+            if code != 0:
+                log_cb("uv sync --frozen 失败，尝试普通 uv sync…")
+                uv_cmd = ["uv", "sync"] + rewritten
+                log_cb(" ".join(uv_cmd))
+                code = _stream(uv_cmd, project_dir, log_cb)
+        else:
+            uv_cmd = ["uv", "sync"] + rewritten
+            log_cb(" ".join(uv_cmd))
+            code = _stream(uv_cmd, project_dir, log_cb)
         if code != 0:
             if spec_added:
                 _rollback_spec(reg_key)

@@ -1767,14 +1767,29 @@ class ProjectConfigPage(QWidget):
                 from afk_core.events import EventBus
                 from afk_core.updater import Updater
 
-                bus = self._bus or EventBus()
-                res = Updater(bus, config.settings()).update_project(key, spec)
+                inner_bus = self._bus or EventBus()
+
+                class _OpForwardBus:
+                    def emit(self_, event):
+                        inner_bus.emit(event)
+                        if isinstance(event, dict) and event.get("message"):
+                            lvl = str(event.get("level") or "info").lower()
+                            prefix = "[错误] " if lvl == "error" else ("[警告] " if lvl == "warn" else "")
+                            self._op_line.emit(prefix + str(event["message"]))
+
+                res = Updater(_OpForwardBus(), config.settings()).update_project(key, spec)
+                ok = bool((res or {}).get("ok", True))
                 updated = bool((res or {}).get("updated"))
+                err = str((res or {}).get("error") or "").strip()
                 steps = (res or {}).get("steps") or []
                 for step in steps:
                     self._op_line.emit("步骤：{0}".format(step))
-                msg = "已更新至最新" if updated else "已是最新版本（或无需更新）"
-                ok = True
+                if not ok:
+                    msg = "更新失败：{0}".format(err or "请查看下方输出日志")
+                elif updated:
+                    msg = "已更新至最新"
+                else:
+                    msg = "已是最新版本（或无需更新）"
             except Exception as exc:
                 ok, msg = False, "更新失败：{0}".format(exc)
             self._op_done.emit("update", ok, "{0} {1}".format(key, msg))

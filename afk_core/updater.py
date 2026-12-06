@@ -10,6 +10,20 @@ from . import config
 from .numval import as_int
 from .proc import host_env, run as proc_run
 
+# 由包管理器（uv / pnpm / npm）在依赖同步时容易因版本或 CRLF 差异被改写的锁文件；
+# 更新拉取前自动还原可避免无意义的本地冲突卡死后续 git pull。
+_AUTO_LOCKFILES = ("uv.lock", "pnpm-lock.yaml", "package-lock.json")
+
+
+def _summarize_git_error(out):
+    lines = [line.strip() for line in str(out or "").splitlines() if line.strip()]
+    if not lines:
+        return "git pull 失败"
+    picked = [line for line in lines if any(k in line.lower() for k in ("error:", "fatal:", "aborting", "cannot", "would be overwritten"))]
+    if picked:
+        return " | ".join(picked[:3])[:260]
+    return " | ".join(lines[-2:])[:260]
+
 
 class Updater:
     def __init__(self, bus, settings=None):
@@ -96,22 +110,52 @@ class Updater:
                     return True
         return False
 
+    def _restore_dirty_lockfiles(self, key, project):
+        code, out = self._git(project, ["diff", "--name-only", "--"] + list(_AUTO_LOCKFILES), timeout=60)
+        if code != 0:
+            return []
+        allowed = set(_AUTO_LOCKFILES)
+        dirty = [line.strip() for line in out.splitlines() if line.strip() in allowed]
+        if not dirty:
+            return []
+        rc, _ = self._git(project, ["checkout", "-q", "--"] + dirty, timeout=60)
+        if rc == 0:
+            self._emit(key, "restored modified lockfile before pull: {0}".format(", ".join(dirty)))
+            return dirty
+        return []
+
     def _hook_command(self, key, spec, hook, project):
         cmd = [str(item).format(project=str(project), root=str(config.ROOT)) for item in hook.get("cmd", [])]
         if not cmd:
             return False, "empty command"
         label = hook.get("label", " ".join(cmd[:3]))
         self._emit(key, "update hook: {0}".format(label))
-        code, out = self._run(
-            cmd,
-            cwd=hook.get("cwd", project),
-            timeout=as_int(
-                hook.get("timeout_sec", 1800),
-                1800,
-                low=1,
-                what="update_hooks.timeout_sec",
-            ),
+        timeout = as_int(
+            hook.get("timeout_sec", 1800),
+            1800,
+            low=1,
+            what="update_hooks.timeout_sec",
         )
+        cwd = hook.get("cwd", project)
+        is_uv_sync = Path(cmd[0]).name.lower() in ("uv", "uv.exe") and len(cmd) >= 2 and cmd[1] == "sync"
+        if is_uv_sync:
+            from .project_ops import _rewrite_uv_args
+
+            base_args = _rewrite_uv_args(cmd[2:])
+            has_lock = (Path(cwd) / "uv.lock").is_file()
+            if has_lock and "--frozen" not in base_args and "--locked" not in base_args:
+                code, out = self._run([cmd[0], "sync", "--frozen"] + base_args, cwd=cwd, timeout=timeout)
+                if code != 0:
+                    self._emit(key, "uv sync --frozen failed, retrying without --frozen", level="warn")
+                    code, out = self._run([cmd[0], "sync"] + base_args, cwd=cwd, timeout=timeout)
+                    if code == 0:
+                        self._restore_dirty_lockfiles(key, project)
+            else:
+                code, out = self._run([cmd[0], "sync"] + base_args, cwd=cwd, timeout=timeout)
+                if code == 0 and has_lock:
+                    self._restore_dirty_lockfiles(key, project)
+        else:
+            code, out = self._run(cmd, cwd=cwd, timeout=timeout)
         if code == 0:
             self._emit(key, "update hook ok: {0}".format(label))
         else:
@@ -151,9 +195,11 @@ class Updater:
     def update_project(self, key, spec=None):
         spec = spec or (config.registry().get("projects", {}) or {}).get(key, {})
         project = config.project_dir(spec)
-        result = {"project": key, "updated": False, "steps": []}
+        result = {"project": key, "ok": True, "updated": False, "error": "", "steps": []}
         if not project.exists():
             self._emit(key, "project dir missing, skip update", level="warn")
+            result["ok"] = False
+            result["error"] = "项目目录不存在"
             return result
         if not (project / ".git").exists():
             result["steps"].append("not a git repo, skipped")
@@ -165,6 +211,7 @@ class Updater:
             patcher.cmd_revert(config.ROOT, [key])
         except Exception as exc:
             self._emit(key, "patch revert before update failed: {0}".format(exc), level="warn")
+        self._restore_dirty_lockfiles(key, project)
         before = self._head(project)
         code, out = self._git(project, ["pull", "--ff-only"], timeout=900)
         if code != 0 and "no tracking information" in out:
@@ -172,8 +219,12 @@ class Updater:
             branch = branch.strip()
             if branch_code == 0 and branch:
                 code, out = self._git(project, ["pull", "--ff-only", "origin", branch], timeout=900)
-        if code != 0:
-            self._emit(key, "git pull failed (kept local state): {0}".format(out[-300:]), level="warn")
+        pull_ok = code == 0
+        if not pull_ok:
+            summary = _summarize_git_error(out)
+            result["ok"] = False
+            result["error"] = summary
+            self._emit(key, "git pull failed (kept local state): {0}".format(out[-300:]), level="error")
         if spec.get("update_submodules", True):
             self._git(project, ["submodule", "update", "--init", "--recursive"], timeout=1800)
         after = self._head(project)
@@ -181,7 +232,7 @@ class Updater:
         changed = self._changed_files(project, before, after) if result["updated"] else []
         if changed:
             self._emit(key, "updated to {0}, {1} file(s) changed".format(after[:8], len(changed)), data={"changed": changed[:50]})
-        else:
+        elif pull_ok:
             self._emit(key, "already up to date ({0})".format((after or before)[:8]))
 
         try:
@@ -213,7 +264,11 @@ class Updater:
             else:
                 ok = False
                 self._emit(key, "unknown hook type: {0}".format(hook_type), level="warn")
-            result["steps"].append({hook.get("label", hook_type): "ok" if ok else "failed"})
+            label = hook.get("label", hook_type)
+            result["steps"].append({label: "ok" if ok else "failed"})
+            if not ok and result["ok"]:
+                result["ok"] = False
+                result["error"] = "更新后置步骤失败：{0}".format(label)
         return result
 
     def update_all_projects(self, should_stop=None):

@@ -43,13 +43,11 @@ projects:
     allow_nonzero_on_finish: true
     min_runtime_sec: 120
     config_dir: configs\March7thAssistant
-    links:
-    - link: config
-      store: config
-    - link: settings
-      store: settings
+    env:
+      M7A_DATA_DIR: '{config_dir}\userdata'
+    links: []
     sync_files:
-    - path: config.yaml
+    - path: '{config_dir}\userdata\config.yaml'
       store: config.yaml
     success_patterns:
     - 停止运行

@@ -415,6 +415,21 @@ class Supervisor:
                 args.append(str(item))
         return args, project
 
+    def _expand_spec_env(self, base_key, spec, project, env):
+        store = config.config_dir_for(base_key, spec)
+        ctx = {
+            "config_dir": str(store),
+            "project": str(project),
+            "root": str(config.ROOT),
+        }
+        for k, v in (spec.get("env", {}) or {}).items():
+            val = str(v)
+            try:
+                val = val.format(**ctx)
+            except Exception:
+                pass
+            env[str(k)] = val
+
     def _build_gui_env(self, key, spec, project):
         """Environment for GUI mode: no AFK monitor injection, and no UTF-8
         mode override — project GUIs are designed for the default locale.
@@ -453,8 +468,7 @@ class Supervisor:
         # the one-dragon exits 0. PYTHONIOENCODING is the correct knob: it pins
         # our own stdout/stderr to utf-8 for the tailer without touching the
         # locale, so GBK children keep decoding as cp936.
-        for k, v in (spec.get("env", {}) or {}).items():
-            env[str(k)] = str(v)
+        self._expand_spec_env(spec.get("_base_project") or key, spec, project, env)
         return env
 
     def spawn_project_gui(self, key, extra_args=None):
@@ -483,6 +497,11 @@ class Supervisor:
         launch_cwd = Path(cmd[0]).resolve().parent if is_exe_gui else project
         if not launch_cwd.exists():
             launch_cwd = project
+        try:
+            configsync.ensure_links(base_key, spec)
+            configsync.sync_in(base_key, spec)
+        except Exception as exc:
+            self._emit(key, "gui", "GUI 启动前配置同步警告：{0}".format(exc), level="warn")
         env = self._build_gui_env(key, spec, project)
         # 绝不能使用 proc_popen()：proc.hidden_kwargs() 会注入
         # STARTF_USESHOWWINDOW + wShowWindow=SW_HIDE(0)，导致 Qt（三月七小助手）
@@ -545,8 +564,7 @@ class Supervisor:
         env["PYTHONPATH"] = os.pathsep.join(pythonpath)
         for k, v in (self.registry.get("env", {}) or {}).items():
             env[str(k)] = str(v)
-        for k, v in (run.spec.get("env", {}) or {}).items():
-            env[str(k)] = str(v)
+        self._expand_spec_env(run.spec.get("_base_project") or key, run.spec, project, env)
         return env
 
     def start_project(self, key, attempt=1, task_entry=None):

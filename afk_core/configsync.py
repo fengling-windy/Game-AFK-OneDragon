@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -81,10 +82,134 @@ def _merge_into(source, target):
                 shutil.copy2(item, dest)
 
 
+def _unlink_junction(path):
+    """安全移除目录联接/符号链接本身，绝不删除目标目录里的真实数据。"""
+    if not _is_link(path):
+        return False
+    try:
+        if os.name == "nt":
+            os.rmdir(str(path))
+        else:
+            os.unlink(str(path))
+        return True
+    except OSError as exc:
+        log.warning("remove legacy junction %s failed: %s", path, exc)
+        return False
+
+
+def _resolve_template_path(raw, store, project):
+    text = str(raw or "").format(
+        config_dir=str(store),
+        project=str(project),
+        root=str(config.ROOT),
+    )
+    p = Path(text)
+    if not p.is_absolute():
+        p = project / p
+    return p
+
+
+def _copy_missing_file(src, dst):
+    if not src.is_file() or dst.exists():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return True
+
+
+def _copy_missing_tree(src, dst):
+    if not src.is_dir():
+        return False
+    copied = False
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in src.iterdir():
+        target = dst / item.name
+        if item.is_dir():
+            if _copy_missing_tree(item, target):
+                copied = True
+        elif item.is_file() and not target.exists():
+            shutil.copy2(item, target)
+            copied = True
+    return copied
+
+
+def _migrate_m7a_userdata(key, spec, store, project):
+    """适配三月七小助手新版 userdata 严格目录校验：
+    1) 移除项目根目录遗留的 config/settings 目录联接（绝不删 store 目标）；
+    2) 将旧版 config/workflows、settings/accounts、cookies、抽卡记录、state 无损迁移到 M7A_DATA_DIR；
+    3) 清理项目根目录残留的旧 config.yaml 与失败的 migration.json。
+    """
+    env_cfg = spec.get("env") or {}
+    m7a_raw = env_cfg.get("M7A_DATA_DIR")
+    if not m7a_raw:
+        return []
+    userdata = _resolve_template_path(m7a_raw, store, project)
+    userdata.mkdir(parents=True, exist_ok=True)
+    results = []
+
+    # 1. 移除旧版 junction（保留 configs/<项目> 里的真实目录）
+    for legacy_name in ("config", "settings"):
+        legacy_link = project / legacy_name
+        if _is_link(legacy_link):
+            if _unlink_junction(legacy_link):
+                results.append("removed legacy junction {0}".format(legacy_name))
+
+    # 2. 无损迁移历史数据到 M7A_DATA_DIR（仅补齐缺失文件，不覆盖已有新数据）
+    if _copy_missing_tree(store / "settings" / "accounts", userdata / "accounts"):
+        results.append("migrated accounts -> userdata/accounts")
+    if _copy_missing_tree(store / "config" / "workflows", userdata / "workflows"):
+        results.append("migrated workflows -> userdata/workflows")
+    if _copy_missing_file(store / "settings" / "cookies.enc", userdata / "browser" / "cookies.enc"):
+        results.append("migrated cookies.enc -> userdata/browser/cookies.enc")
+    if _copy_missing_tree(project / "logs" / "gacha", userdata / "gacha"):
+        results.append("migrated logs/gacha -> userdata/gacha")
+    if _copy_missing_file(project / "warp.json", userdata / "gacha" / "warp.json"):
+        results.append("migrated warp.json -> userdata/gacha/warp.json")
+    for name in ("characters.json", "characters.partial.json"):
+        if _copy_missing_file(project / name, userdata / "exports" / name):
+            results.append("migrated {0} -> userdata/exports/{0}".format(name))
+    if _copy_missing_tree(project / "userdata" / "state", userdata / "state"):
+        results.append("migrated state -> userdata/state")
+
+    # 3. 保留较新的根 config.yaml 后清理旧位置，避免 M7A 单独启动时再次触发旧目录迁移
+    legacy_cfg = project / "config.yaml"
+    store_cfg = store / "config.yaml"
+    if legacy_cfg.is_file() and not _is_link(legacy_cfg):
+        try:
+            should_take = (not store_cfg.exists()) or (
+                legacy_cfg.stat().st_mtime > store_cfg.stat().st_mtime
+            )
+            if should_take:
+                if store_cfg.exists():
+                    _backup(store, "config.yaml", store_cfg)
+                store_cfg.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(legacy_cfg, store_cfg)
+                results.append("preserved newer legacy config.yaml -> store")
+            if not (userdata / "config.yaml").exists() and store_cfg.exists():
+                shutil.copy2(store_cfg, userdata / "config.yaml")
+            legacy_cfg.unlink()
+            results.append("cleaned legacy project config.yaml")
+        except OSError as exc:
+            log.warning("clean legacy M7A config.yaml failed: %s", exc)
+
+    # 4. 清理旧的失败迁移记录，避免残留报错状态
+    mig_file = project / "userdata" / "migration.json"
+    if mig_file.is_file():
+        try:
+            rec = json.loads(mig_file.read_text(encoding="utf-8"))
+            if isinstance(rec, dict) and rec.get("phase") == "rolled_back":
+                mig_file.unlink()
+                results.append("cleaned rolled_back migration.json")
+        except Exception:
+            pass
+    return results
+
+
 def ensure_links(key, spec):
     store = _store_dir(key, spec)
     project = config.project_dir(spec)
     results = []
+    results.extend(_migrate_m7a_userdata(key, spec, store, project))
     for link in spec.get("links", []) or []:
         link_path = project / link["link"]
         target = store / link["store"]
@@ -124,26 +249,76 @@ def ensure_links(key, spec):
     return results
 
 
+def _active_sync_marker(store):
+    return store / ".active_sync_store.json"
+
+
+def _read_active_sync(store):
+    marker = _active_sync_marker(store)
+    if not marker.is_file():
+        return {}
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_active_sync(store, mapping):
+    try:
+        marker = _active_sync_marker(store)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def sync_in(key, spec):
     store = _store_dir(key, spec)
     project = config.project_dir(spec)
     results = []
+    active = _read_active_sync(store)
+    active_changed = False
     for entry in spec.get("sync_files", []) or []:
         name = entry["path"]
-        store_file = store / entry.get("store", name)
-        project_file = project / name
+        store_name = entry.get("store", name)
+        store_file = store / store_name
+        project_file = _resolve_template_path(name, store, project)
+        if store_file.exists() and project_file.exists():
+            try:
+                if store_file.resolve() == project_file.resolve():
+                    results.append("{0}: in-place".format(store_name))
+                    continue
+            except OSError:
+                pass
+            same_profile = active.get(name) == store_name
+            try:
+                project_newer = project_file.stat().st_mtime > store_file.stat().st_mtime + 1.0
+            except OSError:
+                project_newer = False
+            if same_profile and project_newer:
+                _backup(store, store_name, store_file)
+                shutil.copy2(project_file, store_file)
+                results.append("{0}: project -> store (kept newer GUI edits)".format(store_name))
+                continue
         if store_file.exists():
             if project_file.exists():
-                _backup(store, name, project_file)
+                _backup(store, Path(store_name).name, project_file)
             project_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(store_file, project_file)
-            results.append("{0}: store -> project".format(name))
+            active[name] = store_name
+            active_changed = True
+            results.append("{0}: store -> project".format(store_name))
         elif project_file.exists():
             store_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(project_file, store_file)
-            results.append("{0}: project -> store (seeded)".format(name))
+            active[name] = store_name
+            active_changed = True
+            results.append("{0}: project -> store (seeded)".format(store_name))
         else:
-            results.append("{0}: missing".format(name))
+            results.append("{0}: missing".format(store_name))
+    if active_changed:
+        _write_active_sync(store, active)
     return results
 
 
@@ -153,13 +328,19 @@ def sync_out(key, spec):
     results = []
     for entry in spec.get("sync_files", []) or []:
         name = entry["path"]
-        store_file = store / entry.get("store", name)
-        project_file = project / name
+        store_name = entry.get("store", name)
+        store_file = store / store_name
+        project_file = _resolve_template_path(name, store, project)
         if not project_file.exists():
             continue
+        try:
+            if store_file.exists() and store_file.resolve() == project_file.resolve():
+                continue
+        except OSError:
+            pass
         store_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(project_file, store_file)
-        results.append("{0}: project -> store".format(name))
+        results.append("{0}: project -> store".format(store_name))
     return results
 
 
@@ -171,18 +352,19 @@ def restore(key, spec):
     excluded_backups = set()
     for entry in spec.get("sync_files", []) or []:
         name = entry["path"]
-        store_file = store / entry.get("store", name)
-        project_file = project / name
+        store_name = entry.get("store", name)
+        store_file = store / store_name
+        project_file = _resolve_template_path(name, store, project)
         if not store_file.exists():
             continue
         if project_file.exists():
-            created = _backup(store, name, project_file)
+            created = _backup(store, Path(store_name).name, project_file)
             if created is not None:
                 excluded_backups.add(created.name)
         project_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(store_file, project_file)
-        restored_paths.add(name)
-        results.append("{0}: restored".format(name))
+        restored_paths.add(Path(store_name).name)
+        results.append("{0}: restored".format(store_name))
     backups = store / "backups"
     if backups.exists():
         latest = {}
@@ -228,14 +410,34 @@ def import_release_config(key, spec):
                     results.append(item.name)
     elif key == "March7thAssistant":
         src = source_root / "March7thAssistant"
-        for name in ("config.yaml",):
-            if (src / name).exists():
-                shutil.copy2(src / name, store / name)
-                results.append(name)
-        for name in ("config", "settings"):
-            if (src / name).exists():
-                shutil.copytree(src / name, store / name, dirs_exist_ok=True)
-                results.append(name + "/")
+        userdata = store / "userdata"
+        userdata.mkdir(parents=True, exist_ok=True)
+        src_cfg = src / "userdata" / "config.yaml"
+        if not src_cfg.is_file():
+            src_cfg = src / "config.yaml"
+        if src_cfg.is_file():
+            shutil.copy2(src_cfg, store / "config.yaml")
+            shutil.copy2(src_cfg, userdata / "config.yaml")
+            results.append("config.yaml")
+        for rel_src, rel_dst in (
+            ("userdata/accounts", "accounts"),
+            ("settings/accounts", "accounts"),
+            ("userdata/workflows", "workflows"),
+            ("config/workflows", "workflows"),
+            ("userdata/gacha", "gacha"),
+            ("logs/gacha", "gacha"),
+        ):
+            sdir = src / rel_src
+            if sdir.is_dir():
+                shutil.copytree(sdir, userdata / rel_dst, dirs_exist_ok=True)
+                results.append(rel_dst + "/")
+        for rel_cookie in ("userdata/browser/cookies.enc", "settings/cookies.enc"):
+            sc = src / rel_cookie
+            if sc.is_file():
+                (userdata / "browser").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sc, userdata / "browser" / "cookies.enc")
+                results.append("browser/cookies.enc")
+                break
     elif key == "MaaEnd":
         src = source_root / "MaaEnd"
         mapping = {"config": "mxu/config", "debug": "mxu/debug", "cache": "mxu/cache"}
