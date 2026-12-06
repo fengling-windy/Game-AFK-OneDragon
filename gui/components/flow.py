@@ -817,11 +817,19 @@ class ParallelLinks(QWidget):
 
         color = QColor(self._color)
         dark = current_theme() == "dark"
+        # 柔和底色仅画在卡片外围间隙，扣除卡片区域，避免把白卡片染成淡蓝底
+        box_path = QPainterPath()
+        box_path.addRoundedRect(box, 12.0, 12.0)
+        cards_path = QPainterPath()
+        for r in rects:
+            cards_path.addRoundedRect(r, 10.0, 10.0)
+        ring_path = box_path.subtracted(cards_path)
+
         fill = QColor(color)
-        fill.setAlpha((26 if is_active else 16) if dark else (20 if is_active else 11))
+        fill.setAlpha((24 if is_active else 14) if dark else (22 if is_active else 13))
         painter.setPen(Qt.NoPen)
         painter.setBrush(fill)
-        painter.drawRoundedRect(box, 12.0, 12.0)
+        painter.drawPath(ring_path)
 
         border = QColor(color)
         border.setAlpha((175 if is_active else 95) if dark else (150 if is_active else 85))
@@ -899,41 +907,34 @@ class ParallelLinks(QWidget):
                     if abs(end.y() - start.y()) < 2.0:
                         path.lineTo(end)
                     else:
-                        h = max(14.0, abs(end.x() - start.x()) * 0.5)
-                        path.cubicTo(
-                            QPointF(start.x() + h, start.y()),
-                            QPointF(end.x() - h, end.y()),
-                            end,
-                        )
+                        mid_x = (start.x() + end.x()) * 0.5
+                        path.lineTo(QPointF(mid_x, start.y()))
+                        path.lineTo(QPointF(mid_x, end.y()))
+                        path.lineTo(end)
                     self._stroke_arrow_path(painter, path, arrow_col, glow_col)
                     self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col)
                 else:
-                    hub_y = (sum(prev_ys) / len(prev_ys) + sum(next_ys) / len(next_ys)) * 0.5
-                    hub = QPointF(gap_mid_x, hub_y)
+                    # 正交总线汇合/分叉：各源卡水平伸出 -> 中间竖直总线合并 -> 水平箭头指向目标卡
+                    all_ys = prev_ys + next_ys
+                    min_y = min(all_ys)
+                    max_y = max(all_ys)
+                    bus_path = QPainterPath()
                     for r in prev_rects:
-                        start = QPointF(r.right() + 5.0, r.center().y())
-                        path = QPainterPath(start)
-                        h = max(10.0, abs(hub.x() - start.x()) * 0.55)
-                        path.cubicTo(
-                            QPointF(start.x() + h, start.y()),
-                            QPointF(hub.x() - h, hub.y()),
-                            hub,
-                        )
-                        self._stroke_arrow_path(painter, path, arrow_col, glow_col)
+                        y = r.center().y()
+                        bus_path.moveTo(QPointF(r.right() + 5.0, y))
+                        bus_path.lineTo(QPointF(gap_mid_x, y))
+                    if max_y - min_y > 1.0:
+                        bus_path.moveTo(QPointF(gap_mid_x, min_y))
+                        bus_path.lineTo(QPointF(gap_mid_x, max_y))
+                    for r in next_rects:
+                        y = r.center().y()
+                        end = QPointF(r.left() - 5.0, y)
+                        bus_path.moveTo(QPointF(gap_mid_x, y))
+                        bus_path.lineTo(end)
+                    self._stroke_arrow_path(painter, bus_path, arrow_col, glow_col)
                     for r in next_rects:
                         end = QPointF(r.left() - 5.0, r.center().y())
-                        path = QPainterPath(hub)
-                        h = max(10.0, abs(end.x() - hub.x()) * 0.55)
-                        path.cubicTo(
-                            QPointF(hub.x() + h, hub.y()),
-                            QPointF(end.x() - h, end.y()),
-                            end,
-                        )
-                        self._stroke_arrow_path(painter, path, arrow_col, glow_col)
                         self._draw_arrowhead(painter, end, 1.0, 0.0, arrow_col)
-                    painter.setPen(Qt.NoPen)
-                    painter.setBrush(arrow_col)
-                    painter.drawEllipse(hub, 2.5, 2.5)
             else:
                 # 折行时不画跨画布斜向虚线，改为下一行首卡左侧的短导入箭头，保持网格清爽
                 dst = next_rects[0]
@@ -949,10 +950,12 @@ class ParallelLinks(QWidget):
         painter.setBrush(Qt.NoBrush)
         glow_pen = QPen(glow_col, 4.5)
         glow_pen.setCapStyle(Qt.RoundCap)
+        glow_pen.setJoinStyle(Qt.RoundJoin)
         painter.setPen(glow_pen)
         painter.drawPath(path)
         pen = QPen(arrow_col, 1.8)
         pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
         if dashed:
             pen.setStyle(Qt.DashLine)
         painter.setPen(pen)

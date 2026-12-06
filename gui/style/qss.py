@@ -369,6 +369,27 @@ QProgressBar#stageProgress::chunk {
     background: $accent;
     border-radius: 2px;
 }
+QSlider::groove:horizontal {
+    height: 4px;
+    background: $control_border;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: $accent;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    background: $on_accent;
+    border: 2px solid $accent;
+    width: 14px;
+    height: 14px;
+    margin: -6px 0px;
+    border-radius: 8px;
+}
+QSlider::handle:horizontal:hover {
+    background: $accent_hover;
+    border-color: $accent_hover;
+}
 QFrame#parallelGroup {
     background: $overlay_subtle;
     border: 1px dashed $control_border;

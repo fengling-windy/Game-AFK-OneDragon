@@ -8,7 +8,8 @@
 
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -29,9 +30,53 @@ from gui.modern import (
     HoverGlowCard,
     StatusDot,
     current_theme,
+    links_color,
     scaled_px,
     set_label_color,
 )
+
+
+class _StageArrow(QWidget):
+    """舞台三卡之间的矢量连接箭头（与运行顺序页步骤箭头保持同一视觉语言）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.refresh_scale()
+
+    def refresh_scale(self):
+        self.setFixedSize(scaled_px(24, minimum=18), scaled_px(20, minimum=16))
+        self.update()
+
+    def paintEvent(self, ev):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        tok = themes.resolve(current_theme())
+        base = QColor(tok["text_muted"])
+        accent = QColor(links_color())
+        col = QColor(
+            int(base.red() * 0.65 + accent.red() * 0.35),
+            int(base.green() * 0.65 + accent.green() * 0.35),
+            int(base.blue() * 0.65 + accent.blue() * 0.35),
+            210,
+        )
+        cy = self.height() * 0.5
+        x0 = 2.0
+        x1 = float(self.width()) - 3.0
+        pen = QPen(col, 1.7)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(x0, cy), QPointF(x1 - 4.0, cy))
+
+        size = 6.5
+        tip = QPointF(x1, cy)
+        poly = QPainterPath(tip)
+        poly.lineTo(QPointF(x1 - size, cy - size * 0.52))
+        poly.lineTo(QPointF(x1 - size * 0.72, cy))
+        poly.lineTo(QPointF(x1 - size, cy + size * 0.52))
+        poly.closeSubpath()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(col)
+        painter.drawPath(poly)
 
 LIVE = ("running", "hang")
 TERMINAL = ("success", "success_unverified", "failed", "stopped", "hang")
@@ -98,21 +143,26 @@ class _SideCard(QFrame):
         col = themes.resolve(current_theme())["text_dim"]
         self.empty_icon.setPixmap(icons.make("inbox", col, sz).pixmap(sz, sz))
 
-    def set_info(self, info):
-        """info=None 表示空状态。"""
-        sig = tuple(sorted(info.items())) if info else None
+    def set_info(self, info, empty_override=None, empty_status=None, empty_status_color=None):
+        """info=None 表示空状态；empty_override 可按上下文（如重启后今日已完成）定制提示文案。"""
+        sig = (
+            tuple(sorted(info.items())) if info else None,
+            empty_override,
+            empty_status,
+            empty_status_color,
+        )
         if sig == self._sig:
             return
         self._sig = sig
         if not info:
             self.bar.hide()
             self.empty_icon.show()
-            self.title.setText(self._empty_text)
+            self.title.setText(empty_override or self._empty_text)
             set_label_color(self.title, themes.resolve(current_theme())["text_dim"])
             self.bar.set_color(None)
             self.config.hide()
-            self.status.setText("")
-            set_label_color(self.status, None)
+            self.status.setText(empty_status or "")
+            set_label_color(self.status, empty_status_color or None)
             self.detail.setText("")
             return
         self.empty_icon.hide()
@@ -197,9 +247,7 @@ class RunStageWidget(QWidget):
         self._prev_opacity = QGraphicsOpacityEffect(self.prev_card)
         self._prev_opacity.setOpacity(1.0)
         self.prev_card.setGraphicsEffect(self._prev_opacity)
-        self.arrow_left = QLabel("›")
-        self.arrow_left.setObjectName("stageArrow")
-        self.arrow_left.setAlignment(Qt.AlignCenter)
+        self.arrow_left = _StageArrow(self)
 
         self.hero = HoverGlowCard()
         self.hero.setObjectName("stageHeroCard")
@@ -243,9 +291,7 @@ class RunStageWidget(QWidget):
         hero_layout.addWidget(self.idle_detail)
         hero_layout.addWidget(self.idle_btn, 0, Qt.AlignLeft)
 
-        self.arrow_right = QLabel("›")
-        self.arrow_right.setObjectName("stageArrow")
-        self.arrow_right.setAlignment(Qt.AlignCenter)
+        self.arrow_right = _StageArrow(self)
         self.next_card = _SideCard("下一个任务", "队列暂无待办任务")
         self._next_opacity = QGraphicsOpacityEffect(self.next_card)
         self._next_opacity.setOpacity(1.0)
@@ -354,10 +400,24 @@ class RunStageWidget(QWidget):
                 "status_text": text, "status_color": color, "detail": detail,
             }
 
-        self.prev_card.set_info(_side(prev_key, True))
+        prev_info = _side(prev_key, True)
+        if prev_info is None and chain_status == "success":
+            ok_text, ok_col = status_of("success")
+            self.prev_card.set_info(
+                None,
+                empty_override="今日任务链已全部完成",
+                empty_status=ok_text,
+                empty_status_color=ok_col,
+            )
+        else:
+            self.prev_card.set_info(prev_info)
         nxt = _side(next_key, False)
         if nxt is not None:
-            nxt["detail"] = "队列中还有 {0} 个任务".format(len(upcoming))
+            if chain_status == "success" and not running:
+                nxt["status_text"] = "下一轮"
+                nxt["detail"] = "下一轮从 {0} 开始".format(nxt["title"])
+            else:
+                nxt["detail"] = "队列中还有 {0} 个任务".format(len(upcoming))
         self.next_card.set_info(nxt)
 
         # -- 中间 ------------------------------------------------------------
@@ -404,13 +464,17 @@ class RunStageWidget(QWidget):
             1 for k in tasks
             if isinstance(runs.get(k), dict) and runs[k].get("status") in ("success", "success_unverified")
         )
-        if chain_status == "success" and total_tasks > 0 and done_cnt == 0:
-            done_cnt = total_tasks
+        restored_success = chain_status == "success" and done_cnt == 0
         self.progress.setVisible(total_tasks > 0)
         if total_tasks > 0:
-            self.progress.setRange(0, total_tasks)
-            self.progress.setValue(min(done_cnt, total_tasks))
-            self.hero_progress_text.setText("已完成 {0}/{1}".format(done_cnt, total_tasks))
+            if restored_success:
+                self.progress.setRange(0, 1)
+                self.progress.setValue(1)
+                self.hero_progress_text.setText("今日已完成")
+            else:
+                self.progress.setRange(0, total_tasks)
+                self.progress.setValue(min(done_cnt, total_tasks))
+                self.hero_progress_text.setText("已完成 {0}/{1}".format(done_cnt, total_tasks))
         else:
             self.hero_progress_text.setText("")
 
@@ -454,6 +518,8 @@ class RunStageWidget(QWidget):
         self._sig = None
         self.prev_card._refresh_empty_icon()
         self.next_card._refresh_empty_icon()
+        self.arrow_left.refresh_scale()
+        self.arrow_right.refresh_scale()
         self.progress.setFixedHeight(scaled_px(4, minimum=3))
         buttons = [self.idle_btn, self.order_btn]
         for row in self._rows.values():

@@ -153,8 +153,8 @@ class RunOrderPage(QWidget):
         bar_layout.addWidget(self.add_task_btn)
         outer.addWidget(bar)
 
-        self.cards_host = FlowHost(h_spacing=36, v_spacing=22, vertical_center=False)
-        self.cards_host.flow().setContentsMargins(10, 16, 10, 16)
+        self.cards_host = FlowHost(h_spacing=58, v_spacing=22, vertical_center=True)
+        self.cards_host.flow().setContentsMargins(16, 24, 16, 24)
         self.cards_host.setObjectName("central")
         self.links = ParallelLinks(self.cards_host)
         self.links.set_color(links_color())

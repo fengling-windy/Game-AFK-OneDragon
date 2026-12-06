@@ -180,17 +180,20 @@ class ProjectCard(HoverGlowCard):
         head.addWidget(self.more_btn)
         layout.addLayout(head)
 
-        # 详情与尝试次数并排同行
-        detail_row = QHBoxLayout()
+        # 详情与尝试次数并排同行（空闲等待态隐藏，避免与标题栏「● 等待」重复）
+        self._detail_wrap = QFrame()
+        self._detail_wrap.setStyleSheet("background: transparent; border: none;")
+        detail_row = QHBoxLayout(self._detail_wrap)
         detail_row.setContentsMargins(0, 0, 0, 0)
         detail_row.setSpacing(8)
-        self.detail_label = ElidedLabel("未运行", min_width=60)
+        self.detail_label = ElidedLabel("", min_width=60)
         self.detail_label.setObjectName("cardDetail")
         self.attempt_label = QLabel("")
         self.attempt_label.setObjectName("cardAttempt")
         detail_row.addWidget(self.detail_label, 1)
         detail_row.addWidget(self.attempt_label, 0, Qt.AlignVCenter)
-        layout.addLayout(detail_row)
+        self._detail_wrap.hide()
+        layout.addWidget(self._detail_wrap)
 
         # 配置文件 / 实例选择行
         cfg_row = QHBoxLayout()
@@ -325,12 +328,14 @@ class ProjectCard(HoverGlowCard):
             if self._status_text == "已禁用":
                 pending_color = _theme_status_colors()["pending"]
                 self._set_status_text("等待", pending_color)
-                self._set_text_if_changed(self.detail_label, "未运行")
+                self._set_text_if_changed(self.detail_label, "")
+                self._detail_wrap.hide()
         else:
             tip = "注册表里这个项目是 enabled: false，跑链时会跳过；要启用请到「项目配置」改成 true"
             self._set_status_text("已禁用", _theme_status_colors()["pending"])
-            self._set_text_if_changed(self.detail_label, "注册表里 enabled: false，链会跳过它")
+            self._set_text_if_changed(self.detail_label, "已在项目配置中禁用")
             self._set_text_if_changed(self.attempt_label, "")
+            self._detail_wrap.show()
         self._set_tooltip_if_changed(self.start_btn, tip)
         self._set_enabled_if_changed(self.parallel_btn, enabled)
         self._set_tooltip_if_changed(
@@ -368,16 +373,13 @@ class ProjectCard(HoverGlowCard):
 
     # -- 并行状态 -----------------------------------------------------------
     def set_parallel(self, active, pending=False):
-        """active=已在并行组里，pending=点了一次正等相邻的那张。"""
+        """active=已在并行组里（由外框与顶部「并行」角标统一表达），pending=待配对时显示提示徽章。"""
         self._parallel = bool(active)
         self._parallel_pending = bool(pending) and not active
         self.parallel_btn.blockSignals(True)
-        self.parallel_btn.setChecked(self._parallel or self._parallel_pending)
+        self.parallel_btn.setChecked(self._parallel_pending)
         self.parallel_btn.blockSignals(False)
-        if self._parallel:
-            text, tip = "并行中", "已与相邻项目同时运行，点击取消"
-            self.parallel_btn.show()
-        elif self._parallel_pending:
+        if self._parallel_pending:
             text, tip = "待配对…", "请点击相邻卡片右上角「⋯ → 与相邻任务并行」完成配对，或点此取消"
             self.parallel_btn.show()
         else:
@@ -508,8 +510,9 @@ class ProjectCard(HoverGlowCard):
         color = palette.get(status, palette["pending"])
         self._set_status_text(STATUS_TEXT.get(status, status), color)
         if run is None:
-            self._set_text_if_changed(self.detail_label, "未运行")
+            self._set_text_if_changed(self.detail_label, "")
             self._set_text_if_changed(self.attempt_label, "")
+            self._detail_wrap.hide()
             return
         parts = []
         if run.get("pid"):
@@ -521,6 +524,7 @@ class ProjectCard(HoverGlowCard):
         detail = " | ".join(parts) if parts else STATUS_DETAIL_FALLBACK.get(status, "")
         self._set_text_if_changed(self.detail_label, detail)
         self._set_text_if_changed(self.attempt_label, "尝试 {0} 次".format(run.get("attempt", 1)))
+        self._detail_wrap.setVisible(bool(detail or run.get("attempt")))
 
     def _on_config_selected(self, _index=0):
         if self._updating_config or self.on_config_change is None:

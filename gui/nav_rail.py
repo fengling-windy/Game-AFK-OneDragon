@@ -378,16 +378,19 @@ class _NavIndicator(QWidget):
 
         accent = QColor(self._color)
         base_bg = QColor(tok["nav_checked_bg"])
-        fill = _mix_color(base_bg, accent, 0.14 if self._expand_progress > 0.5 else 0.20)
+        is_dark = current_theme() == "dark"
+        mix_ratio = (0.14 if self._expand_progress > 0.5 else 0.20) if is_dark else 0.04
+        fill = _mix_color(base_bg, accent, mix_ratio)
         painter.setPen(Qt.NoPen)
         painter.setBrush(fill)
         painter.drawPath(path)
 
-        border = QColor(accent)
-        border.setAlpha(68)
-        painter.setPen(QPen(border, 1.0))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawPath(path)
+        if is_dark:
+            border = QColor(accent)
+            border.setAlpha(46)
+            painter.setPen(QPen(border, 1.0))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(path)
 
 
 class _BrandLogoButton(QPushButton):

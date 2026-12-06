@@ -1558,7 +1558,7 @@ class MainWindow(QMainWindow):
         elif chain == "paused":
             pill_text = "已暂停 · {0}/{1}".format(done_cnt, total_cnt) if total_cnt else "已暂停"
         elif chain == "success":
-            pill_text = "今日 {0}/{0}".format(total_cnt) if total_cnt else "今日已完成"
+            pill_text = "今日 {0}/{1}".format(done_cnt, total_cnt) if (done_cnt > 0 and total_cnt > 0) else "今日已完成"
         elif chain == "failed":
             pill_text = "今日 {0}/{1} · 有失败".format(done_cnt, total_cnt) if total_cnt else "本轮有失败"
         elif chain == "stopped":

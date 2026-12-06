@@ -10,9 +10,10 @@ import subprocess
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -739,23 +740,27 @@ class ProjectConfigPage(QWidget):
         meta_layout.addWidget(meta_cap)
 
         self._meta_grid = QGridLayout()
-        self._meta_grid.setHorizontalSpacing(14)
+        self._meta_grid.setHorizontalSpacing(10)
         self._meta_grid.setVerticalSpacing(8)
         self._meta_grid.setColumnStretch(1, 1)
         self._meta_values = {}
         self._meta_caps = []
 
-        self._open_project_dir_btn = QPushButton("")
-        self._open_project_dir_btn.setObjectName("iconBtn")
-        self._open_project_dir_btn.setCursor(Qt.PointingHandCursor)
+        self.project_path_edit = QLineEdit()
+        self.project_path_edit.setReadOnly(True)
+        self.project_path_edit.setPlaceholderText("未填写")
+
+        self._copy_project_dir_btn = AnimatedButton("复制路径", variant="mini")
+        self._copy_project_dir_btn.setToolTip("复制项目目录完整路径到剪贴板")
+        self._copy_project_dir_btn.clicked.connect(self._copy_project_dir)
+
+        self._open_project_dir_btn = AnimatedButton("打开目录", variant="mini")
         self._open_project_dir_btn.setToolTip("在资源管理器中打开项目目录")
         self._open_project_dir_btn.clicked.connect(lambda: self._emit_dir("project"))
 
         self._browse_config_dir_btn = AnimatedButton("选择…", variant="mini")
         self._browse_config_dir_btn.clicked.connect(self._browse_config_dir)
-        self._open_config_dir_btn = QPushButton("")
-        self._open_config_dir_btn.setObjectName("iconBtn")
-        self._open_config_dir_btn.setCursor(Qt.PointingHandCursor)
+        self._open_config_dir_btn = AnimatedButton("打开目录", variant="mini")
         self._open_config_dir_btn.setToolTip("在资源管理器中打开配置目录")
         self._open_config_dir_btn.clicked.connect(lambda: self._emit_dir("config"))
 
@@ -784,45 +789,38 @@ class ProjectConfigPage(QWidget):
         self.default_cfg_combo.setMinimumWidth(scaled_px(200, minimum=160))
         self.default_cfg_combo.currentTextChanged.connect(self._mark_dirty)
 
-        cfg_dir_actions = QWidget()
-        cfg_dir_box = QHBoxLayout(cfg_dir_actions)
-        cfg_dir_box.setContentsMargins(0, 0, 0, 0)
-        cfg_dir_box.setSpacing(6)
-        cfg_dir_box.addWidget(self._browse_config_dir_btn)
-        cfg_dir_box.addWidget(self._open_config_dir_btn)
-
-        cfg_list_actions = QWidget()
-        cfg_list_box = QHBoxLayout(cfg_list_actions)
-        cfg_list_box.setContentsMargins(0, 0, 0, 0)
-        cfg_list_box.setSpacing(6)
-        cfg_list_box.addWidget(self._refresh_configs_btn)
-        cfg_list_box.addWidget(self._import_config_btn)
+        self._row_action_btns = (
+            self._copy_project_dir_btn,
+            self._open_project_dir_btn,
+            self._browse_config_dir_btn,
+            self._open_config_dir_btn,
+            self._browse_runner_btn,
+            self._refresh_configs_btn,
+            self._import_config_btn,
+        )
+        self._sync_row_action_widths()
 
         meta_rows = [
-            ("path", "项目目录", None, self._open_project_dir_btn),
-            ("config_dir", "配置目录", self.config_dir_edit, cfg_dir_actions),
-            ("runner", "启动程序", self.runner_edit, self._browse_runner_btn),
-            ("args", "启动参数", self.args_edit, None),
-            ("configs", "已发现配置", None, cfg_list_actions),
-            ("default_cfg", "默认配置", self.default_cfg_combo, None),
+            ("path", "项目目录", self.project_path_edit, self._copy_project_dir_btn, self._open_project_dir_btn),
+            ("config_dir", "配置目录", self.config_dir_edit, self._browse_config_dir_btn, self._open_config_dir_btn),
+            ("runner", "启动程序", self.runner_edit, self._browse_runner_btn, None),
+            ("args", "启动参数", self.args_edit, None, None),
+            ("default_cfg", "默认配置", self.default_cfg_combo, self._refresh_configs_btn, self._import_config_btn),
         ]
-        for r_idx, (field, label, editor, extra_widget) in enumerate(meta_rows):
+        for r_idx, (field, label, editor, btn1, btn2) in enumerate(meta_rows):
             cap = QLabel(label)
             cap.setObjectName("projectMetaKey")
             cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             if field == "default_cfg":
                 self.default_cfg_cap = cap
-            if editor is not None:
-                val = editor
-            else:
-                val = ElidedLabel("", min_width=60, max_hint_width=760)
-                val.setObjectName("monoMeta" if field == "path" else "cardDetail")
             self._meta_grid.addWidget(cap, r_idx, 0)
-            self._meta_grid.addWidget(val, r_idx, 1)
-            if extra_widget is not None:
-                self._meta_grid.addWidget(extra_widget, r_idx, 2, Qt.AlignLeft | Qt.AlignVCenter)
+            self._meta_grid.addWidget(editor, r_idx, 1)
+            if btn1 is not None:
+                self._meta_grid.addWidget(btn1, r_idx, 2)
+            if btn2 is not None:
+                self._meta_grid.addWidget(btn2, r_idx, 3)
             self._meta_caps.append(cap)
-            self._meta_values[field] = val
+            self._meta_values[field] = editor
         meta_layout.addLayout(self._meta_grid)
 
         sep = QFrame()
@@ -834,10 +832,10 @@ class ProjectConfigPage(QWidget):
         edit_cap.setObjectName("sectionTitleCard")
         meta_layout.addWidget(edit_cap)
 
-        # 统一两栏运行策略表单（单位放在输入框外，开关改用 ToggleSwitch）
+        # 统一两栏运行策略表单（三列数字框标签置顶、单位作后缀，开关使用 ToggleSwitch）
         run_grid = QGridLayout()
         run_grid.setHorizontalSpacing(14)
-        run_grid.setVerticalSpacing(10)
+        run_grid.setVerticalSpacing(12)
         run_grid.setColumnStretch(1, 1)
 
         en_cap = QLabel("参与任务链")
@@ -859,43 +857,43 @@ class ProjectConfigPage(QWidget):
 
         limits_cap = QLabel("重试与超时")
         limits_cap.setObjectName("projectMetaKey")
-        limits_cap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        limits_cap.setAlignment(Qt.AlignRight | Qt.AlignTop)
         self._meta_caps.append(limits_cap)
-        limits_row = QHBoxLayout()
-        limits_row.setContentsMargins(0, 0, 0, 0)
-        limits_row.setSpacing(8)
+
+        limits_grid = QGridLayout()
+        limits_grid.setContentsMargins(0, 0, 0, 0)
+        limits_grid.setHorizontalSpacing(14)
+        limits_grid.setVerticalSpacing(4)
 
         self.retry_spin = QSpinBox()
         self.retry_spin.setRange(0, 10)
-        self.retry_spin.setMinimumWidth(scaled_px(64))
+        self.retry_spin.setSuffix(" 次")
         self.retry_spin.valueChanged.connect(self._mark_dirty)
 
         self.hang_spin = QSpinBox()
         self.hang_spin.setRange(60, 14400)
-        self.hang_spin.setMinimumWidth(scaled_px(82))
+        self.hang_spin.setSuffix(" 秒")
         self.hang_spin.valueChanged.connect(self._mark_dirty)
 
         self.min_runtime_spin = QSpinBox()
         self.min_runtime_spin.setRange(0, 3600)
-        self.min_runtime_spin.setMinimumWidth(scaled_px(76))
+        self.min_runtime_spin.setSuffix(" 秒")
         self.min_runtime_spin.valueChanged.connect(self._mark_dirty)
 
-        def _add_unit_field(prefix_text, spin, unit_text):
-            lbl = QLabel(prefix_text)
-            lbl.setObjectName("hintLabel")
-            unit = QLabel(unit_text)
-            unit.setObjectName("hintLabel")
-            limits_row.addWidget(lbl)
-            limits_row.addWidget(spin)
-            limits_row.addWidget(unit)
-            limits_row.addSpacing(10)
-
-        _add_unit_field("失败重试", self.retry_spin, "次")
-        _add_unit_field("卡死超时", self.hang_spin, "秒")
-        _add_unit_field("最短运行", self.min_runtime_spin, "秒")
-        limits_row.addStretch(1)
+        for c_idx, (lbl_text, spin) in enumerate((
+            ("失败重试", self.retry_spin),
+            ("卡死超时", self.hang_spin),
+            ("最短运行", self.min_runtime_spin),
+        )):
+            cap_lbl = QLabel(lbl_text)
+            cap_lbl.setObjectName("hintLabel")
+            spin.setMinimumWidth(scaled_px(120, minimum=96))
+            limits_grid.addWidget(cap_lbl, 0, c_idx)
+            limits_grid.addWidget(spin, 1, c_idx)
+            limits_grid.setColumnStretch(c_idx, 1)
+        limits_grid.setColumnStretch(3, 2)
         run_grid.addWidget(limits_cap, 1, 0)
-        run_grid.addLayout(limits_row, 1, 1)
+        run_grid.addLayout(limits_grid, 1, 1)
 
         opts_cap = QLabel("行为选项")
         opts_cap.setObjectName("projectMetaKey")
@@ -928,8 +926,12 @@ class ProjectConfigPage(QWidget):
 
         footer = QHBoxLayout()
         footer.setSpacing(10)
-        self.dirty_hint = QLabel("有未保存的更改")
-        self.dirty_hint.setObjectName("hintLabel")
+        self.dirty_hint = AnimatedPill(
+            "有未保存的更改",
+            themes.resolve(current_theme())["accent"],
+            badge_style="dot",
+            parent=self.meta_card,
+        )
         self.dirty_hint.hide()
         self.save_params_btn = AnimatedButton("保存参数", variant="default")
         self.save_params_btn.clicked.connect(self._save_params)
@@ -1004,6 +1006,21 @@ class ProjectConfigPage(QWidget):
         body.addWidget(self.danger_card)
         self._refresh_action_icons()
 
+    def _sync_row_action_widths(self):
+        w = scaled_px(84, minimum=72)
+        for btn in getattr(self, "_row_action_btns", ()):
+            btn.setFixedWidth(w)
+
+    def _copy_project_dir(self):
+        text = self.project_path_edit.text().strip()
+        if not text:
+            return
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        self._copy_project_dir_btn.setText("已复制")
+        QTimer.singleShot(1200, self, lambda: self._copy_project_dir_btn.setText("复制路径"))
+
     def _refresh_action_icons(self):
         btn_sz = scaled_px(28, minimum=24)
         ic_sz = scaled_px(15, minimum=12)
@@ -1011,21 +1028,17 @@ class ProjectConfigPage(QWidget):
         self.hero_more_btn.setFixedSize(btn_sz, btn_sz)
         self.hero_more_btn.setIcon(icons.make("more", subtle, ic_sz))
         self.hero_more_btn.setIconSize(QSize(ic_sz, ic_sz))
-        for btn in (self._open_project_dir_btn, self._open_config_dir_btn):
-            btn.setFixedSize(btn_sz, btn_sz)
-            btn.setIcon(icons.make("folder", subtle, ic_sz))
-            btn.setIconSize(QSize(ic_sz, ic_sz))
+        self._sync_row_action_widths()
 
     def _set_dirty(self, dirty):
         self._dirty = bool(dirty)
         self.dirty_hint.setVisible(self._dirty)
         if self._dirty:
-            set_label_color(self.dirty_hint, themes.resolve(current_theme())["accent"])
+            self.dirty_hint.set_state("有未保存的更改", themes.resolve(current_theme())["accent"])
             self.save_params_btn.setObjectName("primary")
             self.save_params_btn.set_variant("primary")
             self.save_params_btn.setText("保存参数")
         else:
-            set_label_color(self.dirty_hint, None)
             self.save_params_btn.setObjectName("")
             self.save_params_btn.set_variant("default")
             self.save_params_btn.setText("保存参数")
@@ -1239,12 +1252,12 @@ class ProjectConfigPage(QWidget):
 
         self._loading_form = True
         try:
-            path_lbl = self._meta_values["path"]
-            path_lbl.setText(pdir or "未填写")
-            path_lbl.setToolTip(pdir or "未填写")
-            cfg_list_lbl = self._meta_values["configs"]
-            cfg_list_lbl.setText(cfg_summary)
-            cfg_list_lbl.setToolTip(cfg_summary)
+            self.project_path_edit.setText(pdir or "")
+            self.project_path_edit.setToolTip(pdir or "未填写")
+            self._copy_project_dir_btn.setEnabled(bool(pdir))
+            self.default_cfg_combo.setToolTip(
+                "已发现配置：{0}".format(cfg_summary) if discovered else "未发现其他配置文件，可点击右侧「重新扫描」或「导入…」"
+            )
 
             cfg_dir_display = str(spec.get("config_dir") or cfg_dir)
             self.config_dir_edit.setText(cfg_dir_display)
@@ -1289,7 +1302,10 @@ class ProjectConfigPage(QWidget):
             self.gui_btn,
             self.update_btn,
             self.delete_btn,
+            self._copy_project_dir_btn,
+            self._open_project_dir_btn,
             self._browse_config_dir_btn,
+            self._open_config_dir_btn,
             self._browse_runner_btn,
             self._refresh_configs_btn,
             self._import_config_btn,
@@ -1344,9 +1360,7 @@ class ProjectConfigPage(QWidget):
         cfg_dir = config.config_dir_for(key, spec)
         discovered = project_ops.discover_project_configs(key, spec)
         cfg_summary = "、".join(lbl for lbl, _v in discovered) if discovered else "未发现（使用默认配置）"
-        lbl = self._meta_values["configs"]
-        lbl.setText(cfg_summary)
-        lbl.setToolTip(cfg_summary)
+        self.default_cfg_combo.setToolTip("已发现配置：{0}".format(cfg_summary))
         self._open_config_dir_btn.setEnabled(cfg_dir.exists())
         self._fill_default_cfg_combo(discovered, selected=select_name)
         if log_feedback:

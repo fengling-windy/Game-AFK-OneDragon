@@ -1673,24 +1673,26 @@ class ToggleSwitch(QWidget):
         r = h * 0.5
         rect = QRectF(0.75, 0.75, w - 1.5, h - 1.5)
 
-        off_bg = QColor(tok["input_bg"])
+        is_dark = current_theme() == "dark"
+        off_bg = QColor(tok["control_bg"] if is_dark else tok["window"])
         on_bg = QColor(tok["accent_hover"] if self._hover else tok["accent"])
         track_col = _mix(off_bg, on_bg, self._pos)
-        border_off = QColor(tok["input_border_hover"] if self._hover else tok["input_border"])
+        border_off = QColor(tok["text_muted"] if self._hover else tok["control_border_hover"])
         border_col = _mix(border_off, on_bg, self._pos)
 
         if not self.isEnabled():
             track_col.setAlpha(120)
             border_col.setAlpha(120)
 
-        painter.setPen(QPen(border_col, 1.3))
+        painter.setPen(QPen(border_col, 1.4))
         painter.setBrush(track_col)
         painter.drawRoundedRect(rect, r - 0.75, r - 0.75)
 
         margin = 3.0
         knob_d = h - margin * 2.0
         knob_x = margin + (w - margin * 2.0 - knob_d) * self._pos
-        knob_col = QColor(tok["on_accent"]) if self._pos > 0.35 else QColor(tok["text_muted"])
+        knob_off = QColor(tok["text_control"] if is_dark else tok["text_muted"])
+        knob_col = _mix(knob_off, QColor(tok["on_accent"]), self._pos)
         if not self.isEnabled():
             knob_col.setAlpha(140)
         painter.setPen(Qt.NoPen)

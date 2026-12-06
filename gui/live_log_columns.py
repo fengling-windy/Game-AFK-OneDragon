@@ -150,11 +150,8 @@ class LogColumn(QFrame):
         empty_txt = QLabel("开始运行后，各项目日志会在这里分栏显示")
         empty_txt.setObjectName("hintLabel")
         empty_txt.setAlignment(Qt.AlignCenter)
-        self._empty_start_btn = AnimatedButton("开始运行", variant="mini")
-        self._empty_start_btn.clicked.connect(self.start_requested.emit)
         empty_lay.addWidget(self._empty_icon)
         empty_lay.addWidget(empty_txt)
-        empty_lay.addWidget(self._empty_start_btn, 0, Qt.AlignCenter)
 
         self._body_stack.addWidget(self._empty_pane)
         self._body_stack.addWidget(self.view)
@@ -317,7 +314,6 @@ class LogColumn(QFrame):
         self._status_color = object()
         self.set_status(self.status_label.text(), prev_color)
         self.view.setFont(_mono_font())
-        self._empty_start_btn.set_variant(self._empty_start_btn.variant_name)
 
 
 class MultiColumnLogBoard(QFrame):

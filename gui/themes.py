@@ -99,7 +99,7 @@ LIGHT = {
     "nav_text": "#586578",
     "nav_text_hover": "#0f172a",
     "nav_text_checked": "#0b1220",
-    "nav_checked_bg": "#dfe9fb",
+    "nav_checked_bg": "#e8effc",
     "text_muted": "#5b677d",
     "text_dim": "#5b677d",
     "text_placeholder": "#64748b",

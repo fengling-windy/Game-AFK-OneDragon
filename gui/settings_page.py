@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QTimeEdit,
@@ -36,6 +38,7 @@ from afk_core import autostart, config, listval, numval, project_ops
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
+    AnimatedPill,
     HoverGlowCard,
     SegmentedControl,
     SubNavBar,
@@ -205,6 +208,7 @@ class SettingsPage(QWidget):
         self._pending_timer.timeout.connect(self._flush_pending_save)
         self._pending_saves = []
         self._tab_layouts = {}
+        self._tab_contents = []
         self._responsive_rows = []
         self._stacked_mode = False
 
@@ -239,9 +243,23 @@ class SettingsPage(QWidget):
         enable_smooth_scroll(scroll)
         inner = QWidget()
         inner.setObjectName("central")
-        vbox = QVBoxLayout(inner)
-        vbox.setContentsMargins(2, 2, 8, 8)
+        outer_h = QHBoxLayout(inner)
+        outer_h.setContentsMargins(2, 2, 8, 8)
+        outer_h.setSpacing(0)
+
+        content = QWidget()
+        content.setObjectName("central")
+        content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        if key != "advanced":
+            content.setMaximumWidth(scaled_px(880))
+            self._tab_contents.append(content)
+        vbox = QVBoxLayout(content)
+        vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(10)
+
+        outer_h.addWidget(content, 100 if key != "advanced" else 1)
+        if key != "advanced":
+            outer_h.addStretch(1)
         scroll.setWidget(inner)
         idx = self.pages.addWidget(scroll)
         self._tab_layouts[key] = (idx, vbox)
@@ -288,8 +306,8 @@ class SettingsPage(QWidget):
         bg_row.setContentsMargins(0, 0, 0, 0)
         bg_row.setSpacing(6)
         self.bg_edit = QLineEdit()
-        self.bg_edit.setPlaceholderText("留空表示不用背景图（可填相对路径）")
-        self.bg_edit.setMinimumWidth(scaled_px(240, minimum=180))
+        self.bg_edit.setPlaceholderText("未设置")
+        self.bg_edit.setMinimumWidth(scaled_px(220, minimum=160))
         self.bg_edit.editingFinished.connect(self._save_appearance)
         bg_pick = AnimatedButton("选择…", variant="mini")
         bg_pick.clicked.connect(self._pick_background)
@@ -299,22 +317,25 @@ class SettingsPage(QWidget):
         bg_row.addWidget(bg_pick)
         bg_row.addWidget(bg_clear)
         self.appearance_card.body.addWidget(
-            _setting_row("自定义背景图", "为主窗口铺设背景图，卡片保持高可读性", bg_row)
+            _setting_row("自定义背景图", "为主窗口铺设背景图，可填相对路径；卡片保持高可读性", bg_row)
         )
 
         op_row = QHBoxLayout()
         op_row.setContentsMargins(0, 0, 0, 0)
-        op_row.setSpacing(6)
-        self.bg_opacity = QSpinBox()
+        op_row.setSpacing(10)
+        self.bg_opacity = QSlider(Qt.Horizontal)
         self.bg_opacity.setRange(0, 100)
-        self.bg_opacity.setMinimumWidth(scaled_px(76))
-        self.bg_opacity.valueChanged.connect(
-            lambda _v: self._queue_save("appearance", self._save_appearance)
-        )
-        op_unit = QLabel("%")
-        op_unit.setObjectName("hintLabel")
+        self.bg_opacity.setSingleStep(5)
+        self.bg_opacity.setPageStep(10)
+        self.bg_opacity.setFixedWidth(scaled_px(180, minimum=130))
+        self.bg_opacity.setToolTip("拖动调节背景图不透明度（推荐 20% – 60%）")
+        self.bg_opacity_val = QLabel("100%")
+        self.bg_opacity_val.setObjectName("monoMeta")
+        self.bg_opacity_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.bg_opacity_val.setFixedWidth(scaled_px(40, minimum=34))
+        self.bg_opacity.valueChanged.connect(self._on_bg_opacity_changed)
         op_row.addWidget(self.bg_opacity)
-        op_row.addWidget(op_unit)
+        op_row.addWidget(self.bg_opacity_val)
         self.appearance_card.body.addWidget(
             _setting_row("背景不透明度", "数值越低背景越柔和，推荐 20% – 60%", op_row)
         )
@@ -384,10 +405,17 @@ class SettingsPage(QWidget):
         self._autostart_mode_wrap.hide()
         self.autostart_card.body.addWidget(self._autostart_mode_wrap)
 
-        self.autostart_hint = QLabel("")
-        self.autostart_hint.setObjectName("hintLabel")
-        self.autostart_hint.setWordWrap(True)
-        self.autostart_card.body.addWidget(self.autostart_hint)
+        self.autostart_hint = AnimatedPill(
+            "未启用",
+            themes.status_color(current_theme(), "pending"),
+            badge_style="dot",
+            parent=self.autostart_card,
+        )
+        hint_row = QHBoxLayout()
+        hint_row.setContentsMargins(0, 2, 0, 0)
+        hint_row.addWidget(self.autostart_hint)
+        hint_row.addStretch(1)
+        self.autostart_card.body.addLayout(hint_row)
         gen.addWidget(self.autostart_card)
         gen.addStretch(1)
         return (bg_row,)
@@ -1076,9 +1104,16 @@ class SettingsPage(QWidget):
             if edit is not None:
                 edit.setFont(mono)
         self._refresh_about_logo()
+        for content in getattr(self, "_tab_contents", ()):
+            content.setMaximumWidth(scaled_px(880))
+        if hasattr(self, "bg_opacity"):
+            self.bg_opacity.setFixedWidth(scaled_px(180, minimum=130))
+        if hasattr(self, "bg_opacity_val"):
+            self.bg_opacity_val.setFixedWidth(scaled_px(40, minimum=34))
         for sw in self.findChildren(ToggleSwitch):
             sw._update_fixed_size()
             sw.update()
+        self._refresh_autostart_hint()
         for btn in self.findChildren(AnimatedButton):
             btn.set_variant(btn.variant_name)
 
@@ -1245,6 +1280,11 @@ class SettingsPage(QWidget):
         self.bg_opacity.blockSignals(True)
         self.bg_opacity.setValue(opacity)
         self.bg_opacity.blockSignals(False)
+        self.bg_opacity_val.setText("{0}%".format(opacity))
+
+    def _on_bg_opacity_changed(self, value):
+        self.bg_opacity_val.setText("{0}%".format(int(value)))
+        self._queue_save("appearance", self._save_appearance)
 
     def _save_appearance(self, *_):
         if self._loading:
@@ -1649,17 +1689,20 @@ class SettingsPage(QWidget):
         self._autostart_mode_wrap.setVisible(bool(self.autostart_check.isChecked()))
         run_key = str(info.get("run_key") or "")
         cmd = str(info.get("command") or "")
+        theme = current_theme()
         if not info.get("supported"):
-            self.autostart_hint.setText("当前系统不支持写入开机启动项")
+            self.autostart_hint.set_state("当前系统不支持开机启动", themes.status_color(theme, "pending"))
             self.autostart_hint.setToolTip("")
             return
         if enabled:
             mode = str(info.get("mode") or self.autostart_mode.currentData() or autostart.MODE_TRAY)
             mode_lbl = autostart.MODE_LABELS.get(mode, mode)
-            self.autostart_hint.setText("状态：已启用（{0}）".format(mode_lbl))
+            self.autostart_hint.set_state(
+                "已启用 · {0}".format(mode_lbl), themes.status_color(theme, "success")
+            )
             self.autostart_hint.setToolTip("注册表位置：{0}\n启动命令：{1}".format(run_key, cmd))
         else:
-            self.autostart_hint.setText("状态：未启用")
+            self.autostart_hint.set_state("未启用", themes.status_color(theme, "pending"))
             self.autostart_hint.setToolTip("启用后将写入注册表：{0}".format(run_key) if run_key else "")
 
     def reload_from_disk(self):
