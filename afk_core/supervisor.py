@@ -478,20 +478,37 @@ class Supervisor:
             return None
         if extra_args:
             cmd.extend(str(a) for a in extra_args)
+        gui_cfg = spec.get("gui") or {}
+        is_exe_gui = bool(gui_cfg.get("exe"))
+        launch_cwd = Path(cmd[0]).resolve().parent if is_exe_gui else project
+        if not launch_cwd.exists():
+            launch_cwd = project
         env = self._build_gui_env(key, spec, project)
-        # CREATE_NO_WINDOW hides the venv launcher's console; unlike
-        # STARTF_USESHOWWINDOW SW_HIDE it does not hide the app's Qt window
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        # 绝不能使用 proc_popen()：proc.hidden_kwargs() 会注入
+        # STARTF_USESHOWWINDOW + wShowWindow=SW_HIDE(0)，导致 Qt（三月七小助手）
+        # 与 WPF（BetterGI）的主窗口在首次 Show 时被 Windows 隐藏（Visible=False）。
+        # 这里直接使用 subprocess.Popen 并显式指定 SW_SHOWNORMAL(1)：
+        # - Python 脚本入口保留 CREATE_NO_WINDOW 隐藏控制台黑框；
+        # - 原生 GUI exe 入口（BetterGI.exe / mxu.exe）不需要 CREATE_NO_WINDOW。
+        popen_kwargs = {
+            "cwd": str(launch_cwd),
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            if not is_exe_gui:
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 1  # SW_SHOWNORMAL
+                popen_kwargs["startupinfo"] = si
+            except Exception:
+                pass
         try:
-            proc = proc_popen(
-                cmd,
-                cwd=str(project),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=flags,
-            )
+            proc = subprocess.Popen(cmd, **popen_kwargs)
         except Exception as exc:
             self._emit(key, "error", "failed to open GUI: {0}".format(exc), level="error")
             return None
