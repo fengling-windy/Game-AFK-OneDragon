@@ -3,13 +3,18 @@ $LogDir = Join-Path $Root 'logs\projects'
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 
 function Add-GoToPath {
+    $existing = Get-Command go -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($existing -and $existing.Source) {
+        return (Split-Path -Parent $existing.Source)
+    }
     $candidates = @(
         'C:\Program Files\Go\bin',
         "$env:ProgramFiles\Go\bin",
-        "$env:LOCALAPPDATA\Programs\Go\bin"
+        "$env:LOCALAPPDATA\Programs\Go\bin",
+        "$env:USERPROFILE\scoop\shims"
     )
     foreach ($c in $candidates) {
-        if (Test-Path (Join-Path $c 'go.exe')) {
+        if ($c -and (Test-Path (Join-Path $c 'go.exe'))) {
             $env:Path = "$c;$env:Path"
             return $c
         }
@@ -17,13 +22,73 @@ function Add-GoToPath {
     return $null
 }
 
-function Add-PnpmToPath {
-    $npmPrefix = (npm prefix -g 2>$null)
-    if ($npmPrefix -and (Test-Path (Join-Path $npmPrefix 'pnpm.cmd'))) {
-        $env:Path = "$npmPrefix;$env:Path"
-        return $npmPrefix
+function Find-PnpmCommand {
+    if ($env:Path) {
+        foreach ($dir in ($env:Path -split ';')) {
+            $trimmed = $dir.Trim().Trim('"')
+            if (-not $trimmed) { continue }
+            foreach ($exe in @('pnpm.exe', 'pnpm.cmd')) {
+                $full = Join-Path $trimmed $exe
+                if (Test-Path -LiteralPath $full) {
+                    return $full
+                }
+            }
+        }
+    }
+    foreach ($name in @('pnpm.exe', 'pnpm.cmd', 'pnpm')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cmd -and $cmd.Source) {
+            return $cmd.Source
+        }
     }
     return $null
+}
+
+function Add-PnpmToPath {
+    $existing = Find-PnpmCommand
+    if ($existing) {
+        return (Split-Path -Parent $existing)
+    }
+    $candidates = @()
+    $npmPrefix = (npm prefix -g 2>$null)
+    if ($npmPrefix) { $candidates += $npmPrefix.Trim() }
+    if ($env:APPDATA) { $candidates += (Join-Path $env:APPDATA 'npm') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'pnpm') }
+    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE 'scoop\shims') }
+    foreach ($c in $candidates) {
+        if (-not $c) { continue }
+        foreach ($exe in @('pnpm.cmd', 'pnpm.exe')) {
+            if (Test-Path (Join-Path $c $exe)) {
+                $env:Path = "$c;$env:Path"
+                return $c
+            }
+        }
+    }
+    return $null
+}
+
+function Get-GitHubToken {
+    param([string]$RootDir = $Root)
+    $tokenFile = Join-Path $RootDir 'configs\core\github_token.txt'
+    if (Test-Path -LiteralPath $tokenFile) {
+        foreach ($line in Get-Content -LiteralPath $tokenFile -Encoding UTF8 -ErrorAction SilentlyContinue) {
+            $trimmed = $line.Trim()
+            if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+            # 仅接受长度 >= 16 且为纯可见 ASCII（无空白）的真实 Token，过滤中文占位说明
+            if ($trimmed.Length -ge 16 -and $trimmed -cmatch '^[\x21-\x7E]+$') {
+                return $trimmed
+            }
+        }
+    }
+    foreach ($envTok in @($env:GITHUB_TOKEN, $env:GH_TOKEN)) {
+        if ($envTok) {
+            $trimmed = $envTok.Trim()
+            if ($trimmed.Length -ge 16 -and $trimmed -cmatch '^[\x21-\x7E]+$') {
+                return $trimmed
+            }
+        }
+    }
+    return ''
 }
 
 function Resolve-UvPython {

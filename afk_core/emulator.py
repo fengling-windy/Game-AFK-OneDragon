@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import shutil
 import subprocess
 import threading
@@ -11,6 +12,76 @@ from .numval import as_float, as_int
 from .proc import host_env, popen as proc_popen, run as proc_run
 
 log = logging.getLogger("afk.emulator")
+
+
+def _detect_mumu_root(raw_cfg=None):
+    """在常见安装位置自动探测 MuMu 模拟器根目录（仅当配置留空时回退使用）。"""
+    raw_cfg = raw_cfg or {}
+    # 若用户已填了任意一个有效路径，先尝试反推其根目录
+    for key in ("main_exe", "manager_exe", "updater_exe", "device_exe", "updater_config"):
+        val = str(raw_cfg.get(key) or "").strip()
+        if not val:
+            continue
+        p = Path(val)
+        for parent in p.parents:
+            try:
+                if (parent / "nx_main" / "MuMuManager.exe").is_file() or (parent / "shell" / "MuMuManager.exe").is_file():
+                    return parent
+            except OSError:
+                continue
+
+    if os.name != "nt":
+        return None
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    candidates = [
+        Path(program_files) / "Netease" / "MuMuPlayer",
+        Path(program_files) / "Netease" / "MuMuPlayer-12.0",
+        Path(program_files) / "Netease" / "MuMu Player 12",
+        Path(r"D:\Program Files\Netease\MuMuPlayer"),
+        Path(r"D:\Program Files\Netease\MuMuPlayer-12.0"),
+        Path(r"D:\MuMuPlayer"),
+        Path(r"E:\MuMuPlayer"),
+    ]
+    for root in candidates:
+        try:
+            if (root / "nx_main" / "MuMuManager.exe").is_file() or (root / "shell" / "MuMuManager.exe").is_file():
+                return root
+        except OSError:
+            continue
+    return None
+
+
+def resolve_emulator_cfg(raw_cfg):
+    """返回补全了自动探测路径的模拟器配置副本（用户显式配置优先）。"""
+    cfg = dict(raw_cfg or {})
+    keys = ("main_exe", "device_exe", "manager_exe", "updater_config", "updater_exe")
+    if all(str(cfg.get(k) or "").strip() for k in keys):
+        return cfg
+    root = _detect_mumu_root(cfg)
+    if root is None:
+        return cfg
+
+    def _first_file(paths):
+        for p in paths:
+            try:
+                if p.is_file():
+                    return str(p)
+            except OSError:
+                continue
+        return ""
+
+    if not str(cfg.get("main_exe") or "").strip():
+        cfg["main_exe"] = _first_file([root / "nx_main" / "MuMuNxMain.exe", root / "shell" / "MuMuPlayer.exe"])
+    if not str(cfg.get("manager_exe") or "").strip():
+        cfg["manager_exe"] = _first_file([root / "nx_main" / "MuMuManager.exe", root / "shell" / "MuMuManager.exe"])
+    if not str(cfg.get("device_exe") or "").strip():
+        nx_devices = sorted(root.glob("nx_device/*/shell/MuMuNxDevice.exe"), reverse=True)
+        cfg["device_exe"] = _first_file(nx_devices + [root / "shell" / "MuMuPlayer.exe"])
+    if not str(cfg.get("updater_config") or "").strip():
+        cfg["updater_config"] = _first_file([root / "configs" / "main" / "nx_updater_config.json"])
+    if not str(cfg.get("updater_exe") or "").strip():
+        cfg["updater_exe"] = _first_file([root / "nx_main" / "MuMuNxUpdater.exe"])
+    return cfg
 
 
 def _as_int(value, default=0):
@@ -54,7 +125,7 @@ class MuMuController:
         self._launch_requested = False
 
     def _cfg(self):
-        return ((self.settings.get("pre_run") or {}).get("emulator") or {})
+        return resolve_emulator_cfg((self.settings.get("pre_run") or {}).get("emulator") or {})
 
     def _emit(self, message, level="info", data=None):
         if self.bus is None:
@@ -160,13 +231,35 @@ class MuMuController:
         return _as_int(self._cfg().get("adb_port")) or 16384
 
     def adb_exe(self):
+        cfg = self._cfg()
         candidates = [
             config.ROOT / "BAAH" / "tools" / "adb" / "adb.exe",
-            Path(r"E:\Environment_variables\platform-tools\adb.exe"),
         ]
+        # 兼容多副本 BAAH 与当前模拟器安装目录自带的 adb.exe
+        try:
+            for key, spec in (config.registry().get("projects", {}) or {}).items():
+                base = str((spec or {}).get("template") or key)
+                if base == "BAAH" and key != "BAAH":
+                    candidates.append(config.project_dir(spec) / "tools" / "adb" / "adb.exe")
+        except Exception:
+            pass
+        for field in ("manager_exe", "device_exe", "main_exe"):
+            raw = str(cfg.get(field) or "").strip()
+            if raw:
+                candidates.append(Path(raw).parent / "adb.exe")
+        for env_var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+            sdk = os.environ.get(env_var, "").strip()
+            if sdk:
+                candidates.append(Path(sdk) / "platform-tools" / "adb.exe")
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            candidates.append(Path(local_app) / "Android" / "Sdk" / "platform-tools" / "adb.exe")
         for candidate in candidates:
-            if candidate.exists():
-                return str(candidate)
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
         return shutil.which("adb")
 
     def _adb_target(self, port=None):

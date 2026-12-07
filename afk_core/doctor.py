@@ -1,6 +1,7 @@
 import importlib.util
 import logging
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -26,7 +27,104 @@ FALLBACK_PATHS = {
     "pnpm": [
         Path(os.environ.get("APPDATA", "")) / "npm" / "pnpm.cmd",
     ],
+    "dotnet": [
+        Path(r"C:\Program Files\dotnet\dotnet.exe"),
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet" / "dotnet.exe",
+    ],
 }
+
+
+def _project_base_key(key, spec=None):
+    spec = spec or {}
+    return str(
+        spec.get("_base_project")
+        or spec.get("base")
+        or spec.get("template")
+        or key
+    )
+
+
+def _admin_check(for_project=False):
+    if os.name != "nt":
+        geteuid = getattr(os, "geteuid", None)
+        if callable(geteuid) and geteuid() == 0:
+            detail = "以 root 运行（非 Windows 平台）" if for_project else "running as root (non-Windows)"
+        else:
+            detail = "非 Windows 平台（无需 UAC 提权）" if for_project else "non-Windows platform (UAC check N/A)"
+        return {"group": "runtime", "name": "admin", "status": "ok", "detail": detail}
+    try:
+        from .supervisor import is_admin
+
+        elevated = is_admin()
+    except Exception:
+        elevated = False
+    if for_project:
+        detail = (
+            "已提权"
+            if elevated
+            else "未提权：该项目需要管理员权限（请用 Game-AFK-OneDragon-Admin.bat 启动）"
+        )
+    else:
+        detail = (
+            "running elevated"
+            if elevated
+            else "not elevated; March7thAssistant/BAAH require admin (use Game-AFK-OneDragon-Admin.bat)"
+        )
+    return {"group": "runtime", "name": "admin", "status": "ok" if elevated else "warn", "detail": detail}
+
+
+def _bettergi_required_dotnet_major(project_dir=None):
+    if project_dir is not None:
+        csproj = Path(project_dir) / "BetterGenshinImpact" / "BetterGenshinImpact.csproj"
+        if csproj.is_file():
+            try:
+                raw = csproj.read_text(encoding="utf-8-sig", errors="ignore")
+                m = re.search(r"<TargetFramework>\s*net(\d+)\.", raw)
+                if m:
+                    return m.group(1)
+            except OSError:
+                pass
+    return "10"
+
+
+def _dotnet_sdk_check(project_dir=None):
+    major = _bettergi_required_dotnet_major(project_dir)
+    dotnet = _resolve_tool("dotnet", "dotnet")
+    if not dotnet:
+        return {
+            "group": "tools",
+            "name": "dotnet",
+            "status": "warn",
+            "detail": "未找到 dotnet（BetterGI 需要 .NET {0} SDK，可通过 Microsoft.DotNet.SDK.{0} 安装）".format(major),
+        }
+    try:
+        proc = proc_run([dotnet, "--list-sdks"], capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=30)
+        sdks = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+        matched = [line for line in sdks if line.startswith(major + ".")]
+        if matched:
+            return {
+                "group": "tools",
+                "name": "dotnet",
+                "status": "ok",
+                "detail": ".NET SDK " + matched[-1],
+                "path": dotnet,
+            }
+        installed = ", ".join(s.split()[0] for s in sdks[:4]) if sdks else "none"
+        return {
+            "group": "tools",
+            "name": "dotnet",
+            "status": "warn",
+            "detail": "未检测到 .NET {0} SDK（当前已安装 SDK: {1}；BetterGI 构建需要 Microsoft.DotNet.SDK.{0}）".format(major, installed),
+            "path": dotnet,
+        }
+    except Exception as exc:
+        return {
+            "group": "tools",
+            "name": "dotnet",
+            "status": "warn",
+            "detail": "{0} (检查 .NET {1} SDK 失败: {2})".format(dotnet, major, exc),
+            "path": dotnet,
+        }
 
 
 def _resolve_tool(name, exe):
@@ -42,7 +140,7 @@ def _resolve_tool(name, exe):
     return None
 
 
-def _find_genshin():
+def _find_genshin(config_store=None):
     import json as _json
 
     candidates = []
@@ -51,24 +149,28 @@ def _find_genshin():
     override = str(((config.settings().get("doctor") or {}).get("game_exe") or "")).strip()
     if override:
         candidates.append(Path(override))
-    config_path = config.ROOT / "configs" / "BetterGI" / "User" / "config.json"
-    if config_path.exists():
-        try:
-            data = _json.loads(config_path.read_text(encoding="utf-8-sig"))
-            install_path = (data.get("genshinStartConfig") or {}).get("installPath") or ""
-            if install_path:
-                candidates.append(Path(str(install_path)))
-        except Exception as exc:
-            # BetterGI 的 config.json 是它自己写的，形状会随版本变。读不出来
-            # 只是少了「用户配的安装路径」这一个线索，后面还有默认候选，但
-            # 排障时要能看出为什么没找到游戏。
-            log.warning("read BetterGI config for genshin path failed: %s: %s",
-                        type(exc).__name__, exc)
+    config_paths = []
+    if config_store is not None:
+        config_paths.append(Path(config_store) / "User" / "config.json")
+    default_cfg = config.ROOT / "configs" / "BetterGI" / "User" / "config.json"
+    if default_cfg not in config_paths:
+        config_paths.append(default_cfg)
+    for config_path in config_paths:
+        if config_path.exists():
+            try:
+                data = _json.loads(config_path.read_text(encoding="utf-8-sig"))
+                install_path = (data.get("genshinStartConfig") or {}).get("installPath") or ""
+                if install_path:
+                    candidates.append(Path(str(install_path)))
+            except Exception as exc:
+                log.warning("read BetterGI config for genshin path failed: %s: %s",
+                            type(exc).__name__, exc)
     candidates += [
-        Path(r"E:\miHoYo Launcher\games\Genshin Impact Game\YuanShen.exe"),
-        Path(r"E:\miHoYo Launcher\games\Genshin Impact Game\GenshinImpact.exe"),
         Path(r"C:\Program Files\Genshin Impact\Genshin Impact Game\YuanShen.exe"),
+        Path(r"C:\Program Files\Genshin Impact\Genshin Impact Game\GenshinImpact.exe"),
         Path(r"D:\Program Files\Genshin Impact\Genshin Impact Game\YuanShen.exe"),
+        Path(r"D:\miHoYo Launcher\games\Genshin Impact Game\YuanShen.exe"),
+        Path(r"E:\miHoYo Launcher\games\Genshin Impact Game\YuanShen.exe"),
         Path(r"E:\Genshin Impact\Genshin Impact Game\YuanShen.exe"),
     ]
     for candidate in candidates:
@@ -108,19 +210,52 @@ def _venv_check(project_dir, python_rel):
         return {"status": "fail", "detail": str(exc)}
 
 
-def _patch_check(project, patcher=None, root=None):
+def _patch_check(project, patcher=None, root=None, base_key=None, project_dir=None):
     try:
         module = patcher
         if module is None:
             spec = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-        if project not in getattr(module, "PATCHES", {}):
+        patches_map = getattr(module, "PATCHES", {}) or {}
+        patch_key = project if project in patches_map else (base_key if base_key in patches_map else None)
+        patch_def = patches_map.get(patch_key) if patch_key else None
+        if not patch_def or (not patch_def.get("blocks") and not patch_def.get("drops")):
             return {"status": "ok", "detail": "log-based monitoring (no source patch needed)"}
-        report = module.cmd_verify(root or config.ROOT, [project])
-        states = [(item, state) for item, state in report.get(project, [])]
+        if patch_key == project and project_dir is None:
+            report = module.cmd_verify(root or config.ROOT, [patch_key])
+            states = [(item, state) for item, state in report.get(patch_key, [])]
+        else:
+            target_dir = Path(project_dir) if project_dir is not None else ((root or config.ROOT) / patch_def["path"])
+            if not target_dir.exists():
+                return {"status": "warn", "detail": "missing"}
+            states = []
+            for block in patch_def.get("blocks", []):
+                path = target_dir / block["file"]
+                if not path.exists():
+                    states.append((block["file"], "file-missing"))
+                    continue
+                text = module._read(path)
+                state = module.verify_block(text, block)
+                if state == "ok":
+                    broken = module._syntax_error(path, text)
+                    if broken:
+                        states.append((block["file"] + ":" + block["id"] + " (" + broken + ")", "syntax-broken"))
+                        continue
+                states.append((block["file"] + ":" + block["id"], state))
+            manifest = module._load_manifest(target_dir)
+            kit_dir = config.MONITOR_KIT
+            for drop in patch_def.get("drops", []):
+                dst = target_dir / drop["dst"]
+                src = kit_dir / "patches" / drop["src"]
+                if not dst.exists():
+                    states.append((drop["dst"], "drop-missing"))
+                elif manifest.get("drops", {}).get(drop["dst"]) == module._sha256(src):
+                    states.append((drop["dst"], "ok"))
+                else:
+                    states.append((drop["dst"], "drop-drifted"))
         if not states:
-            return {"status": "warn", "detail": "no patch definitions"}
+            return {"status": "ok", "detail": "log-based monitoring (no source patch needed)"}
         # syntax-broken：补丁块都在位，但打完补丁的源文件编译不过。2026-11-06
         # 那次 BAAH 起不来就是这个状态，而旧检查只看标记在不在、报的是 ok，
         # 体检完全没提示。项目直接起不来，必须报 fail 并把行号带出来。
@@ -137,28 +272,123 @@ def _patch_check(project, patcher=None, root=None):
         return {"status": "warn", "detail": str(exc)}
 
 
+def _project_specific_checks(key, spec, project_dir, store, include_genshin=True):
+    """按项目模板（兼容多副本如 BAAH(2) / MaaEnd(2) / BetterGI(2)）执行专属检查。"""
+    base = _project_base_key(key, spec)
+    results = []
+    if base == "BAAH":
+        adb = project_dir / "tools" / "adb" / "adb.exe"
+        aria = project_dir / "tools" / "aria2" / "aria2c.exe"
+        results.append({
+            "group": "project",
+            "name": key + ":tools",
+            "status": "ok" if adb.exists() and aria.exists() else "fail",
+            "detail": "adb={0} aria2={1}".format(adb.exists(), aria.exists()),
+        })
+    elif base == "MaaEnd":
+        mxu = project_dir / "install" / "mxu.exe"
+        results.append({
+            "group": "maaend",
+            "name": key + ":install",
+            "status": "ok" if mxu.exists() else "fail",
+            "detail": str(mxu),
+        })
+    elif base == "BetterGI":
+        if include_genshin:
+            genshin = _find_genshin(store)
+            results.append({
+                "group": "runtime",
+                "name": "genshin:install",
+                "status": "ok" if genshin else "warn",
+                "detail": genshin or "未找到原神客户端（请安装或在 BetterGI 里设置路径）",
+            })
+        tasks = 0
+        one_dragon = store / "User" / "OneDragon"
+        if one_dragon.exists():
+            import json as _json
+
+            for item_path in one_dragon.glob("*.json"):
+                try:
+                    data = _json.loads(item_path.read_text(encoding="utf-8-sig"))
+                    tasks = max(tasks, sum(1 for v in (data.get("TaskEnabledList") or {}).values() if v))
+                except (OSError, ValueError, TypeError, AttributeError) as exc:
+                    logging.getLogger("afk.doctor").debug("read one_dragon config %s failed: %s", item_path, exc)
+                    continue
+        results.append({
+            "group": "project",
+            "name": key + ":tasks",
+            "status": "ok" if tasks > 0 else "warn",
+            "detail": "enabled one-dragon tasks: {0}".format(tasks),
+        })
+    elif base == "OK-AzurPromilia":
+        main_py = project_dir / "main.py"
+        cfg_py = project_dir / "src" / "config.py"
+        results.append({
+            "group": "project",
+            "name": key + ":entry",
+            "status": "ok" if (main_py.is_file() and cfg_py.is_file()) else "fail",
+            "detail": "main.py={0} src/config.py={1}".format(main_py.is_file(), cfg_py.is_file()),
+        })
+    elif base == "MAA":
+        gui_new = project_dir / "config" / "gui.new.json"
+        gui_old = project_dir / "config" / "gui.json"
+        if gui_new.is_file():
+            try:
+                import json as _json
+
+                mdata = _json.loads(gui_new.read_text(encoding="utf-8-sig"))
+                cur_name = str(spec.get("config_name") or mdata.get("Current") or "Default")
+                cfgs = mdata.get("Configurations") or {}
+                entry = cfgs.get(cur_name) or cfgs.get(mdata.get("Current") or "Default") or {}
+                gui_sec = (entry.get("Gui") or {}) if isinstance(entry, dict) else {}
+                startup = gui_sec.get("StartUpSettings") or {}
+                run_directly = bool(startup.get("RunDirectly", False))
+                post_actions = str(gui_sec.get("PostActions") or "")
+                results.append({
+                    "group": "project",
+                    "name": key + ":autorun",
+                    "status": "ok" if run_directly else "warn",
+                    "detail": (
+                        "配置「{0}」已开启启动后直接运行".format(cur_name)
+                        if run_directly
+                        else "配置「{0}」未开启「启动后直接运行」(StartUpSettings.RunDirectly)，请在 MAA 设置→启动设置中勾选".format(cur_name)
+                    ),
+                })
+                has_exit = "ExitSelf" in post_actions or bool(spec.get("stop_on_finish", False))
+                results.append({
+                    "group": "project",
+                    "name": key + ":post_actions",
+                    "status": "ok" if has_exit else "warn",
+                    "detail": "PostActions={0} (stop_on_finish={1})".format(post_actions or "None", bool(spec.get("stop_on_finish", False))),
+                })
+            except Exception as exc:
+                results.append({
+                    "group": "project",
+                    "name": key + ":gui_config",
+                    "status": "warn",
+                    "detail": "读取 gui.new.json 失败：{0}".format(exc),
+                })
+        else:
+            results.append({
+                "group": "project",
+                "name": key + ":gui_config",
+                "status": "warn",
+                "detail": "尚未生成 config/gui.new.json（请先点击「打开界面」完成首次配置）" if not gui_old.is_file() else "检测到旧版 gui.json，建议打开一次 MAA 界面迁移配置",
+            })
+    return results
+
+
 def run_checks():
     results = []
-    try:
-        from .supervisor import is_admin
-
-        elevated = is_admin()
-    except Exception:
-        elevated = False
-    results.append(
-        {
-            "group": "runtime",
-            "name": "admin",
-            "status": "ok" if elevated else "warn",
-            "detail": "running elevated" if elevated else "not elevated; March7thAssistant/BAAH require admin (use Game-AFK-OneDragon-Admin.bat)",
-        }
-    )
+    results.append(_admin_check(for_project=False))
     for name, cmd in TOOLS:
         item = _tool_check(name, cmd)
         item["group"] = "tools"
         results.append(item)
 
+    genshin_checked = False
     for key, spec in (config.registry().get("projects", {}) or {}).items():
+        base = _project_base_key(key, spec)
         project_dir = config.project_dir(spec)
         results.append(
             {
@@ -182,7 +412,7 @@ def run_checks():
                     "detail": str(exe),
                 }
             )
-        item = _patch_check(key)
+        item = _patch_check(key, base_key=base, project_dir=project_dir)
         item.update({"group": "project", "name": key + ":patches"})
         results.append(item)
         store = config.config_dir_for(key, spec)
@@ -194,78 +424,29 @@ def run_checks():
                 "detail": str(store),
             }
         )
+        results.extend(_project_specific_checks(key, spec, project_dir, store, include_genshin=not genshin_checked))
+        if base == "BetterGI":
+            genshin_checked = True
 
-    maaend_install = config.ROOT / "MaaEnd" / "install"
-    results.append(
-        {
-            "group": "maaend",
-            "name": "MaaEnd:install",
-            "status": "ok" if (maaend_install / "mxu.exe").exists() else "fail",
-            "detail": str(maaend_install / "mxu.exe"),
-        }
-    )
+    from .emulator import resolve_emulator_cfg
 
-    baah_adb = config.ROOT / "BAAH" / "tools" / "adb" / "adb.exe"
-    baah_aria2 = config.ROOT / "BAAH" / "tools" / "aria2" / "aria2c.exe"
-    results.append(
-        {
-            "group": "project",
-            "name": "BAAH:tools",
-            "status": "ok" if baah_adb.exists() and baah_aria2.exists() else "fail",
-            "detail": "adb={0} aria2={1}".format(baah_adb.exists(), baah_aria2.exists()),
-        }
-    )
-
-    genshin_path = _find_genshin()
-    results.append(
-        {
-            "group": "runtime",
-            "name": "genshin:install",
-            "status": "ok" if genshin_path else "warn",
-            "detail": genshin_path if genshin_path else "Genshin Impact not found (install it or set path in BetterGI)",
-        }
-    )
-
-    bettergi_tasks = 0
-    if (config.ROOT / "BetterGI" / "publish" / "BetterGI.exe").exists():
-        import json as _json
-
-        one_dragon_dir = config.ROOT / "configs" / "BetterGI" / "User" / "OneDragon"
-        if one_dragon_dir.exists():
-            for item in one_dragon_dir.glob("*.json"):
-                try:
-                    data = _json.loads(item.read_text(encoding="utf-8-sig"))
-                    bettergi_tasks = max(
-                        bettergi_tasks,
-                        sum(1 for enabled in (data.get("TaskEnabledList") or {}).values() if enabled),
-                    )
-                except (OSError, ValueError, TypeError, AttributeError) as exc:
-                    logging.getLogger("afk.doctor").debug("read BetterGI task config failed: %s", exc)
-                    continue
-    results.append(
-        {
-            "group": "project",
-            "name": "BetterGI:tasks",
-            "status": "ok" if bettergi_tasks > 0 else "warn",
-            "detail": "enabled one-dragon tasks: {0}".format(bettergi_tasks),
-        }
-    )
-
-    emu_cfg = ((config.settings().get("pre_run") or {}).get("emulator") or {})
-    device_exe = Path(str(emu_cfg.get("device_exe", "")))
-    manager_exe = Path(str(emu_cfg.get("manager_exe", "")))
+    emu_cfg = resolve_emulator_cfg((config.settings().get("pre_run") or {}).get("emulator") or {})
+    device_raw = str(emu_cfg.get("device_exe") or "").strip()
+    manager_raw = str(emu_cfg.get("manager_exe") or "").strip()
+    device_ok = bool(device_raw) and Path(device_raw).is_file()
+    manager_ok = bool(manager_raw) and Path(manager_raw).is_file()
     # doctor.emulator_exe 是用户显式指定的模拟器主程序，用于 device_exe/manager_exe
     # 都没配（或装在非默认位置）时给出可用信号，否则这条检查永远 warn。
     emu_override = str(((config.settings().get("doctor") or {}).get("emulator_exe") or "")).strip()
-    emu_override_ok = bool(emu_override) and Path(emu_override).exists()
-    emu_ok = (device_exe.exists() and manager_exe.exists()) or emu_override_ok
+    emu_override_ok = bool(emu_override) and Path(emu_override).is_file()
+    emu_ok = (device_ok and manager_ok) or emu_override_ok
     results.append(
         {
             "group": "runtime",
             "name": "emulator:tools",
             "status": "ok" if emu_ok else "warn",
             "detail": "device={0} manager={1} emulator_exe={2}".format(
-                device_exe.exists(), manager_exe.exists(), emu_override_ok
+                device_ok, manager_ok, emu_override_ok
             ),
         }
     )
@@ -345,26 +526,18 @@ def run_project_checks(key, spec=None):
         return [{"group": "project", "name": key + ":registry", "status": "fail",
                  "detail": "注册表里没有这个项目"}]
     launch_type = spec.get("launch_type", "python")
+    base = _project_base_key(key, spec)
+    project_dir = config.project_dir(spec)
 
     if spec.get("require_admin"):
-        try:
-            from .supervisor import is_admin
-
-            elevated = is_admin()
-        except Exception:
-            elevated = False
-        results.append({
-            "group": "runtime", "name": "admin",
-            "status": "ok" if elevated else "warn",
-            "detail": "已提权" if elevated else "未提权：该项目需要管理员权限（请用 Game-AFK-OneDragon-Admin.bat 启动）",
-        })
+        results.append(_admin_check(for_project=True))
 
     needed = [] if spec.get("install_type") == "github_release" else ["git"]
-    if launch_type == "python" or key == "MaaEnd":
+    if launch_type == "python" or base == "MaaEnd":
         needed.append("uv")
-    if key == "MaaEnd":
+    if base == "MaaEnd":
         needed += ["go", "pnpm"]
-    if key == "BAAH":
+    if base == "BAAH":
         needed.append("adb")
     tool_cmds = dict(TOOLS)
     for name in needed:
@@ -374,15 +547,9 @@ def run_project_checks(key, spec=None):
         item = _tool_check(name, cmd)
         item["group"] = "tools"
         results.append(item)
-    if key == "BetterGI":
-        dotnet = _resolve_tool("dotnet", "dotnet")
-        results.append({
-            "group": "tools", "name": "dotnet",
-            "status": "ok" if dotnet else "warn",
-            "detail": dotnet or "未找到 dotnet（BetterGI 需要 .NET 8 桌面运行时）",
-        })
+    if base == "BetterGI":
+        results.append(_dotnet_sdk_check(project_dir))
 
-    project_dir = config.project_dir(spec)
     results.append({
         "group": "project", "name": key + ":source",
         "status": "ok" if project_dir.exists() else "fail",
@@ -398,7 +565,7 @@ def run_project_checks(key, spec=None):
             "group": "project", "name": key + ":exe",
             "status": "ok" if exe.exists() else "fail", "detail": str(exe),
         })
-    item = _patch_check(key)
+    item = _patch_check(key, base_key=base, project_dir=project_dir)
     item.update({"group": "project", "name": key + ":patches"})
     results.append(item)
     store = config.config_dir_for(key, spec)
@@ -406,104 +573,20 @@ def run_project_checks(key, spec=None):
         "group": "project", "name": key + ":config",
         "status": "ok" if store.exists() else "warn", "detail": str(store),
     })
-
-    if key == "BAAH":
-        adb = project_dir / "tools" / "adb" / "adb.exe"
-        aria = project_dir / "tools" / "aria2" / "aria2c.exe"
-        results.append({
-            "group": "project", "name": "BAAH:tools",
-            "status": "ok" if adb.exists() and aria.exists() else "fail",
-            "detail": "adb={0} aria2={1}".format(adb.exists(), aria.exists()),
-        })
-    if key == "MaaEnd":
-        mxu = project_dir / "install" / "mxu.exe"
-        results.append({
-            "group": "maaend", "name": "MaaEnd:install",
-            "status": "ok" if mxu.exists() else "fail", "detail": str(mxu),
-        })
-    if key == "BetterGI":
-        genshin = _find_genshin()
-        results.append({
-            "group": "runtime", "name": "genshin:install",
-            "status": "ok" if genshin else "warn",
-            "detail": genshin or "未找到原神客户端（请安装或在 BetterGI 里设置路径）",
-        })
-        tasks = 0
-        one_dragon = config.ROOT / "configs" / "BetterGI" / "User" / "OneDragon"
-        if one_dragon.exists():
-            import json as _json
-
-            for item_path in one_dragon.glob("*.json"):
-                try:
-                    data = _json.loads(item_path.read_text(encoding="utf-8-sig"))
-                    tasks = max(tasks, sum(1 for v in (data.get("TaskEnabledList") or {}).values() if v))
-                except (OSError, ValueError, TypeError, AttributeError) as exc:
-                    logging.getLogger("afk.doctor").debug("read one_dragon config %s failed: %s", item_path, exc)
-                    continue
-        results.append({
-            "group": "project", "name": "BetterGI:tasks",
-            "status": "ok" if tasks > 0 else "warn",
-            "detail": "enabled one-dragon tasks: {0}".format(tasks),
-        })
-    if key == "OK-AzurPromilia":
-        main_py = project_dir / "main.py"
-        cfg_py = project_dir / "src" / "config.py"
-        results.append({
-            "group": "project", "name": "OK-AzurPromilia:entry",
-            "status": "ok" if (main_py.is_file() and cfg_py.is_file()) else "fail",
-            "detail": "main.py={0} src/config.py={1}".format(main_py.is_file(), cfg_py.is_file()),
-        })
-    if key == "MAA" or str(spec.get("template") or "") == "MAA":
-        gui_new = project_dir / "config" / "gui.new.json"
-        gui_old = project_dir / "config" / "gui.json"
-        if gui_new.is_file():
-            try:
-                import json as _json
-
-                mdata = _json.loads(gui_new.read_text(encoding="utf-8-sig"))
-                cur_name = str(spec.get("config_name") or mdata.get("Current") or "Default")
-                cfgs = mdata.get("Configurations") or {}
-                entry = cfgs.get(cur_name) or cfgs.get(mdata.get("Current") or "Default") or {}
-                gui_sec = (entry.get("Gui") or {}) if isinstance(entry, dict) else {}
-                startup = gui_sec.get("StartUpSettings") or {}
-                run_directly = bool(startup.get("RunDirectly", False))
-                post_actions = str(gui_sec.get("PostActions") or "")
-                results.append({
-                    "group": "project", "name": key + ":autorun",
-                    "status": "ok" if run_directly else "warn",
-                    "detail": (
-                        "配置「{0}」已开启启动后直接运行".format(cur_name)
-                        if run_directly
-                        else "配置「{0}」未开启「启动后直接运行」(StartUpSettings.RunDirectly)，请在 MAA 设置→启动设置中勾选".format(cur_name)
-                    ),
-                })
-                has_exit = "ExitSelf" in post_actions or bool(spec.get("stop_on_finish", False))
-                results.append({
-                    "group": "project", "name": key + ":post_actions",
-                    "status": "ok" if has_exit else "warn",
-                    "detail": "PostActions={0} (stop_on_finish={1})".format(post_actions or "None", bool(spec.get("stop_on_finish", False))),
-                })
-            except Exception as exc:
-                results.append({
-                    "group": "project", "name": key + ":gui_config",
-                    "status": "warn",
-                    "detail": "读取 gui.new.json 失败：{0}".format(exc),
-                })
-        else:
-            results.append({
-                "group": "project", "name": key + ":gui_config",
-                "status": "warn",
-                "detail": "尚未生成 config/gui.new.json（请先点击「打开界面」完成首次配置）" if not gui_old.is_file() else "检测到旧版 gui.json，建议打开一次 MAA 界面迁移配置",
-            })
+    results.extend(_project_specific_checks(key, spec, project_dir, store, include_genshin=True))
     if spec.get("manage_emulator"):
-        emu_cfg = ((config.settings().get("pre_run") or {}).get("emulator") or {})
-        device_exe = Path(str(emu_cfg.get("device_exe", "")))
-        manager_exe = Path(str(emu_cfg.get("manager_exe", "")))
-        ok = device_exe.exists() and manager_exe.exists()
+        from .emulator import resolve_emulator_cfg
+
+        emu_cfg = resolve_emulator_cfg((config.settings().get("pre_run") or {}).get("emulator") or {})
+        device_raw = str(emu_cfg.get("device_exe") or "").strip()
+        manager_raw = str(emu_cfg.get("manager_exe") or "").strip()
+        device_ok = bool(device_raw) and Path(device_raw).is_file()
+        manager_ok = bool(manager_raw) and Path(manager_raw).is_file()
+        ok = device_ok and manager_ok
         results.append({
             "group": "runtime", "name": "emulator:tools",
             "status": "ok" if ok else "warn",
-            "detail": "device={0} manager={1}".format(device_exe.exists(), manager_exe.exists()),
+            "detail": "device={0} manager={1}".format(device_ok, manager_ok),
         })
     return results
 

@@ -5,6 +5,7 @@ GUI 的「项目配置」页与「运行顺序」页只做展示，真正的磁�
 **configs/<项目> 里的用户配置永远不被删除**（删除源码前先摘掉 junction）。
 """
 
+import ast
 import copy
 import json
 import logging
@@ -298,16 +299,113 @@ SUPPORTED_PROJECTS = [
     },
 ]
 
-# OK-AzurPromilia src/config.py 中的 1-based onetime_tasks 业务任务编号
+# OK-AzurPromilia src/config.py 常见 onetime_tasks 类的中文名称映射
+_OK_AP_TASK_LABELS = {
+    "DailyTask": "日常一条龙",
+    "HomeDailyTask": "家园日常",
+    "CommissionDailyTask": "委托日常",
+    "ClaimDailyTask": "奖励领取",
+    "HomeOrderTask": "家园订单",
+    "RunRouteTask": "自动跑图",
+    "AutoJengaTask": "自动叠叠乐",
+    "AutoRhythmTask": "自动音游",
+    "TreasureUnlockTask": "宝箱解锁",
+}
+
+# OK-AzurPromilia 未安装或无法解析 src/config.py 时的静态兜底列表
 OK_AP_TASKS = [
     ("1 - 日常一条龙 (DailyTask)", "1"),
     ("2 - 家园日常 (HomeDailyTask)", "2"),
     ("3 - 委托日常 (CommissionDailyTask)", "3"),
     ("4 - 奖励领取 (ClaimDailyTask)", "4"),
-    ("5 - 自动叠叠乐 (AutoJengaTask)", "5"),
-    ("6 - 自动音游 (AutoRhythmTask)", "6"),
-    ("7 - 宝箱解锁 (TreasureUnlockTask)", "7"),
+    ("5 - 家园订单 (HomeOrderTask)", "5"),
+    ("6 - 自动跑图 (RunRouteTask)", "6"),
 ]
+
+
+def _extract_ok_ap_task_name(project_dir, module_name, class_name):
+    """尝试从任务模块源码 AST 中静态提取 self.name 字符串，不执行第三方代码。"""
+    if not module_name:
+        return ""
+    mod_file = Path(project_dir).joinpath(*module_name.split(".")).with_suffix(".py")
+    if not mod_file.is_file():
+        return ""
+    try:
+        tree = ast.parse(mod_file.read_text(encoding="utf-8-sig", errors="ignore"), filename=str(mod_file))
+    except (OSError, SyntaxError):
+        return ""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign):
+                    for target in sub.targets:
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id == "self"
+                            and target.attr == "name"
+                            and isinstance(sub.value, ast.Constant)
+                            and isinstance(sub.value.value, str)
+                            and sub.value.value.strip()
+                        ):
+                            return sub.value.value.strip()
+    return ""
+
+
+def discover_ok_ap_tasks(project_dir, include_test=False):
+    """静态解析 OK-AzurPromilia/src/config.py 中的 onetime_tasks 1-based 任务编号。"""
+    cfg_path = Path(project_dir) / "src" / "config.py"
+    if not cfg_path.is_file():
+        return []
+    try:
+        tree = ast.parse(cfg_path.read_text(encoding="utf-8-sig", errors="ignore"), filename=str(cfg_path))
+    except (OSError, SyntaxError) as exc:
+        log.warning("parse OK-AzurPromilia config.py failed: %s", exc)
+        return []
+
+    raw_entries = None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        for k_node, v_node in zip(node.keys, node.values):
+            if (
+                isinstance(k_node, ast.Constant)
+                and k_node.value == "onetime_tasks"
+                and isinstance(v_node, (ast.List, ast.Tuple))
+            ):
+                raw_entries = v_node.elts
+                break
+        if raw_entries is not None:
+            break
+
+    if not raw_entries:
+        return []
+
+    tasks = []
+    for idx, elt in enumerate(raw_entries, start=1):
+        if not isinstance(elt, (ast.List, ast.Tuple)) or len(elt.elts) < 2:
+            continue
+        mod_node, cls_node = elt.elts[0], elt.elts[1]
+        if not (
+            isinstance(mod_node, ast.Constant)
+            and isinstance(mod_node.value, str)
+            and isinstance(cls_node, ast.Constant)
+            and isinstance(cls_node.value, str)
+        ):
+            continue
+        mod_name = mod_node.value.strip()
+        cls_name = cls_node.value.strip()
+        if not cls_name:
+            continue
+        if not include_test and (".test." in mod_name.lower() or cls_name.startswith("Test")):
+            continue
+        cn_name = _OK_AP_TASK_LABELS.get(cls_name) or _extract_ok_ap_task_name(project_dir, mod_name, cls_name)
+        if cn_name and cn_name != cls_name:
+            label = "{0} - {1} ({2})".format(idx, cn_name, cls_name)
+        else:
+            label = "{0} - {1}".format(idx, cls_name)
+        tasks.append((label, str(idx)))
+    return tasks
 
 SUPPORTED_BY_KEY = {item["key"]: item for item in SUPPORTED_PROJECTS}
 
@@ -464,7 +562,13 @@ def discover_project_configs(key, spec=None):
                 for item in sorted(store.glob(pattern)):
                     _add(item.name)
         elif base == "OK-AzurPromilia":
-            for label, val in OK_AP_TASKS:
+            dynamic_tasks = []
+            try:
+                if spec.get("path"):
+                    dynamic_tasks = discover_ok_ap_tasks(config.project_dir(spec))
+            except OSError:
+                dynamic_tasks = []
+            for label, val in (dynamic_tasks or OK_AP_TASKS):
                 _add(label, val)
             for pattern in ("*.json", "*.yaml", "*.yml"):
                 for item in sorted(store.glob(pattern)):
@@ -1182,14 +1286,16 @@ def _safe_extract_zip(zip_path, target_dir, preserve_dirs=("config", "debug", "d
                     continue
                 if rel.startswith(strip_prefix):
                     rel = rel[len(strip_prefix):]
+            if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+                continue
             parts = [p for p in rel.split("/") if p and p != "."]
-            if not parts or any(p == ".." for p in parts):
+            if not parts or any(p == ".." or ":" in p for p in parts):
                 continue
             top_dir = parts[0].lower()
             dest = target.joinpath(*parts)
             try:
                 dest_resolved = dest.resolve(strict=False)
-                if not str(dest_resolved).startswith(str(target_resolved)):
+                if not dest_resolved.is_relative_to(target_resolved) or dest_resolved == target_resolved:
                     continue
             except OSError:
                 continue

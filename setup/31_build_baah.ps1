@@ -1,9 +1,9 @@
-param([string]$ProjectDir = '', [string]$ProjectKey = '')
+﻿param([string]$ProjectDir = '', [string]$ProjectKey = '')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\_common.ps1"
 
 $proj = if ($ProjectDir) { $ProjectDir } else { Join-Path $Root 'BAAH' }
-if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'BAAH source missing, run 20_clone.ps1 first' }
+if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'BAAH source missing, install or clone it first' }
 
 $reqPath = Join-Path $proj 'requirements.txt'
 $raw = Get-Content -LiteralPath $reqPath -Raw
@@ -21,6 +21,120 @@ $py = Join-Path $proj '.venv\Scripts\python.exe'
 Write-Host '[BAAH] install CORE requirements...'
 $code = Invoke-Logged -FilePath 'uv' -Arguments @('pip', 'install', '--python', $py, '-r', $coreReq) -LogFile (Join-Path $LogDir 'baah_build.log') -Append
 if ($code -ne 0) { throw "pip install failed ($code)" }
+
+function Ensure-BaahAdb {
+    param([string]$ProjDir)
+    $adbDir = Join-Path $ProjDir 'tools\adb'
+    $adbExe = Join-Path $adbDir 'adb.exe'
+    if (Test-Path -LiteralPath $adbExe) { return $true }
+
+    New-Item -ItemType Directory -Path $adbDir -Force | Out-Null
+    $candidates = @()
+    $cmd = Get-Command adb -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { $candidates += $cmd.Source }
+    if ($env:ANDROID_HOME) { $candidates += (Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe') }
+    if ($env:ANDROID_SDK_ROOT) { $candidates += (Join-Path $env:ANDROID_SDK_ROOT 'platform-tools\adb.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe') }
+    $candidates += @(
+        'C:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe',
+        'C:\Program Files\Netease\MuMu Player 12\shell\adb.exe',
+        'C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe'
+    )
+    # 若仓库内已有其他 BAAH 实例的 tools\adb，也可复用
+    Get-ChildItem -LiteralPath $Root -Directory -Filter 'BAAH*' -ErrorAction SilentlyContinue | ForEach-Object {
+        $cand = Join-Path $_.FullName 'tools\adb\adb.exe'
+        if ($cand -ne $adbExe) { $candidates += $cand }
+    }
+    foreach ($src in $candidates) {
+        if ($src -and (Test-Path -LiteralPath $src)) {
+            $srcDir = Split-Path -Parent $src
+            Write-Host "[BAAH] copying adb from $srcDir..."
+            Copy-Item -LiteralPath $src -Destination $adbExe -Force
+            foreach ($dll in @('AdbWinApi.dll', 'AdbWinUsbApi.dll', 'libwinpthread-1.dll')) {
+                $dllPath = Join-Path $srcDir $dll
+                if (Test-Path -LiteralPath $dllPath) {
+                    Copy-Item -LiteralPath $dllPath -Destination (Join-Path $adbDir $dll) -Force
+                }
+            }
+            return $true
+        }
+    }
+
+    Write-Host '[BAAH] downloading Android platform-tools (adb)...'
+    $tmpZip = Join-Path $env:TEMP ("baah_adb_" + [guid]::NewGuid().ToString('N') + '.zip')
+    $tmpDir = Join-Path $env:TEMP ("baah_adb_" + [guid]::NewGuid().ToString('N'))
+    try {
+        Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile $tmpZip -UseBasicParsing -TimeoutSec 300
+        Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
+        $pt = Join-Path $tmpDir 'platform-tools'
+        if (Test-Path -LiteralPath (Join-Path $pt 'adb.exe')) {
+            Copy-Item -Path (Join-Path $pt '*') -Destination $adbDir -Recurse -Force
+            return (Test-Path -LiteralPath $adbExe)
+        }
+    } catch {
+        Write-Warning "[BAAH] failed to download platform-tools: $_"
+    } finally {
+        Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    return $false
+}
+
+function Ensure-BaahAria2 {
+    param([string]$ProjDir)
+    $ariaDir = Join-Path $ProjDir 'tools\aria2'
+    $ariaExe = Join-Path $ariaDir 'aria2c.exe'
+    if (Test-Path -LiteralPath $ariaExe) { return $true }
+
+    New-Item -ItemType Directory -Path $ariaDir -Force | Out-Null
+    $candidates = @()
+    $cmd = Get-Command aria2c -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and $cmd.Source) { $candidates += $cmd.Source }
+    Get-ChildItem -LiteralPath $Root -Directory -Filter 'BAAH*' -ErrorAction SilentlyContinue | ForEach-Object {
+        $cand = Join-Path $_.FullName 'tools\aria2\aria2c.exe'
+        if ($cand -ne $ariaExe) { $candidates += $cand }
+    }
+    foreach ($src in $candidates) {
+        if ($src -and (Test-Path -LiteralPath $src)) {
+            Write-Host "[BAAH] copying aria2c from $src..."
+            Copy-Item -LiteralPath $src -Destination $ariaExe -Force
+            return $true
+        }
+    }
+
+    Write-Host '[BAAH] downloading aria2c from GitHub Releases...'
+    $tmpZip = Join-Path $env:TEMP ("baah_aria2_" + [guid]::NewGuid().ToString('N') + '.zip')
+    $tmpDir = Join-Path $env:TEMP ("baah_aria2_" + [guid]::NewGuid().ToString('N'))
+    try {
+        $headers = @{ 'User-Agent' = 'Game-AFK-OneDragon'; 'Accept' = 'application/vnd.github+json' }
+        $tok = Get-GitHubToken -RootDir $Root
+        if ($tok) { $headers['Authorization'] = "Bearer $tok" }
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/aria2/aria2/releases/latest' -Headers $headers -TimeoutSec 60
+        $asset = $rel.assets | Where-Object { $_.name -match 'win-64bit.*\.zip$' } | Select-Object -First 1
+        if (-not $asset) { throw 'win-64bit zip asset not found in aria2/aria2 latest release' }
+        Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $tmpZip -UseBasicParsing -TimeoutSec 300
+        Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
+        $found = Get-ChildItem -LiteralPath $tmpDir -Recurse -File -Filter 'aria2c.exe' | Select-Object -First 1
+        if ($found) {
+            Copy-Item -LiteralPath $found.FullName -Destination $ariaExe -Force
+            return (Test-Path -LiteralPath $ariaExe)
+        }
+    } catch {
+        Write-Warning "[BAAH] failed to download aria2c: $_"
+    } finally {
+        Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    return $false
+}
+
+Write-Host '[BAAH] ensuring tools (adb / aria2)...'
+if (-not (Ensure-BaahAdb -ProjDir $proj)) {
+    Write-Warning '[BAAH] tools\adb\adb.exe unavailable; please install Android platform-tools or place adb.exe into BAAH\tools\adb\'
+}
+if (-not (Ensure-BaahAria2 -ProjDir $proj)) {
+    Write-Warning '[BAAH] tools\aria2\aria2c.exe unavailable; please place aria2c.exe into BAAH\tools\aria2\'
+}
 
 Write-Host '[BAAH] smoke test: import core modules'
 $code = Invoke-Logged -FilePath $py -Arguments @('-c', '"import cv2, yaml, onnxruntime; print(''baah core imports ok'')"') -LogFile (Join-Path $LogDir 'baah_smoke.log')

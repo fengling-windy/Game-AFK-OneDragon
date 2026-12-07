@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 3, 0, 0),
-    prodvers=(2, 3, 0, 0),
+    filevers=(2, 3, 1, 0),
+    prodvers=(2, 3, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'Game-AFK-OneDragon Contributors'),
             StringStruct(u'FileDescription', u'Game-AFK-OneDragon 一键挂机编排器'),
-            StringStruct(u'FileVersion', u'2.3.0.0'),
+            StringStruct(u'FileVersion', u'2.3.1.0'),
             StringStruct(u'InternalName', u'Game-AFK-OneDragon'),
             StringStruct(u'LegalCopyright', u'Copyright (C) 2026 fengling-windy (GPL-3.0)'),
             StringStruct(u'OriginalFilename', u'Game-AFK-OneDragon.exe'),
             StringStruct(u'ProductName', u'Game-AFK-OneDragon'),
-            StringStruct(u'ProductVersion', u'2.3.0.0'),
+            StringStruct(u'ProductVersion', u'2.3.1.0'),
           ]
         )
       ]

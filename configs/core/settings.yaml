@@ -55,6 +55,7 @@ doctor:
   - starrail
   - bluearchive
   - arknights
+  - azurpromilia
   emulator_exe: ''
   game_exe: ''
 gui:
@@ -74,6 +75,8 @@ gui:
     MaaEnd: '#ffb74d'
     ZenlessZoneZero-OneDragon: '#b388ff'
     BetterGI: '#ffd54f'
+    OK-AzurPromilia: '#4dd0e1'
+    MAA: '#f06292'
     core: '#ce93d8'
     emulator: '#4db6ac'
     update: '#90a4ae'
@@ -99,9 +102,10 @@ pre_run:
   emulator:
     enabled: true
     manage: true
-    main_exe: E:\MuMuPlayer\nx_main\MuMuNxMain.exe
-    device_exe: E:\MuMuPlayer\nx_device\15.0\shell\MuMuNxDevice.exe
-    manager_exe: E:\MuMuPlayer\nx_main\MuMuManager.exe
+    # 以下 MuMu 路径留空时启动会自动探测常见安装目录，也可手动指定
+    main_exe: ""
+    device_exe: ""
+    manager_exe: ""
     vmindex: 0
     adb_port: 16384
     ready_timeout_sec: 240
@@ -119,8 +123,8 @@ pre_run:
     minimize_interval_sec: 1.0
     minimize_watchdog_sec: 90
     suppress_prompt: false
-    updater_config: E:\MuMuPlayer\configs\main\nx_updater_config.json
-    updater_exe: E:\MuMuPlayer\nx_main\MuMuNxUpdater.exe
+    updater_config: ""
+    updater_exe: ""
     # MuMu 的 Qt GUI 前端（MuMuNxUpdater.exe）在本机无法初始化 Qt 平台插件，
     # 一启动就 0xC0000409 崩溃并弹出
     # "This application failed to start because no Qt platform plugin could be

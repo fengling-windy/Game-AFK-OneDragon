@@ -3,34 +3,24 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\_common.ps1"
 
 $proj = if ($ProjectDir) { $ProjectDir } else { Join-Path $Root 'MaaEnd' }
-if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'MaaEnd source missing, run 20_clone.ps1 first' }
+if (-not (Test-Path (Join-Path $proj '.git'))) { throw 'MaaEnd source missing, install or clone it first' }
 
 $goDir = Add-GoToPath
-if (-not $goDir) { throw 'Go not found, run 10_install_tools.ps1 first' }
+if (-not $goDir) { throw 'Go not found on PATH or standard install locations, run setup\10_install_tools.ps1 first' }
 Write-Host ("[MaaEnd] go: " + (& go version))
 
 $pnpmDir = Add-PnpmToPath
-if (-not $pnpmDir) { throw 'pnpm not found, run 10_install_tools.ps1 first' }
-Write-Host ("[MaaEnd] pnpm: " + (& pnpm --version))
+$pnpmExe = Find-PnpmCommand
+if (-not $pnpmDir -or -not $pnpmExe) { throw 'pnpm not found on PATH or standard install locations, run setup\10_install_tools.ps1 first' }
+Write-Host ("[MaaEnd] pnpm: " + (& $pnpmExe --version))
 
-$tokenFile = Join-Path $Root 'configs\core\github_token.txt'
-$token = ''
-if (Test-Path $tokenFile) {
-    foreach ($line in Get-Content -LiteralPath $tokenFile) {
-        $trimmed = $line.Trim()
-        if ($trimmed -and -not $trimmed.StartsWith('#')) { $token = $trimmed; break }
-    }
-}
+$token = Get-GitHubToken -RootDir $Root
 if ($token) {
     $env:GH_TOKEN = $token
     $env:GITHUB_TOKEN = $token
-    Write-Host '[MaaEnd] using GitHub token from configs\core\github_token.txt'
-} elseif ($env:GITHUB_TOKEN -or $env:GH_TOKEN) {
-    if ($env:GITHUB_TOKEN -and -not $env:GH_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
-    if ($env:GH_TOKEN -and -not $env:GITHUB_TOKEN) { $env:GITHUB_TOKEN = $env:GH_TOKEN }
-    Write-Host '[MaaEnd] using GitHub token from environment'
+    Write-Host '[MaaEnd] using validated GitHub token'
 } else {
-    Write-Host '[MaaEnd] no token configured, using anonymous GitHub API'
+    Write-Host '[MaaEnd] no valid token configured, using anonymous GitHub API'
 }
 
 Push-Location $proj
@@ -40,7 +30,7 @@ try {
     if ($code -ne 0) { throw "setup-workspace failed ($code)" }
 
     Write-Host '[MaaEnd] pnpm install...'
-    $code = Invoke-Logged -FilePath 'pnpm.cmd' -Arguments @('install') -LogFile (Join-Path $LogDir 'maaend_pnpm.log')
+    $code = Invoke-Logged -FilePath $pnpmExe -Arguments @('install') -LogFile (Join-Path $LogDir 'maaend_pnpm.log')
     if ($code -ne 0) { throw "pnpm install failed ($code)" }
 
     Write-Host '[MaaEnd] uv run build-and-install...'

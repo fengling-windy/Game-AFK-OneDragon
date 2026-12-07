@@ -242,13 +242,26 @@ def cmd_idle(args):
     from . import completion
     from . import idle as idle_mod
 
+    action = getattr(args, "action", None)
+    if action == "on" and getattr(args, "off", False):
+        print("afk idle: conflicting arguments: 'on' and '--off'", file=sys.stderr)
+        return 2
+    if action == "off" and getattr(args, "on", False):
+        print("afk idle: conflicting arguments: 'off' and '--on'", file=sys.stderr)
+        return 2
+    if action == "status" and (getattr(args, "on", False) or getattr(args, "off", False)):
+        print("afk idle: conflicting arguments: 'status' with '--on'/'--off'", file=sys.stderr)
+        return 2
+
     if getattr(args, "clear_completion", False):
         completion.clear()
         print("daily completion marker cleared")
-    if args.on or args.off:
+    enable = bool(getattr(args, "on", False) or action == "on")
+    disable = bool(getattr(args, "off", False) or action == "off")
+    if enable or disable:
         settings = config.settings()
         idle_cfg = settings.setdefault("idle", {})
-        idle_cfg["enabled"] = bool(args.on)
+        idle_cfg["enabled"] = bool(enable)
         config.save_yaml(config.SETTINGS_YAML, settings)
     watcher = idle_mod.IdleWatcher(config.settings, lambda sec: None)
     snapshot = watcher.status()
@@ -378,8 +391,16 @@ def main(argv=None):
     p_patch.set_defaults(func=cmd_patch)
 
     p_idle = sub.add_parser("idle", help="idle-triggered auto run (status / on / off)")
-    p_idle.add_argument("--on", action="store_true", help="enable idle auto start")
-    p_idle.add_argument("--off", action="store_true", help="disable idle auto start")
+    p_idle.add_argument(
+        "action",
+        nargs="?",
+        default=None,
+        choices=["status", "on", "off"],
+        help="idle action (status / on / off; default: status)",
+    )
+    idle_toggle = p_idle.add_mutually_exclusive_group()
+    idle_toggle.add_argument("--on", action="store_true", help="enable idle auto start")
+    idle_toggle.add_argument("--off", action="store_true", help="disable idle auto start")
     p_idle.add_argument(
         "--clear-completion",
         action="store_true",

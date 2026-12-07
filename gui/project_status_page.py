@@ -1732,7 +1732,7 @@ class ProjectConfigPage(QWidget):
         box.setIcon(QMessageBox.Warning)
         box.setText("确定删除项目「{0}」吗？".format(key))
         box.setInformativeText("用户配置（configs/{0}）不会被删除；你可以选择是否同时删除本地源码目录。".format(key))
-        btn_reg = box.addButton("仅从配置中移除", QMessageBox.AcceptRole)
+        box.addButton("仅从配置中移除", QMessageBox.AcceptRole)
         btn_files = box.addButton("同时删除源码目录", QMessageBox.DestructiveRole)
         btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
         box.setDefaultButton(btn_cancel)

@@ -39,7 +39,7 @@
 | **BAAH** | 蔚蓝档案 | MuMu 模拟器 / ADB | Python 3.11 |
 | **MaaEnd** | 明日方舟：终末地 | MXU 独占前台 | Python 3.12 (uv) |
 | **ZenlessZoneZero-OneDragon** | 绝区零 | PC 客户端 CLI 独占前台 | Python 3.11 |
-| **BetterGI** | 原神 | `startOneDragon` CLI 独占前台 | .NET 8 |
+| **BetterGI** | 原神 | `startOneDragon` CLI 独占前台 | .NET 10 SDK |
 | **OK-AzurPromilia** | 蓝色星原：旅谣 | `ok-script` CLI (`-t <task> -e`) | Python 3.12 (uv) |
 | **MAA** | 明日方舟 | 预编译客户端 (`MAA.exe`) + 模拟器 ADB | Windows x64 Release |
 
@@ -119,12 +119,12 @@ Game-AFK-OneDragon/
 确保本机已安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 与 PyInstaller（`pip install pyinstaller`）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.3.0
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.3.1
 ```
 
 产物输出在 `packaging\output\`：
-- `Game-AFK-OneDragon-Setup-v2.3.0.exe`
-- `Game-AFK-OneDragon-v2.3.0-win64-portable.zip`
+- `Game-AFK-OneDragon-Setup-v2.3.1.exe`
+- `Game-AFK-OneDragon-v2.3.1-win64-portable.zip`
 
 此外，仓库已配置 [GitHub Actions Release 工作流](.github/workflows/release.yml)：每次推送 `v*` 标签或手动触发 workflow 时会自动在云端 `windows-latest` 构建安装包与便携包并发布到 GitHub Releases。
 

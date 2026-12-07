@@ -137,6 +137,10 @@ class Updater:
             what="update_hooks.timeout_sec",
         )
         cwd = hook.get("cwd", project)
+        if Path(cmd[0]).name.lower() == "pnpm.cmd" and not shutil.which(cmd[0], path=self._env().get("PATH")):
+            alt = shutil.which("pnpm", path=self._env().get("PATH")) or shutil.which("pnpm.exe", path=self._env().get("PATH"))
+            if alt:
+                cmd[0] = alt
         is_uv_sync = Path(cmd[0]).name.lower() in ("uv", "uv.exe") and len(cmd) >= 2 and cmd[1] == "sync"
         if is_uv_sync:
             from .project_ops import _rewrite_uv_args
@@ -163,11 +167,18 @@ class Updater:
         return code == 0, out
 
     def _hook_copy_tree(self, key, spec, hook, project):
-        src = Path(str(hook.get("src", "")).format(project=str(project), root=str(config.ROOT)))
+        raw_src = str(hook.get("src", ""))
+        src = Path(raw_src.format(project=str(project), root=str(config.ROOT)))
         dst = Path(str(hook.get("dst", "")).format(project=str(project), root=str(config.ROOT)))
         if hook.get("only_if_missing") and dst.exists():
             return True, "already present"
         if not src.exists():
+            # 兼容用户旧配置里可能残留的外部父目录拷贝钩子（如 {root}\..\BAAH\tools），
+            # 或显式声明 optional: true 的拷贝步骤：缺失源目录时仅告警，不阻断更新。
+            is_optional = bool(hook.get("optional", False)) or ".." in Path(raw_src.replace("\\", "/")).parts
+            if is_optional:
+                self._emit(key, "copy_tree source missing (optional, skipped): {0}".format(src), level="warn")
+                return True, "source missing (optional)"
             self._emit(key, "copy_tree source missing: {0}".format(src), level="warn")
             return False, "source missing"
         shutil.copytree(src, dst, dirs_exist_ok=True)
