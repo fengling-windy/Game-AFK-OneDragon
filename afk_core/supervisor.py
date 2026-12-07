@@ -78,6 +78,7 @@ class Supervisor:
         self._bg_filter = False
         self._chain_queue = []
         self._active_step_members = []
+        self._active_chain_profile = ""
         self._lock = threading.RLock()
         self.bus.status_provider = self.status_snapshot
         self.bus.command_handler = self._handle_command
@@ -236,8 +237,8 @@ class Supervisor:
             return {"ok": True, "status": self.status_snapshot()}
         return {"ok": False, "error": "unknown action"}
 
-    def start_chain(self, background_only=False, on_finish=None):
-        """按组启动任务链；background_only=True 时只跑标记 background 的组。"""
+    def start_chain(self, background_only=False, on_finish=None, profile_id=None):
+        """按组启动任务链；background_only=True 时只跑标记 background 的组；profile_id 可指定运行顺序配置。"""
         self.settings = config.settings()
         self.registry = config.registry()
         group_ids = None
@@ -251,7 +252,7 @@ class Supervisor:
                     level="warn",
                 )
                 return False
-        return self.run_chain(group_ids=group_ids, on_finish=on_finish)
+        return self.run_chain(group_ids=group_ids, on_finish=on_finish, profile_id=profile_id)
 
     def _drain_spools(self, keys=None):
         try:
@@ -368,6 +369,7 @@ class Supervisor:
                 "event_port": self.bus.port,
                 "chain_queue": list(self._chain_queue),
                 "active_step_members": list(self._active_step_members),
+                "chain_profile": self._active_chain_profile,
             }
 
     def _build_command(self, key, spec):
@@ -567,6 +569,50 @@ class Supervisor:
         self._expand_spec_env(run.spec.get("_base_project") or key, run.spec, project, env)
         return env
 
+    def _prepare_maa_launch(self, key, base_key, spec, project):
+        """MAA 无命令行 --config 参数，启动前按配置名同步 gui.new.json / gui.json 的 Current，
+        并检查 StartUpSettings.RunDirectly，未开启时在日志给出明确提示。"""
+        if base_key != "MAA" and str(spec.get("template") or "") != "MAA":
+            return
+        wanted = str(spec.get("config_name") or "").strip()
+        cfg_dir = project / "config"
+        switched_to = None
+        for fname in ("gui.new.json", "gui.json"):
+            path = cfg_dir / fname
+            if not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except Exception as exc:
+                self._emit(key, "config", "读取 {0} 失败：{1}".format(fname, exc), level="warn")
+                continue
+            if not isinstance(data, dict):
+                continue
+            cfgs = data.get("Configurations")
+            if wanted and isinstance(cfgs, dict) and wanted in cfgs:
+                cur = str(data.get("Current") or "")
+                if cur != wanted:
+                    data["Current"] = wanted
+                    try:
+                        config.write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2))
+                        switched_to = wanted
+                    except Exception as exc:
+                        self._emit(key, "config", "切换 MAA 配置失败（{0}）：{1}".format(fname, exc), level="warn")
+            if fname == "gui.new.json" and isinstance(cfgs, dict):
+                active_name = switched_to or str(data.get("Current") or "Default")
+                entry = cfgs.get(active_name) if isinstance(cfgs.get(active_name), dict) else None
+                startup = ((entry or {}).get("Gui") or {}).get("StartUpSettings") or {}
+                if isinstance(startup, dict) and startup.get("RunDirectly") is False:
+                    self._emit(
+                        key,
+                        "config",
+                        "MAA 配置「{0}」未开启「启动后直接运行」(RunDirectly=false)，"
+                        "请在 MAA 设置 → 启动设置 中勾选，否则启动后不会自动执行任务".format(active_name),
+                        level="warn",
+                    )
+        if switched_to:
+            self._emit(key, "config", "MAA 已切换当前配置为：{0}".format(switched_to))
+
     def start_project(self, key, attempt=1, task_entry=None):
         base_key, spec = self.resolve_task_spec(key, task_entry)
         if spec is None:
@@ -617,6 +663,7 @@ class Supervisor:
             return run
 
         cmd, project = self._build_command(key, spec)
+        self._prepare_maa_launch(key, base_key, spec, project)
         # manage_emulator 是项目级开关，pre_run.emulator.manage 是全局总闸：
         # 关掉全局就不再接管模拟器生命周期（用户可以自己手动开 MuMu）。
         emu_global = bool(((self.settings.get("pre_run") or {}).get("emulator") or {}).get("manage", True))
@@ -741,7 +788,7 @@ class Supervisor:
         upper = line.upper()
         if "TRACEBACK (MOST RECENT CALL LAST)" in upper:
             return "error"
-        if "[WARN" in upper or " WARN " in upper or "警告" in line:
+        if "[WARN" in upper or "[WRN]" in upper or "[ERR]" in upper or " WARN " in upper or "警告" in line:
             return "warn"
         return "info"
 
@@ -773,6 +820,7 @@ class Supervisor:
         stderr_tailer = FileTailer(run.err_log, start_at_end=False)
         project_dir = config.project_dir(spec)
         extra_tailers = []
+        stream_extra_logs = bool(spec.get("stream_log_files", False))
         now_mono = time.monotonic()
         for rel in spec.get("log_files", []) or []:
             resolved = self._resolve_log_path(project_dir, rel)
@@ -843,6 +891,19 @@ class Supervisor:
                     new_lines = entry["tailer"].read_new()
                     if new_lines:
                         watcher.feed_text("\n".join(new_lines), count_activity=count_activity)
+                        if stream_extra_logs:
+                            fname = entry["resolved"].name if entry["resolved"] is not None else "log_file"
+                            for line in new_lines:
+                                self.bus.emit(
+                                    {
+                                        "project": key,
+                                        "run_id": run.run_id,
+                                        "kind": "log",
+                                        "level": self._level_for_line(line),
+                                        "message": line[:2000],
+                                        "data": {"source": "log_file", "file": fname},
+                                    }
+                                )
 
         def window_seen_now():
             return bool(window_keywords) and self._window_titles_contain(window_keywords)
@@ -1360,7 +1421,7 @@ class Supervisor:
         threading.Thread(target=_worker, daemon=True, name="afk-startup-update").start()
         return True
 
-    def run_chain(self, group_ids=None, on_finish=None):
+    def run_chain(self, group_ids=None, on_finish=None, profile_id=None):
         if os.environ.get("AFK_DRY_RUN") == "1":
             self._emit("core", "chain", "dry run: chain start skipped (AFK_DRY_RUN=1)", level="warn")
             return True
@@ -1374,7 +1435,10 @@ class Supervisor:
                 self._chain_paused.clear()
                 self._chain_resume.set()
                 self._chain_thread = threading.Thread(
-                    target=self._chain_worker, args=(group_ids, on_finish), daemon=True, name="afk-chain"
+                    target=self._chain_worker,
+                    args=(group_ids, on_finish, profile_id),
+                    daemon=True,
+                    name="afk-chain",
                 )
                 self._chain_thread.start()
         if already_running:
@@ -1498,12 +1562,23 @@ class Supervisor:
                         break
                     time.sleep(1.0)
 
-    def _chain_worker(self, group_ids, on_finish):
+    def _chain_worker(self, group_ids, on_finish, profile_id=None):
+        from . import project_ops
+
+        resolved_pid, profile_data = project_ops.resolve_chain_profile(
+            self.settings, self.registry, profile_id=profile_id
+        )
+        self._active_chain_profile = resolved_pid
+        profile_name = profile_data.get("name") or resolved_pid
         groups = self._groups()
         if group_ids:
             groups = [g for g in groups if g.get("id") in group_ids]
         self.chain_status = "running"
-        self._emit("core", "chain", "chain started: {0}".format([g.get("id") for g in groups]))
+        self._emit(
+            "core",
+            "chain",
+            "chain started (配置: {0}): {1}".format(profile_name, [g.get("id") for g in groups]),
+        )
         self._persist()
         self.cleanup_orphans()
         if self.repair is not None and hasattr(self.repair, "reset"):
@@ -1539,32 +1614,37 @@ class Supervisor:
                         logging.getLogger("afk.supervisor").warning("on_finish callback failed: %s", exc)
                 return
         chain_cfg = self.settings.get("chain") or {}
-        # chain.order 写成 3 时旧代码直接 TypeError（'int' object is not iterable），
-        # 整条链起不来；写成 "A,B" 则迭代出字符列表，一个项目都匹配不上。
-        raw_order = chain_cfg.get("order")
-        chain_order = as_str_list(raw_order, what="chain.order")
-        if raw_order is not None and not isinstance(raw_order, (list, tuple)):
-            self._emit(
-                "core",
-                "chain",
-                "chain.order 不是列表（读到 {0}：{1!r}），已按 {2} 处理".format(
-                    type(raw_order).__name__, raw_order, chain_order or "默认顺序"
-                ),
-                level="warn",
-            )
-        # 总览里点「并行」把相邻卡片连起来后写在这里，形如 [["A","B"],["C","D"]]；
-        # 每一块里的项目会合并成「同时启动、一起等完」的一步。
-        raw_blocks = chain_cfg.get("parallel_blocks")
-        parallel_blocks = as_str_groups(raw_blocks, what="chain.parallel_blocks")
-        if raw_blocks is not None and not isinstance(raw_blocks, list):
-            self._emit(
-                "core",
-                "chain",
-                "chain.parallel_blocks 不是列表（读到 {0}），已忽略".format(
-                    type(raw_blocks).__name__
-                ),
-                level="warn",
-            )
+        has_profiles = isinstance(chain_cfg.get("profiles"), dict) and bool(chain_cfg.get("profiles"))
+        if has_profiles or profile_id:
+            chain_order = list(profile_data.get("order") or [])
+            parallel_blocks = [list(b) for b in (profile_data.get("parallel_blocks") or [])]
+        else:
+            # chain.order 写成 3 时旧代码直接 TypeError（'int' object is not iterable），
+            # 整条链起不来；写成 "A,B" 则迭代出字符列表，一个项目都匹配不上。
+            raw_order = chain_cfg.get("order")
+            chain_order = as_str_list(raw_order, what="chain.order")
+            if raw_order is not None and not isinstance(raw_order, (list, tuple)):
+                self._emit(
+                    "core",
+                    "chain",
+                    "chain.order 不是列表（读到 {0}：{1!r}），已按 {2} 处理".format(
+                        type(raw_order).__name__, raw_order, chain_order or "默认顺序"
+                    ),
+                    level="warn",
+                )
+            # 总览里点「并行」把相邻卡片连起来后写在这里，形如 [["A","B"],["C","D"]]；
+            # 每一块里的项目会合并成「同时启动、一起等完」的一步。
+            raw_blocks = chain_cfg.get("parallel_blocks")
+            parallel_blocks = as_str_groups(raw_blocks, what="chain.parallel_blocks")
+            if raw_blocks is not None and not isinstance(raw_blocks, list):
+                self._emit(
+                    "core",
+                    "chain",
+                    "chain.parallel_blocks 不是列表（读到 {0}），已忽略".format(
+                        type(raw_blocks).__name__
+                    ),
+                    level="warn",
+                )
 
         # A failing project no longer aborts the whole chain: it is skipped so the
         # remaining projects still run, and retried once every project has had its
@@ -1582,9 +1662,21 @@ class Supervisor:
         )
         self._chain_attempts = {}
         self._chain_max_attempts = cap
-        # 任务模式：chain.tasks 非空时按任务清单跑（同项目可多条、各用各的配置）；
-        # 否则走原来的分组路径，行为不变。
-        tasks = normalize_chain_tasks(self.settings, self.registry)
+        # 任务模式：按选定配置的 tasks 跑（同项目可多条、各用各的配置）；
+        # 若该配置明确存在且为空列表，直接提示并结束，避免误跑全部分组。
+        tasks = [dict(t) for t in (profile_data.get("tasks") or [])] if (has_profiles or profile_id) else normalize_chain_tasks(self.settings, self.registry, profile_id=resolved_pid)
+        if (has_profiles or profile_id) and not [t for t in tasks if t.get("enabled", True)]:
+            self._emit("core", "chain", "运行顺序配置「{0}」里没有启用的任务".format(profile_name), level="warn")
+            self.chain_status = "idle"
+            self._chain_queue = []
+            self._active_step_members = []
+            self._persist()
+            if on_finish:
+                try:
+                    on_finish(self.chain_status)
+                except Exception as exc:
+                    logging.getLogger("afk.supervisor").warning("on_finish callback failed: %s", exc)
+            return
         self._task_mode = bool(tasks)
         self._task_map = {t["id"]: t for t in tasks}
         self._bg_filter = bool(group_ids)

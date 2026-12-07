@@ -31,6 +31,7 @@ MaaEnd/
 BetterGI/
 OK-AzurPromilia/
 ZenlessZoneZero-OneDragon/
+MAA/
 
 # per-machine user configs
 configs/BAAH/
@@ -39,6 +40,7 @@ configs/MaaEnd/
 configs/March7thAssistant/
 configs/OK-AzurPromilia/
 configs/ZenlessZoneZero-OneDragon/
+configs/MAA/
 configs/core/backups/
 configs/core/config/
 configs/core/github_token.txt

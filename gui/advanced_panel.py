@@ -1,4 +1,4 @@
-"""设置页里的「高级设置」区块：错误报告 / 项目注册表 / 设置原文 / 修复规则 / 环境自检。
+"""设置页里的「高级设置」区块：项目注册表 / 设置原文 / 修复规则 / 环境自检。
 
 历史（2026-11-23 用户反馈）：这五项原先是总览页下方 AnimatedTabWidget 的页签，
 和「实时日志」挤在同一条页签栏里。那排行当导航看起来太重，实时日志本身也不需要
@@ -165,7 +165,6 @@ class AdvancedPanel(QWidget):
         outer.addWidget(cap)
 
         self.sections = {}
-        outer.addWidget(self._build_reports_section())
         outer.addWidget(self._build_registry_section())
         outer.addWidget(self._build_settings_section())
         outer.addWidget(self._build_repair_section())

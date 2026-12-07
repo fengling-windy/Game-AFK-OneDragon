@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
@@ -34,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import autostart, config, listval, numval, project_ops
+from afk_core import autostart, config, listval, numval, project_ops, report
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
@@ -440,6 +442,13 @@ class SettingsPage(QWidget):
         )
         sched_row.addWidget(QLabel("触发时间"))
         sched_row.addWidget(self.sched_time_edit)
+        sched_row.addSpacing(12)
+        sched_row.addWidget(QLabel("运行顺序配置"))
+        self.sched_profile_combo = QComboBox()
+        self.sched_profile_combo.setMinimumWidth(scaled_px(150, minimum=120))
+        self.sched_profile_combo.setToolTip("指定定时启动时要运行的顺序配置；选「跟随当前选定顺序」则运行总览当前选中的配置")
+        self.sched_profile_combo.currentIndexChanged.connect(self._save_schedule)
+        sched_row.addWidget(self.sched_profile_combo)
         sched_row.addStretch(1)
         self.schedule_card.body.addLayout(sched_row)
 
@@ -482,6 +491,17 @@ class SettingsPage(QWidget):
         idle_row.addWidget(self.idle_cooldown)
         idle_row.addStretch(1)
         self.idle_card.body.addLayout(idle_row)
+
+        idle_prof_row = QHBoxLayout()
+        idle_prof_row.setSpacing(10)
+        idle_prof_row.addWidget(QLabel("运行顺序配置"))
+        self.idle_profile_combo = QComboBox()
+        self.idle_profile_combo.setMinimumWidth(scaled_px(160, minimum=120))
+        self.idle_profile_combo.setToolTip("指定空闲自动挂机时要运行的顺序配置；选「跟随当前选定顺序」则运行总览当前选中的配置")
+        self.idle_profile_combo.currentIndexChanged.connect(self._save_idle)
+        idle_prof_row.addWidget(self.idle_profile_combo)
+        idle_prof_row.addStretch(1)
+        self.idle_card.body.addLayout(idle_prof_row)
 
         r_skip, self.idle_skip_check = _toggle_row("今天已正常完成则不再自动执行", "避免同一天内重复触发空闲挂机")
         self.idle_skip_check.toggled.connect(self._save_idle)
@@ -837,6 +857,33 @@ class SettingsPage(QWidget):
         self.maint_actions_card.body.addLayout(maint_row)
         maint_tab.addWidget(self.maint_actions_card)
 
+        self._reports_loaded = False
+        self._reports_mtime = None
+        self.reports_card = _SectionCard(
+            "错误报告",
+            "项目异常退出时会生成诊断报告（退出码、现场截图与日志尾部）；双击条目即可打开报告目录。",
+        )
+        rep_row = QHBoxLayout()
+        rep_row.setSpacing(8)
+        self.reports_refresh_btn = AnimatedButton("刷新", variant="mini")
+        self.reports_refresh_btn.clicked.connect(self.refresh_reports)
+        self.reports_open_btn = AnimatedButton("打开选中报告", variant="mini")
+        self.reports_open_btn.clicked.connect(self.open_selected_report)
+        self.reports_dir_btn = AnimatedButton("打开报告目录", variant="mini")
+        self.reports_dir_btn.clicked.connect(lambda: self.open_path_requested.emit(config.REPORTS_DIR))
+        rep_row.addWidget(self.reports_refresh_btn)
+        rep_row.addWidget(self.reports_open_btn)
+        rep_row.addWidget(self.reports_dir_btn)
+        rep_row.addStretch(1)
+        self.reports_card.body.addLayout(rep_row)
+        self.report_list = QListWidget()
+        self.report_list.setMinimumHeight(scaled_px(160, minimum=130))
+        self.report_list.setUniformItemSizes(True)
+        enable_smooth_scroll(self.report_list)
+        self.report_list.itemDoubleClicked.connect(lambda _item: self.open_selected_report())
+        self.reports_card.body.addWidget(self.report_list)
+        maint_tab.addWidget(self.reports_card)
+
         self.stats_card = _SectionCard(
             "历史运行耗时统计",
             "来自 logs/durations.jsonl，帮助评估各项目合适的卡死超时 (hang_timeout)。",
@@ -879,7 +926,7 @@ class SettingsPage(QWidget):
                     return m.group(1).strip()
             except OSError as exc:
                 _LOG.debug("read pyproject.toml version failed: %s", exc)
-        return "2.2.1"
+        return "2.3.0"
 
     def _build_about_tab(self, parent_layout):
         version = self._read_app_version()
@@ -1073,6 +1120,7 @@ class SettingsPage(QWidget):
         self.sub_nav.set_current(key, emit=False)
         if key == "logs":
             self._refresh_stats()
+            self.maybe_refresh_reports()
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -1117,6 +1165,27 @@ class SettingsPage(QWidget):
         for btn in self.findChildren(AnimatedButton):
             btn.set_variant(btn.variant_name)
 
+    def refresh_profile_choices(self, settings=None):
+        """刷新「定时启动」与「空闲自动挂机」里的运行顺序配置下拉选项。"""
+        settings = settings if settings is not None else config.settings()
+        profiles = project_ops.list_chain_profiles(settings)
+        sched_wanted = str((settings.get("schedule") or {}).get("profile") or "").strip()
+        idle_wanted = str((settings.get("idle") or {}).get("profile") or "").strip()
+        for combo, wanted in (
+            (getattr(self, "sched_profile_combo", None), sched_wanted),
+            (getattr(self, "idle_profile_combo", None), idle_wanted),
+        ):
+            if combo is None:
+                continue
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("跟随当前选定顺序", "")
+            for pid, name in profiles:
+                combo.addItem(name, pid)
+            idx = combo.findData(wanted)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            combo.blockSignals(False)
+
     # -- 数据填充 -------------------------------------------------------------
     def _populate_from_settings(self, settings):
         self._load_appearance(settings)
@@ -1149,6 +1218,7 @@ class SettingsPage(QWidget):
         self.idle_prompt.setValue(_as_int(idle_cfg.get("prompt_sec", 30), 30, 5, 600, what="idle.prompt_sec"))
         self.idle_cooldown.setValue(_as_int(idle_cfg.get("cooldown_min", 30), 30, 0, 1440, what="idle.cooldown_min"))
         self.idle_skip_check.setChecked(bool(idle_cfg.get("skip_if_completed_today", True)))
+        self.refresh_profile_choices(settings)
         self._refresh_idle_hint()
         self._refresh_completion_label()
 
@@ -1368,15 +1438,22 @@ class SettingsPage(QWidget):
         enabled = bool(self.sched_enabled_check.isChecked())
         when = self.sched_time_edit.time().toString("HH:mm")
         days = [k for k, _lbl in WEEK_DAYS if self.sched_day_checks[k].isChecked()]
+        prof = str(self.sched_profile_combo.currentData() or "").strip()
+        prof_label = self.sched_profile_combo.currentText() or "跟随当前选定顺序"
 
         def mutate(settings):
             sched = settings.setdefault("schedule", {})
             sched["enabled"] = enabled
             sched["time"] = when
             sched["days"] = days
+            sched["profile"] = prof
 
         self._mutate_settings(mutate)
-        self._log("core", "info", "定时启动: {0} {1}（{2}天）".format("开" if enabled else "关", when, len(days)))
+        self._log(
+            "core",
+            "info",
+            "定时启动: {0} {1}（{2}天，顺序：{3}）".format("开" if enabled else "关", when, len(days), prof_label),
+        )
 
     def _save_idle(self, *_):
         if self._loading:
@@ -1386,6 +1463,8 @@ class SettingsPage(QWidget):
         prompt_sec = int(self.idle_prompt.value())
         cooldown = int(self.idle_cooldown.value())
         skip_done = bool(self.idle_skip_check.isChecked())
+        prof = str(self.idle_profile_combo.currentData() or "").strip()
+        prof_label = self.idle_profile_combo.currentText() or "跟随当前选定顺序"
 
         def mutate(settings):
             idle_cfg = settings.setdefault("idle", {})
@@ -1394,13 +1473,14 @@ class SettingsPage(QWidget):
             idle_cfg["prompt_sec"] = prompt_sec
             idle_cfg["cooldown_min"] = cooldown
             idle_cfg["skip_if_completed_today"] = skip_done
+            idle_cfg["profile"] = prof
 
         self._mutate_settings(mutate)
         self._refresh_idle_hint()
         self._log(
             "core", "info",
-            "空闲自动挂机 {0}：{1} 分钟无操作，提示 {2} 秒，冷却 {3} 分钟".format(
-                "开" if enabled else "关", minutes, prompt_sec, cooldown
+            "空闲自动挂机 {0}：{1} 分钟无操作，提示 {2} 秒，冷却 {3} 分钟（顺序：{4}）".format(
+                "开" if enabled else "关", minutes, prompt_sec, cooldown, prof_label
             ),
         )
 
@@ -1705,6 +1785,63 @@ class SettingsPage(QWidget):
             self.autostart_hint.set_state("未启用", themes.status_color(theme, "pending"))
             self.autostart_hint.setToolTip("启用后将写入注册表：{0}".format(run_key) if run_key else "")
 
+    def _reports_dir_mtime(self):
+        try:
+            return config.REPORTS_DIR.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def refresh_reports(self):
+        """扫描 logs/reports 目录并刷新错误报告列表。"""
+        lst = getattr(self, "report_list", None)
+        if lst is None:
+            return
+        selected = None
+        current = lst.currentItem()
+        if current is not None:
+            selected = current.data(Qt.UserRole)
+        reports = report.list_reports(limit=200)
+        lst.setUpdatesEnabled(False)
+        try:
+            lst.clear()
+            for item in reports:
+                entry = "{0}  [{1}] {2}".format(
+                    item["name"], item.get("project", ""), item.get("reason", "")
+                )
+                list_item = QListWidgetItem(entry)
+                list_item.setData(Qt.UserRole, item["dir"])
+                lst.addItem(list_item)
+            self._reports_loaded = True
+            self._reports_mtime = self._reports_dir_mtime()
+            if lst.count() == 0:
+                placeholder = QListWidgetItem("（还没有错误报告：项目异常退出时才会生成）")
+                placeholder.setFlags(Qt.NoItemFlags)
+                placeholder.setData(Qt.UserRole, None)
+                lst.addItem(placeholder)
+            elif selected:
+                for row in range(lst.count()):
+                    if lst.item(row).data(Qt.UserRole) == selected:
+                        lst.setCurrentRow(row)
+                        break
+        finally:
+            lst.setUpdatesEnabled(True)
+
+    def maybe_refresh_reports(self):
+        if getattr(self, "_reports_loaded", False) and self._reports_mtime == self._reports_dir_mtime():
+            return
+        self.refresh_reports()
+
+    def open_selected_report(self):
+        lst = getattr(self, "report_list", None)
+        if lst is None:
+            return
+        item = lst.currentItem()
+        if item is None:
+            return
+        path = item.data(Qt.UserRole)
+        if path:
+            self.open_path_requested.emit(Path(path))
+
     def reload_from_disk(self):
         """只读一次 settings.yaml 刷新全部分组控件。"""
         self.flush_pending()
@@ -1713,10 +1850,10 @@ class SettingsPage(QWidget):
             settings = config.settings()
             self._settings_snapshot = settings
             self._populate_from_settings(settings)
+            if self.sub_nav.current_key() == "logs":
+                self.maybe_refresh_reports()
             advanced = self.advanced
             if advanced is not None:
                 advanced.sync_settings_editor()
-                if advanced.expanded_name() == "reports":
-                    advanced.maybe_refresh_reports()
         finally:
             self._loading = False

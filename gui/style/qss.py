@@ -523,6 +523,10 @@ QFrame#stageSideCard {
     border: 1px solid $border;
     border-radius: 10px;
 }
+QFrame#stageSideCard[dimmed="true"] {
+    background: $window;
+    border-color: $disabled_border;
+}
 QLabel#stageBadge {
     color: $text_dim;
     font-size: 12px;

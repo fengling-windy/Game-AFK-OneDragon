@@ -101,16 +101,23 @@ class Scheduler:
         if matched_date is None or self._last_date == matched_date:
             return
         self._last_date = matched_date
+        profile_id = str(cfg.get("profile") or "").strip() or None
         if self.bus:
             self.bus.emit(
                 {
                     "project": "core",
                     "kind": "schedule",
                     "level": "info",
-                    "message": "scheduled chain start at {0}".format(target),
+                    "message": "scheduled chain start at {0}{1}".format(
+                        target,
+                        " (profile={0})".format(profile_id) if profile_id else "",
+                    ),
                 }
             )
         try:
-            self.on_trigger()
+            try:
+                self.on_trigger(profile_id=profile_id)
+            except TypeError:
+                self.on_trigger()
         except Exception as exc:
             log.warning("scheduled trigger callback failed: %s", exc)

@@ -45,6 +45,8 @@ class RunWatcher:
             self._max_event_id = eid
         if event.get("kind") == "heartbeat":
             return
+        if (event.get("data") or {}).get("source") == "log_file":
+            return
         self.last_activity = time.monotonic()
         message = str(event.get("message", ""))
         level = str(event.get("level", "info"))

@@ -39,7 +39,8 @@ from gui.modern import (
 CORE_KEY = "core"
 CORE_TITLE = "系统日志"
 LIVE_STATUSES = ("running", "hang")
-RERENDER_CHUNK_SIZE = 250
+RERENDER_CHUNK_SIZE = 120
+RERENDER_CHUNK_DELAY_MS = 16
 
 
 def _mono_font():
@@ -293,9 +294,9 @@ class LogColumn(QFrame):
                     return
             finally:
                 self.view.setUpdatesEnabled(True)
-            QTimer.singleShot(0, self, _pump)
+            QTimer.singleShot(RERENDER_CHUNK_DELAY_MS, self, _pump)
 
-        QTimer.singleShot(0, self, _pump)
+        QTimer.singleShot(RERENDER_CHUNK_DELAY_MS, self, _pump)
 
     def clear(self):
         self._render_gen += 1
@@ -334,6 +335,7 @@ class MultiColumnLogBoard(QFrame):
         self._core_user_closed_idle = False
         self._core_user_opened_live = False
         self._live_runs = {}
+        self._live_sig = ()
         self._color_fn = None
         self._backfill_fn = None
         outer = QVBoxLayout(self)
@@ -549,6 +551,10 @@ class MultiColumnLogBoard(QFrame):
             run_id = self._live_runs.get(key)
             if run_id:
                 self._user_closed_runs[key] = run_id
+        # 立即作废正在进行的异步分片写入，避免关闭中的列继续占用主线程
+        col._render_gen += 1
+        col._rendering_chunks = False
+        col._pending_tail.clear()
         col.setParent(None)
         col.deleteLater()
         count = self.splitter.count()
@@ -633,14 +639,25 @@ class MultiColumnLogBoard(QFrame):
             if not isinstance(run, dict):
                 continue
             status = run.get("status")
-            if status in LIVE_STATUSES:
+            is_active = (status in LIVE_STATUSES) or (
+                status == "pending" and bool(run.get("started_at")) and not run.get("finished_at")
+            )
+            if is_active:
                 live[key] = run.get("run_id") or ""
+        live_sig = tuple(sorted(live.items()))
+        if live_sig != self._live_sig:
+            # 切换运行任务集合时（如空闲→单任务、并行→仅剩单任务、任务切换），重置手动留存的系统日志标记
+            if live:
+                self._core_user_opened_live = False
+            self._live_sig = live_sig
         self._live_runs = live
         # 同一个键换了新的 run_id = 新一轮运行：之前用户关掉的记号作废
         for key in list(self._user_closed_runs):
             if live.get(key) != self._user_closed_runs[key]:
                 self._user_closed_runs.pop(key, None)
-        if self.auto_open_check.isChecked():
+
+        single_live = len(live) == 1
+        if self.auto_open_check.isChecked() or single_live:
             for key, run_id in live.items():
                 if key in self._columns or self._user_closed_runs.get(key) == run_id:
                     continue

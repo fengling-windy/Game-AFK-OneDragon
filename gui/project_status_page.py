@@ -95,6 +95,10 @@ KEY_LABELS = {
     "stop_on_error": "出错就停止",
     "stop_on_error_delay_sec": "出错停止延迟(秒)",
     "stop_on_finish": "完成后停止进程",
+    "stop_on_finish_delay_sec": "完成后停止延迟(秒)",
+    "stream_log_files": "实时日志流",
+    "install_type": "安装方式",
+    "release_asset_pattern": "发布包匹配",
     "update_submodules": "更新子模块",
     "update_hooks": "更新步骤",
     "window_absent_sec": "窗口消失(秒)",
@@ -104,31 +108,32 @@ KEY_LABELS = {
 
 
 def read_version(project_dir):
-    """读子项目的 git 版本号（describe 优先，退化到短 hash）。"""
+    """读子项目的 git 版本号（describe 优先，退化到短 hash）；非 git 项目读预编译发行版版本号。"""
     path = Path(project_dir)
     if not path.is_dir():
         return ""
-    for args in (
-        ["git", "describe", "--tags", "--always", "--dirty"],
-        ["git", "rev-parse", "--short", "HEAD"],
-    ):
-        try:
-            out = subprocess.run(
-                args,
-                cwd=str(path),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=4,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        text = (out.stdout or "").strip()
-        if out.returncode == 0 and text:
-            return text
-    return ""
+    if (path / ".git").exists():
+        for args in (
+            ["git", "describe", "--tags", "--always", "--dirty"],
+            ["git", "rev-parse", "--short", "HEAD"],
+        ):
+            try:
+                out = subprocess.run(
+                    args,
+                    cwd=str(path),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=4,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except (OSError, subprocess.SubprocessError):
+                return ""
+            text = (out.stdout or "").strip()
+            if out.returncode == 0 and text:
+                return text
+    return project_ops.read_release_version(path)
 
 
 def _dot_icon(color, size=10):
@@ -489,7 +494,7 @@ class _MultiInstallDialog(QDialog):
         self.confirm_btn.setEnabled(ok)
         if ok:
             self.hint_label.setText(
-                "将克隆到 {0}，配置目录 configs\\{1}".format(config.ROOT / clean, clean)
+                "将安装到 {0}，配置目录 configs\\{1}".format(config.ROOT / clean, clean)
             )
             set_label_color(self.hint_label, None)
         else:

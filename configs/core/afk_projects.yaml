@@ -6,6 +6,7 @@ groups:
   members:
   - March7thAssistant
   - BAAH
+  - MAA
 - id: exclusive_foreground
   label: 独占前台：MaaEnd
   parallel: false
@@ -373,3 +374,58 @@ projects:
     - 任务完成
     - exit after task
     nav_name: 蓝色星原：旅谣
+  MAA:
+    display_name: MAA（明日方舟小助手 / 模拟器 ADB）
+    nav_name: 明日方舟 (MAA)
+    repo: MaaAssistantArknights/MaaAssistantArknights
+    install_type: github_release
+    release_asset_pattern: ^MAA-.*-win-x64\.zip$
+    enabled: true
+    launch_type: exe
+    path: MAA
+    exe: MAA.exe
+    args: []
+    gui:
+      exe: MAA.exe
+      args:
+      - --skip-startup-auto-run
+    config_name: Default
+    retry: 1
+    hang_timeout: 900
+    require_finish: true
+    min_runtime_sec: 30
+    stop_on_finish: true
+    stop_on_finish_delay_sec: 15
+    stop_on_error: true
+    stop_on_error_delay_sec: 10
+    manage_emulator: false
+    stream_log_files: true
+    config_dir: configs\MAA
+    links:
+    - link: config
+      store: config
+    - link: debug
+      store: debug
+    sync_files: []
+    log_files:
+    - debug\gui.log
+    success_patterns:
+    - 任务已全部完成
+    - All tasks completed
+    - Shutdown called by .CheckAfterCompleted.
+    error_patterns:
+    - 游戏掉线，停止任务
+    - 连接失败
+    - 未检测到.*(设备|模拟器)
+    - ADB.*失败
+    - Adb.*failed
+    - Failed to connect
+    - Unhandled exception
+    - \[FTL\]
+    warn_patterns:
+    - '任务出错:'
+    - 可用干员不足
+    finish_patterns:
+    - 任务已全部完成
+    - All tasks completed
+    - Shutdown called by .CheckAfterCompleted.

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -68,6 +69,7 @@ from gui.modern import (
     fade_in_widget,
     fade_in_window,
     normalize_ui_scale,
+    scaled_px,
 )
 from gui.idle_prompt import (
     DECISION_BACKGROUND,
@@ -105,6 +107,7 @@ STATUS_COLORS = themes.STATUS_PALETTE[themes.DEFAULT_THEME]
 # 422ms（GUI 主线程僵住半秒），2000 行 156ms、1500 行 125ms；取 2000 作为
 # 「够翻回去看」与「不卡」的折中。更早的记录仍在 event_buffer 与 events.jsonl。
 LOG_RERENDER_LIMIT = 2000
+LOG_BACKFILL_LIMIT = 400
 
 # 每轮轮询最多取多少条事件、花多少毫秒在上面。历史缺陷：上限写死 500 条，
 # 而 300ms 一轮只能消化 1667 条/秒——2026-11-11 MaaEnd 刷屏时实测峰值
@@ -356,7 +359,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll)
         self.timer.start(POLL_INTERVAL_ACTIVE_MS)
 
-        self.scheduler = Scheduler(config.settings, self.start_chain, self.bus)
+        self.scheduler = Scheduler(config.settings, self._on_scheduled_chain, self.bus)
         self.scheduler.start()
 
         # 空闲自动挂机：全局无鼠标键盘输入达到 idle.minutes 时弹提示框
@@ -489,6 +492,10 @@ class MainWindow(QMainWindow):
 
         primary_actions = QHBoxLayout()
         primary_actions.setSpacing(8)
+        self.overview_profile_combo = QComboBox()
+        self.overview_profile_combo.setMinimumWidth(scaled_px(124, minimum=104))
+        self.overview_profile_combo.setToolTip("选择总览展示与「开始」运行的顺序配置")
+        self.overview_profile_combo.currentIndexChanged.connect(self._on_overview_profile_changed)
         self.chain_pill = AnimatedPill("空闲", _theme_chain_colors()["idle"])
         self.chain_btn = AnimatedButton("开始", variant="primary")
         self.chain_btn.setObjectName("primary")
@@ -498,6 +505,7 @@ class MainWindow(QMainWindow):
         self.pause_btn.hide()
         self.stop_all_btn = AnimatedButton("全部停止", variant="danger")
         self.stop_all_btn.setObjectName("danger")
+        primary_actions.addWidget(self.overview_profile_combo)
         primary_actions.addWidget(self.chain_pill)
         primary_actions.addWidget(self.chain_btn)
         primary_actions.addWidget(self.pause_btn)
@@ -544,11 +552,12 @@ class MainWindow(QMainWindow):
         self.nav.set_active("overview", animate=False)
         self.setCentralWidget(central)
 
+        self._refresh_overview_profiles()
         self._update_run_stage(self.supervisor.status_snapshot())
 
         self.chain_btn.clicked.connect(self.start_chain)
         self.pause_btn.clicked.connect(self._toggle_pause_chain)
-        self.stop_all_btn.clicked.connect(self.supervisor.stop_all)
+        self.stop_all_btn.clicked.connect(self.stop_all)
 
         # 全局快捷操作：Ctrl+Enter 一键挂机，Ctrl+K 跳转到总览并聚焦日志搜索
         self._sc_start = QShortcut(QKeySequence("Ctrl+Return"), self)
@@ -738,9 +747,11 @@ class MainWindow(QMainWindow):
         settings_page = self._settings_page_inst
         if settings_page is not None and self.stack.currentWidget() is settings_page:
             settings_page.flush_pending()
+        already_current = self.stack.currentWidget() is page
         self.stack.setCurrentWidget(page)
         self.nav.set_active(key, animate=self.isVisible())
-        fade_in_widget(page, duration=150)
+        if not already_current:
+            fade_in_widget(page, duration=150)
 
     def open_project_page(self, key):
         """项目卡片「界面」按钮 → 用原生方式独立打开该项目的界面窗口。
@@ -790,7 +801,10 @@ class MainWindow(QMainWindow):
     def _task_display_info(self, task_id):
         """返回 (短显示名, 配置名)；同时兼容任务 ID（如 BAAH#2）和原始项目键。"""
         projects = self._registry_projects()
-        tasks = project_ops.load_tasks(self.settings, {"projects": projects})
+        sup = getattr(self, "supervisor", None)
+        snap = {"chain_status": getattr(sup, "chain_status", "idle"), "chain_profile": getattr(sup, "_active_chain_profile", "")}
+        profile_id = self._stage_profile_id(snap)
+        tasks = project_ops.load_tasks(self.settings, {"projects": projects}, profile_id=profile_id)
         entry = next((t for t in tasks if t["id"] == task_id), None)
         base = entry["project"] if entry is not None else self._base_project_for(task_id)
         spec = projects.get(base) or {}
@@ -841,18 +855,24 @@ class MainWindow(QMainWindow):
         if board is None:
             return []
         known_cols = set(board.column_keys()) | {key}
-        lines = []
-        for event in self.event_buffer:
+        matched = []
+        # 倒序扫描 + 早停：任务失败/停止切回系统日志时不再顺向格式化全部 5000 条事件；
+        # 系统日志只回填系统事件与各项目状态/结果/错误摘要，不把已关闭任务的数千条刷屏 log 灌进来。
+        for event in reversed(self.event_buffer):
             if not board.accepts(event):
                 continue
             proj = str(event.get("project") or CORE_KEY)
             if key == CORE_KEY:
-                if proj != CORE_KEY and proj in known_cols:
-                    continue
+                if proj != CORE_KEY:
+                    if proj in known_cols or event.get("kind") == "log":
+                        continue
             elif proj != key:
                 continue
-            lines.append(self._event_to_html(event))
-        return lines[-LOG_RERENDER_LIMIT:]
+            matched.append(event)
+            if len(matched) >= LOG_BACKFILL_LIMIT:
+                break
+        matched.reverse()
+        return [self._event_to_html(event) for event in matched]
 
     def _toggle_auto_open_logs(self, checked):
         def mutate(settings):
@@ -861,9 +881,48 @@ class MainWindow(QMainWindow):
         self._mutate_settings(mutate)
         self._append_log("core", "info", "项目运行时自动开启日志列: {0}".format("开" if checked else "关"))
 
+    def _refresh_overview_profiles(self, selected_override=None):
+        combo = getattr(self, "overview_profile_combo", None)
+        if combo is None:
+            return
+        registry = {"projects": self._registry_projects()}
+        active_id, _profiles = project_ops.load_chain_profiles(self.settings, registry)
+        items = project_ops.list_chain_profiles(self.settings, registry)
+        target = str(selected_override or "").strip() or active_id
+        combo.blockSignals(True)
+        combo.clear()
+        for pid, name in items:
+            combo.addItem(name, pid)
+        idx = combo.findData(target)
+        combo.setCurrentIndex(max(0, idx))
+        combo.blockSignals(False)
+
+    def _on_overview_profile_changed(self, _index):
+        combo = getattr(self, "overview_profile_combo", None)
+        if combo is None or not combo.isEnabled():
+            return
+        pid = str(combo.currentData() or "").strip()
+        if not pid:
+            return
+        registry = {"projects": self._registry_projects()}
+        cur_active, _profiles = project_ops.load_chain_profiles(self.settings, registry)
+        if pid == cur_active:
+            return
+        _new_pid, name = project_ops.switch_chain_profile(pid, registry=registry)
+        self.settings = config.settings()
+        self.supervisor.settings = self.settings
+        self._sync_log_catalog()
+        self._update_run_stage(self.supervisor.status_snapshot())
+        if self._order_page_inst is not None:
+            self._order_page_inst.reload_tasks(settings=self.settings, registry=self._registry_cache)
+        if self._settings_page_inst is not None:
+            self._settings_page_inst.refresh_profile_choices(self.settings)
+        self._append_log("core", "info", "总览已切换运行顺序配置：{0}".format(name))
+
     def _on_order_changed(self):
         self.settings = config.settings()
         self.supervisor.settings = self.settings
+        self._refresh_overview_profiles()
         self._sync_log_catalog()
         self._update_run_stage(self.supervisor.status_snapshot())
         if self._settings_page_inst is not None:
@@ -883,12 +942,29 @@ class MainWindow(QMainWindow):
             self._geometry_restoring = False
         self._append_log("core", "info", "已重置为默认窗口尺寸")
 
+    def _stage_profile_id(self, snapshot=None):
+        snap = snapshot or {}
+        chain_status = str(snap.get("chain_status") or "idle")
+        if chain_status in ("running", "paused") and snap.get("chain_profile"):
+            return str(snap.get("chain_profile"))
+        combo = getattr(self, "overview_profile_combo", None)
+        if combo is not None:
+            pid = str(combo.currentData() or "").strip()
+            if pid:
+                return pid
+        return None
+
     def _update_run_stage(self, snapshot):
         stage = getattr(self, "run_stage", None)
         if stage is None:
             return
         projects = self._registry_projects()
-        tasks = [t["id"] for t in project_ops.load_tasks(self.settings, {"projects": projects}) if t.get("enabled", True)]
+        profile_id = self._stage_profile_id(snapshot)
+        tasks = [
+            t["id"]
+            for t in project_ops.load_tasks(self.settings, {"projects": projects}, profile_id=profile_id)
+            if t.get("enabled", True)
+        ]
         runs = (snapshot or {}).get("runs") or {}
         queue = (snapshot or {}).get("chain_queue") or []
         chain_status = (snapshot or {}).get("chain_status") or "idle"
@@ -926,6 +1002,7 @@ class MainWindow(QMainWindow):
     def _on_settings_changed(self):
         self.settings = config.settings()
         self.supervisor.settings = self.settings
+        self._refresh_overview_profiles()
         repair_engine = getattr(self, "repair", None)
         if repair_engine is None:
             repair_engine = getattr(self.supervisor, "repair", None)
@@ -1066,7 +1143,7 @@ class MainWindow(QMainWindow):
         self.bg_chain_action = QAction("仅运行不占用鼠标任务", self)
         self.bg_chain_action.triggered.connect(self.start_chain_background)
         stop_action = QAction("全部停止", self)
-        stop_action.triggered.connect(self.supervisor.stop_all)
+        stop_action.triggered.connect(self.stop_all)
         self.widget_action = QAction("桌面小组件", self)
         self.widget_action.setCheckable(True)
         self.widget_action.setChecked(bool((self.settings.get("gui") or {}).get("widget_enabled", False)))
@@ -1300,25 +1377,59 @@ class MainWindow(QMainWindow):
         self._append_log("core", "info", "启动 MuMu 更新器...")
         threading.Thread(target=worker, daemon=True, name="afk-mumu-update").start()
 
-    def start_chain(self):
-        self.supervisor.settings = config.settings()
-        self.supervisor.registry = config.registry()
-        self._registry_cache = self.supervisor.registry
-        self.settings = self.supervisor.settings
-        self.supervisor.run_chain()
+    def _on_scheduled_chain(self, profile_id=None):
+        pid = str(profile_id or "").strip() or str((config.settings().get("schedule") or {}).get("profile") or "").strip() or None
+        self.start_chain(profile_id=pid)
 
-    def start_chain_background(self):
-        self.supervisor.settings = config.settings()
+    def start_chain(self, _checked=False, profile_id=None):
+        self.settings = config.settings()
+        self.supervisor.settings = self.settings
         self.supervisor.registry = config.registry()
         self._registry_cache = self.supervisor.registry
         self.settings = self.supervisor.settings
-        self.supervisor.start_chain(background_only=True)
+        pid = str(profile_id or "").strip() or None
+        if pid is None:
+            combo = getattr(self, "overview_profile_combo", None)
+            if combo is not None:
+                pid = str(combo.currentData() or "").strip() or None
+        self.supervisor.run_chain(profile_id=pid)
+
+    def start_chain_background(self, _checked=False, profile_id=None):
+        self.settings = config.settings()
+        self.supervisor.settings = self.settings
+        self.supervisor.registry = config.registry()
+        self._registry_cache = self.supervisor.registry
+        self.settings = self.supervisor.settings
+        pid = str(profile_id or "").strip() or None
+        self.supervisor.start_chain(background_only=True, profile_id=pid)
 
     def start_project(self, key):
         threading.Thread(target=self.supervisor.start_project, args=(key,), daemon=True, name="afk-start-" + key).start()
 
     def stop_project(self, key):
         threading.Thread(target=self.supervisor.stop_project, args=(key,), daemon=True, name="afk-stop-" + key).start()
+
+    def stop_all(self, _checked=False):
+        """在后台线程执行全部停止（kill_tree / psutil 扫描 / 落盘），避免阻塞 GUI 主线程。"""
+        if getattr(self, "_stopping_all", False):
+            return
+        self._stopping_all = True
+        if hasattr(self, "stop_all_btn"):
+            self.stop_all_btn.setEnabled(False)
+
+        def _worker():
+            try:
+                self.supervisor.stop_all()
+            finally:
+                self._stopping_all = False
+                QTimer.singleShot(0, self, self._on_stop_all_done)
+
+        threading.Thread(target=_worker, daemon=True, name="afk-stop-all").start()
+
+    def _on_stop_all_done(self):
+        if hasattr(self, "stop_all_btn"):
+            self.stop_all_btn.setEnabled(True)
+        self._sync_chain_controls()
 
     def show_project_logs(self, key):
         self._navigate("overview")
@@ -1521,15 +1632,6 @@ class MainWindow(QMainWindow):
                 )
                 self._skipped_since_notice = 0
                 self._skip_notice_at = now
-        if board is not None:
-            if need_log_catchup:
-                board.rerender_all(
-                    self.event_buffer,
-                    self._event_to_html,
-                    limit=LOG_RERENDER_LIMIT,
-                )
-            elif by_project:
-                board.append_batch(by_project)
         snapshot = self.supervisor.status_snapshot()
         runs = snapshot.get("runs") or {}
         if board is not None:
@@ -1540,13 +1642,24 @@ class MainWindow(QMainWindow):
                 backfill_fn=self._backfill_lines_for,
                 chain_running=(snapshot.get("chain_status") == "running"),
             )
+            if need_log_catchup:
+                board.rerender_all(
+                    self.event_buffer,
+                    self._event_to_html,
+                    limit=LOG_RERENDER_LIMIT,
+                )
+            elif by_project:
+                board.append_batch(by_project)
         self._update_run_stage(snapshot)
         if self._order_page_inst is not None:
             self._order_page_inst.update_runs(runs)
         chain = snapshot["chain_status"]
         projects = self._registry_projects()
+        stage_pid = self._stage_profile_id(snapshot)
         enabled_tasks = [
-            t["id"] for t in project_ops.load_tasks(self.settings, {"projects": projects}) if t.get("enabled", True)
+            t["id"]
+            for t in project_ops.load_tasks(self.settings, {"projects": projects}, profile_id=stage_pid)
+            if t.get("enabled", True)
         ]
         total_cnt = len(enabled_tasks)
         done_cnt = sum(
@@ -1593,8 +1706,24 @@ class MainWindow(QMainWindow):
         chain = str(getattr(self.supervisor, "chain_status", "idle") or "idle")
         if chain == "paused":
             self.supervisor.resume_chain()
-        else:
-            self.supervisor.pause_chain()
+            self._sync_chain_controls()
+            return
+        if getattr(self, "_pausing_chain", False):
+            return
+        self._pausing_chain = True
+        self.pause_btn.setEnabled(False)
+
+        def _worker():
+            try:
+                self.supervisor.pause_chain()
+            finally:
+                self._pausing_chain = False
+                QTimer.singleShot(0, self, self._on_pause_chain_done)
+
+        threading.Thread(target=_worker, daemon=True, name="afk-pause-chain").start()
+
+    def _on_pause_chain_done(self):
+        self.pause_btn.setEnabled(True)
         self._sync_chain_controls()
 
     def _sync_chain_controls(self, snapshot=None):
@@ -1607,6 +1736,17 @@ class MainWindow(QMainWindow):
                 snapshot = {}
         chain = str((snapshot or {}).get("chain_status") or "idle")
         state = chain if chain in ("running", "paused") else "idle"
+        combo = getattr(self, "overview_profile_combo", None)
+        if combo is not None:
+            combo.setEnabled(state == "idle")
+            if state in ("running", "paused") and snapshot.get("chain_profile"):
+                idx = combo.findData(str(snapshot.get("chain_profile")))
+                if idx >= 0 and combo.currentIndex() != idx:
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(idx)
+                    combo.blockSignals(False)
+            elif state == "idle" and self._last_chain_busy in ("running", "paused"):
+                self._refresh_overview_profiles()
         if state == self._last_chain_busy:
             return
         self._last_chain_busy = state
@@ -1641,13 +1781,14 @@ class MainWindow(QMainWindow):
     def _on_change(self):
         pass
 
-    # -- 错误报告（面板搬进 gui/advanced_panel.py，按需实例化后转发） ---------
+    # -- 错误报告（已移至设置 → 日志页签，按需转发） -----------------------------
     def refresh_reports(self):
-        self.advanced.refresh_reports()
+        if self._settings_page_inst is not None:
+            self._settings_page_inst.refresh_reports()
 
     def open_selected_report(self):
-        if self._advanced_inst is not None:
-            self._advanced_inst.open_selected_report()
+        if self._settings_page_inst is not None:
+            self._settings_page_inst.open_selected_report()
 
     def run_doctor(self):
         """总览页头部「环境自检」按钮：切到设置 → 高级设置并展开「环境自检」区块。"""
@@ -1767,7 +1908,7 @@ class MainWindow(QMainWindow):
     def _build_widget(self):
         self.widget = DesktopWidget(
             on_chain=self.start_chain,
-            on_stop=self.supervisor.stop_all,
+            on_stop=self.stop_all,
             on_show=self._show_main_window,
         )
         self.widget.set_move_handler(self._on_widget_moved)
@@ -1921,12 +2062,13 @@ class MainWindow(QMainWindow):
             self.idle_watcher.rearm()
             self._append_log("core", "info", "空闲提示：用户选择停止，本次不挂机")
             return
+        idle_pid = str((config.settings().get("idle") or {}).get("profile") or "").strip() or None
         if decision == DECISION_BACKGROUND:
             self._append_log("core", "info", "空闲提示：仅运行不占用鼠标任务")
-            self.start_chain_background()
+            self.start_chain_background(profile_id=idle_pid)
             return
         self._append_log("core", "info", "空闲提示：开始运行全部任务")
-        self.start_chain()
+        self.start_chain(profile_id=idle_pid)
 
     def _toggle_idle_enabled(self, checked):
         def mutate(settings):

@@ -56,6 +56,28 @@ class _FadingLabel(QLabel):
         painter.drawText(self.rect(), int(Qt.AlignLeft | Qt.AlignVCenter), text)
 
 
+def _nav_icon_box_size(scale=None):
+    sc = float(scale if scale is not None else current_ui_scale())
+    return max(30, int(round(34 * sc)))
+
+
+def _paint_nav_icon_hover_box(painter, rect, level, pressed=False):
+    """收起/展开导航栏按钮共用的圆角浅色透明悬浮框。"""
+    if level <= 0.01:
+        return
+    is_dark = current_theme() == "dark"
+    if is_dark:
+        bg = QColor(255, 255, 255, int((46 if pressed else 28) * level))
+        border = QColor(255, 255, 255, int((76 if pressed else 52) * level))
+    else:
+        bg = QColor(255, 255, 255, int((230 if pressed else 185) * level))
+        border = QColor(15, 23, 42, int((56 if pressed else 38) * level))
+    radius = float(scaled_px(6, minimum=5))
+    painter.setPen(QPen(border, 1.0))
+    painter.setBrush(bg)
+    painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+
 class _CollapseButton(QPushButton):
     """右侧导航收起按钮：支持随抽屉宽度平滑淡入/淡出，避免动画途中跳闪。"""
 
@@ -95,23 +117,23 @@ class _CollapseButton(QPushButton):
         self._anim.start()
         super().leaveEvent(ev)
 
+    def mousePressEvent(self, ev):
+        super().mousePressEvent(ev)
+        self.update()
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        self.update()
+
     def paintEvent(self, ev):
         if self._opacity <= 0.01:
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setOpacity(self._opacity)
-        if self._hover > 0.01:
-            tok = themes.resolve(current_theme())
-            bg = QColor(tok["nav_checked_bg"])
-            bg.setAlpha(int(175 * self._hover))
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(bg)
-            painter.drawRoundedRect(
-                QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0),
-                self.height() * 0.45,
-                self.height() * 0.45,
-            )
+        pressed = self.isDown()
+        level = 1.0 if pressed else self._hover
+        _paint_nav_icon_hover_box(painter, self.rect(), level, pressed=pressed)
         icon = self.icon()
         if not icon.isNull():
             sz = self.iconSize()
@@ -417,16 +439,17 @@ class _BrandLogoButton(QPushButton):
 
     def refresh_assets(self, scale=None):
         scale = float(scale if scale is not None else current_ui_scale())
+        self._scale = scale
         btn_w = max(36, int(round(NavItem.BASE_PILL_W * scale)))
         btn_h = max(34, int(round(NavItem.BASE_PILL_H * scale)))
         self._icon_px = max(26, int(round(32 * scale)))
+        self._expand_icon_px = max(16, int(round(20 * scale)))
         self.setFixedSize(btn_w, btn_h)
         from gui.main import make_icon
 
         self._pixmap = make_icon().pixmap(self._icon_px, self._icon_px)
-        col = themes.resolve(current_theme())["text_strong"]
-        expand_px = max(18, int(round(22 * scale)))
-        self._expand_icon = icons.make("sidebar_expand", col, expand_px)
+        col = themes.icon_color(current_theme(), subtle=False)
+        self._expand_icon = icons.make("sidebar_expand", col, self._expand_icon_px)
         self.update()
 
     def set_compact(self, compact):
@@ -458,32 +481,44 @@ class _BrandLogoButton(QPushButton):
             self._anim.start()
         super().leaveEvent(ev)
 
+    def mousePressEvent(self, ev):
+        super().mousePressEvent(ev)
+        self.update()
+
+    def mouseReleaseEvent(self, ev):
+        super().mouseReleaseEvent(ev)
+        self.update()
+
     def paintEvent(self, ev):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        pressed = self._compact and self.isDown()
+        level = (1.0 if pressed else self._hover) if self._compact else 0.0
         if self._pixmap is not None and not self._pixmap.isNull():
-            pw = self._pixmap.width() / max(1.0, self._pixmap.devicePixelRatio())
-            ph = self._pixmap.height() / max(1.0, self._pixmap.devicePixelRatio())
-            x = (self.width() - pw) * 0.5
-            y = (self.height() - ph) * 0.5
-            painter.drawPixmap(int(round(x)), int(round(y)), self._pixmap)
+            logo_alpha = max(0.0, 1.0 - level)
+            if logo_alpha > 0.01:
+                painter.save()
+                painter.setOpacity(logo_alpha)
+                pw = self._pixmap.width() / max(1.0, self._pixmap.devicePixelRatio())
+                ph = self._pixmap.height() / max(1.0, self._pixmap.devicePixelRatio())
+                x = (self.width() - pw) * 0.5
+                y = (self.height() - ph) * 0.5
+                painter.drawPixmap(int(round(x)), int(round(y)), self._pixmap)
+                painter.restore()
 
-        if self._compact and self._hover > 0.01:
-            token = themes.resolve(current_theme())
-            rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
-            bg = QColor(token["panel"])
-            bg.setAlpha(int(215 * self._hover))
-            border = QColor(token["control_border_hover"])
-            border.setAlpha(int(210 * self._hover))
-            path = QPainterPath()
-            path.addRoundedRect(rect, rect.height() * 0.45, rect.height() * 0.45)
-            painter.fillPath(path, bg)
-            painter.setPen(QPen(border, 1.1))
-            painter.drawPath(path)
+        if level > 0.01:
+            box_sz = float(_nav_icon_box_size(getattr(self, "_scale", None)))
+            box_rect = QRectF(
+                (self.width() - box_sz) * 0.5,
+                (self.height() - box_sz) * 0.5,
+                box_sz,
+                box_sz,
+            )
+            _paint_nav_icon_hover_box(painter, box_rect, level, pressed=pressed)
 
-            exp_sz = max(18, int(round(self.height() * 0.55)))
+            exp_sz = int(getattr(self, "_expand_icon_px", max(16, int(round(20 * current_ui_scale())))))
             pix = self._expand_icon.pixmap(exp_sz, exp_sz)
-            painter.setOpacity(min(1.0, self._hover))
+            painter.setOpacity(min(1.0, level))
             pw = pix.width() / max(1.0, pix.devicePixelRatio())
             ph = pix.height() / max(1.0, pix.devicePixelRatio())
             painter.drawPixmap(int(round((self.width() - pw) * 0.5)), int(round((self.height() - ph) * 0.5)), pix)

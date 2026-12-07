@@ -1,6 +1,7 @@
 """运行顺序页：可拖动重排任务卡片、设置相邻并行组、为同项目指定不同配置并添加多条任务。"""
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -8,7 +9,11 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -86,6 +91,56 @@ class _AddTaskDialog(QDialog):
         )
 
 
+class _NewProfileDialog(QDialog):
+    """新建运行顺序配置弹窗：输入配置名并选择从当前配置复制或空白起步。"""
+
+    def __init__(self, current_name="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("新建运行顺序配置")
+        self.setMinimumWidth(scaled_px(360))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(14)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("例如：晚间挂机 / 周末全清")
+        self.mode_combo = QComboBox()
+        clone_label = (
+            "复制「{0}」的任务与并行设置".format(current_name)
+            if current_name
+            else "复制当前配置的任务与并行设置"
+        )
+        self.mode_combo.addItem(clone_label, "clone")
+        self.mode_combo.addItem("空白配置（自行添加任务）", "empty")
+        form.addRow("配置名称", self.name_edit)
+        form.addRow("初始内容", self.mode_combo)
+        layout.addLayout(form)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self._ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        if self._ok_btn is not None:
+            self._ok_btn.setText("创建")
+            self._ok_btn.setObjectName("primary")
+            self._ok_btn.setEnabled(False)
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
+        self.name_edit.textChanged.connect(self._sync_ok)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _sync_ok(self, text):
+        if self._ok_btn is not None:
+            self._ok_btn.setEnabled(bool(str(text or "").strip()))
+
+    def values(self):
+        return self.name_edit.text().strip(), str(self.mode_combo.currentData() or "clone")
+
+
 class RunOrderPage(QWidget):
     """独立「运行顺序」页：支持同项目多配置任务与并行连线。"""
 
@@ -118,6 +173,8 @@ class RunOrderPage(QWidget):
         self._tasks = []
         self._parallel_blocks = []
         self._parallel_pending = None
+        self._active_profile_id = project_ops.DEFAULT_CHAIN_PROFILE_ID
+        self._profiles_cache = []
         self._drag_key = None
         self._drag_grab = None
 
@@ -138,14 +195,34 @@ class RunOrderPage(QWidget):
         self.help_btn.setCursor(Qt.PointingHandCursor)
         self.help_btn.setToolTip(
             "操作说明：\n"
+            "• 顶部可新建并切换多套运行顺序配置（可在总览、定时启动、空闲挂机里分别指定）\n"
             "• 按住卡片空白区域拖动即可调整执行顺序\n"
             "• 点击卡片右上角「⋯ → 与相邻任务并行」可让两张相邻卡片同时运行\n"
             "• 箭头指示先后步骤顺序"
         )
-        self._refresh_help_icon()
         bar_layout.addWidget(title)
         bar_layout.addWidget(self.help_btn)
         bar_layout.addStretch(1)
+
+        prof_lbl = QLabel("顺序配置")
+        prof_lbl.setObjectName("hintLabel")
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(scaled_px(136, minimum=110))
+        self.profile_combo.setToolTip("切换当前编辑与运行的顺序配置")
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_selected)
+        self.new_profile_btn = AnimatedButton("+ 新建配置", variant="mini")
+        self.new_profile_btn.clicked.connect(self._on_new_profile)
+        self.profile_more_btn = QPushButton("")
+        self.profile_more_btn.setObjectName("iconBtn")
+        self.profile_more_btn.setCursor(Qt.PointingHandCursor)
+        self.profile_more_btn.setToolTip("重命名、复制或删除当前运行顺序配置")
+        self.profile_more_btn.clicked.connect(self._open_profile_menu)
+        self._refresh_help_icon()
+        bar_layout.addWidget(prof_lbl)
+        bar_layout.addWidget(self.profile_combo)
+        bar_layout.addWidget(self.new_profile_btn)
+        bar_layout.addWidget(self.profile_more_btn)
+        bar_layout.addSpacing(4)
 
         self.add_task_btn = AnimatedButton("+ 添加任务", variant="primary")
         self.add_task_btn.setObjectName("primary")
@@ -177,9 +254,149 @@ class RunOrderPage(QWidget):
     def _refresh_help_icon(self):
         btn_sz = scaled_px(26, minimum=22)
         ic_sz = scaled_px(15, minimum=12)
+        col = themes.icon_color(current_theme(), subtle=True)
         self.help_btn.setFixedSize(btn_sz, btn_sz)
-        self.help_btn.setIcon(icons.make("help", themes.icon_color(current_theme(), subtle=True), ic_sz))
+        self.help_btn.setIcon(icons.make("help", col, ic_sz))
         self.help_btn.setIconSize(QSize(ic_sz, ic_sz))
+        if hasattr(self, "profile_more_btn"):
+            self.profile_more_btn.setFixedSize(btn_sz, btn_sz)
+            self.profile_more_btn.setIcon(icons.make("more", col, ic_sz))
+            self.profile_more_btn.setIconSize(QSize(ic_sz, ic_sz))
+
+    # -- 运行顺序配置（Profile）管理 ------------------------------------------
+    def _refresh_profile_combo(self, settings=None, registry=None):
+        settings = settings if settings is not None else self._settings_getter()
+        registry = registry if registry is not None else self._registry_getter()
+        active_id, _profiles = project_ops.load_chain_profiles(settings, registry)
+        items = project_ops.list_chain_profiles(settings, registry)
+        self._active_profile_id = active_id
+        self._profiles_cache = list(items)
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        for pid, name in items:
+            self.profile_combo.addItem(name, pid)
+        idx = self.profile_combo.findData(active_id)
+        self.profile_combo.setCurrentIndex(max(0, idx))
+        self.profile_combo.blockSignals(False)
+
+    def _current_profile_name(self):
+        for pid, name in self._profiles_cache:
+            if pid == self._active_profile_id:
+                return name
+        return project_ops.DEFAULT_CHAIN_PROFILE_NAME
+
+    def _on_profile_selected(self, _index):
+        pid = str(self.profile_combo.currentData() or "").strip()
+        if not pid or pid == self._active_profile_id:
+            return
+        registry = self._registry_getter() or {}
+        new_pid, name = project_ops.switch_chain_profile(pid, registry=registry)
+        self._active_profile_id = new_pid
+        self.reload_tasks(settings=config.settings(), registry=registry)
+        self._log("core", "info", "已切换运行顺序配置：{0}".format(name))
+        self.order_changed.emit()
+
+    def _on_new_profile(self):
+        dlg = _NewProfileDialog(current_name=self._current_profile_name(), parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        name, mode = dlg.values()
+        if not name:
+            return
+        registry = self._registry_getter() or {}
+        clone_from = self._active_profile_id if mode == "clone" else None
+        try:
+            pid, display = project_ops.create_chain_profile(
+                name, clone_from=clone_from, registry=registry, activate=True
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "新建配置失败", str(exc))
+            return
+        self._active_profile_id = pid
+        self.reload_tasks(settings=config.settings(), registry=registry)
+        self._log("core", "info", "已新建并切换到运行顺序配置：{0}".format(display))
+        self.order_changed.emit()
+
+    def _open_profile_menu(self):
+        menu = QMenu(self)
+        act_rename = QAction("重命名当前配置", menu)
+        act_rename.triggered.connect(self._on_rename_profile)
+        menu.addAction(act_rename)
+
+        act_clone = QAction("复制当前配置", menu)
+        act_clone.triggered.connect(self._on_clone_profile)
+        menu.addAction(act_clone)
+
+        menu.addSeparator()
+        act_delete = QAction("删除当前配置", menu)
+        act_delete.setEnabled(len(self._profiles_cache) > 1)
+        act_delete.triggered.connect(self._on_delete_profile)
+        menu.addAction(act_delete)
+        menu.exec(self.profile_more_btn.mapToGlobal(self.profile_more_btn.rect().bottomLeft()))
+
+    def _on_rename_profile(self):
+        cur = self._current_profile_name()
+        text, ok = QInputDialog.getText(self, "重命名运行顺序配置", "新的配置名称：", text=cur)
+        if not ok:
+            return
+        new_name = str(text or "").strip()
+        if not new_name or new_name == cur:
+            return
+        registry = self._registry_getter() or {}
+        try:
+            project_ops.rename_chain_profile(self._active_profile_id, new_name, registry=registry)
+        except Exception as exc:
+            QMessageBox.warning(self, "重命名失败", str(exc))
+            return
+        self._refresh_profile_combo(settings=config.settings(), registry=registry)
+        self._log("core", "info", "运行顺序配置已重命名：{0} → {1}".format(cur, new_name))
+        self.order_changed.emit()
+
+    def _on_clone_profile(self):
+        cur = self._current_profile_name()
+        text, ok = QInputDialog.getText(
+            self, "复制运行顺序配置", "新配置名称：", text="{0} 副本".format(cur)
+        )
+        if not ok:
+            return
+        new_name = str(text or "").strip()
+        if not new_name:
+            return
+        registry = self._registry_getter() or {}
+        try:
+            pid, display = project_ops.create_chain_profile(
+                new_name, clone_from=self._active_profile_id, registry=registry, activate=True
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "复制失败", str(exc))
+            return
+        self._active_profile_id = pid
+        self.reload_tasks(settings=config.settings(), registry=registry)
+        self._log("core", "info", "已复制运行顺序配置：{0}".format(display))
+        self.order_changed.emit()
+
+    def _on_delete_profile(self):
+        if len(self._profiles_cache) <= 1:
+            return
+        cur = self._current_profile_name()
+        ret = QMessageBox.question(
+            self,
+            "删除运行顺序配置",
+            "确定要删除运行顺序配置「{0}」吗？\n（定时启动或空闲挂机若指向此配置，将自动改回「跟随当前选定顺序」。）".format(cur),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ret != QMessageBox.Yes:
+            return
+        registry = self._registry_getter() or {}
+        ok, info, new_active = project_ops.delete_chain_profile(self._active_profile_id, registry=registry)
+        if not ok:
+            QMessageBox.warning(self, "删除失败", info)
+            return
+        self._active_profile_id = new_active
+        self.reload_tasks(settings=config.settings(), registry=registry)
+        self._log("core", "info", "已删除运行顺序配置：{0}".format(info))
+        self.order_changed.emit()
 
     # -- 数据与控件构建 -------------------------------------------------------
     def _populate_add_combos(self, registry=None):
@@ -214,11 +431,11 @@ class RunOrderPage(QWidget):
         settings = settings if settings is not None else self._settings_getter()
         registry = registry if registry is not None else self._registry_getter()
         projects = (registry or {}).get("projects", {}) or {}
-        tasks = project_ops.load_tasks(settings, registry)
+        self._refresh_profile_combo(settings=settings, registry=registry)
+        tasks = project_ops.load_tasks(settings, registry, profile_id=self._active_profile_id)
         self._tasks = list(tasks)
-        self._parallel_blocks = listval.as_str_groups(
-            ((settings or {}).get("chain") or {}).get("parallel_blocks"),
-            what="chain.parallel_blocks",
+        self._parallel_blocks = project_ops.load_parallel_blocks(
+            settings, registry, profile_id=self._active_profile_id
         )
         self._parallel_pending = None
         self._populate_add_combos(registry=registry)
@@ -370,13 +587,9 @@ class RunOrderPage(QWidget):
 
     def _write_parallel_blocks(self, log_text=None):
         blocks = [list(b) for b in self._parallel_blocks if len(b) >= 2]
-        settings = config.settings()
-        chain = settings.setdefault("chain", {})
-        if not isinstance(chain, dict):
-            chain = {}
-            settings["chain"] = chain
-        chain["parallel_blocks"] = blocks
-        config.save_yaml(config.SETTINGS_YAML, settings)
+        project_ops.save_parallel_blocks(
+            blocks, registry=self._registry_getter(), profile_id=self._active_profile_id
+        )
         if log_text:
             self._log("core", "info", log_text)
         self.order_changed.emit()
@@ -576,6 +789,8 @@ class RunOrderPage(QWidget):
         self._refresh_help_icon()
         self.links.set_color(links_color())
         self.add_task_btn.set_variant(self.add_task_btn.variant_name)
+        if hasattr(self, "new_profile_btn"):
+            self.new_profile_btn.set_variant(self.new_profile_btn.variant_name)
         runs = runs if runs is not None else (self._runs_getter() or {})
         for tid, card in self.cards.items():
             card.refresh_theme(self._color_getter(card.base_project), runs.get(tid))

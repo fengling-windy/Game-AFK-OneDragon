@@ -9,9 +9,13 @@ import copy
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
+import tempfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 from . import config, listval
@@ -227,6 +231,71 @@ SUPPORTED_PROJECTS = [
             "finish_patterns": ["task finished", "任务完成", "exit after task"],
         },
     },
+    {
+        "key": "MAA",
+        "display_name": "MAA（明日方舟小助手 / 模拟器 ADB）",
+        "repo": "MaaAssistantArknights/MaaAssistantArknights",
+        "install_type": "github_release",
+        "release_asset_pattern": r"^MAA-.*-win-x64\.zip$",
+        "clone_url": "",
+        "clone_args": [],
+        "build_script": None,
+        "default_spec": {
+            "display_name": "MAA（明日方舟小助手 / 模拟器 ADB）",
+            "nav_name": "明日方舟 (MAA)",
+            "repo": "MaaAssistantArknights/MaaAssistantArknights",
+            "install_type": "github_release",
+            "release_asset_pattern": r"^MAA-.*-win-x64\.zip$",
+            "enabled": True,
+            "launch_type": "exe",
+            "path": "MAA",
+            "exe": "MAA.exe",
+            "args": [],
+            "gui": {"exe": "MAA.exe", "args": ["--skip-startup-auto-run"]},
+            "config_name": "Default",
+            "retry": 1,
+            "hang_timeout": 900,
+            "require_finish": True,
+            "min_runtime_sec": 30,
+            "stop_on_finish": True,
+            "stop_on_finish_delay_sec": 15,
+            "stop_on_error": True,
+            "stop_on_error_delay_sec": 10,
+            "manage_emulator": False,
+            "stream_log_files": True,
+            "config_dir": "configs\\MAA",
+            "links": [
+                {"link": "config", "store": "config"},
+                {"link": "debug", "store": "debug"},
+            ],
+            "sync_files": [],
+            "log_files": ["debug\\gui.log"],
+            "success_patterns": [
+                "任务已全部完成",
+                "All tasks completed",
+                "Shutdown called by .CheckAfterCompleted.",
+            ],
+            "error_patterns": [
+                "游戏掉线，停止任务",
+                "连接失败",
+                "未检测到.*(设备|模拟器)",
+                "ADB.*失败",
+                "Adb.*failed",
+                "Failed to connect",
+                "Unhandled exception",
+                "\\[FTL\\]",
+            ],
+            "warn_patterns": [
+                "任务出错:",
+                "可用干员不足",
+            ],
+            "finish_patterns": [
+                "任务已全部完成",
+                "All tasks completed",
+                "Shutdown called by .CheckAfterCompleted.",
+            ],
+        },
+    },
 ]
 
 # OK-AzurPromilia src/config.py 中的 1-based onetime_tasks 业务任务编号
@@ -400,6 +469,36 @@ def discover_project_configs(key, spec=None):
             for pattern in ("*.json", "*.yaml", "*.yml"):
                 for item in sorted(store.glob(pattern)):
                     _add(item.name)
+        elif base == "MAA":
+            project_dir = None
+            try:
+                if spec.get("path"):
+                    project_dir = config.project_dir(spec)
+            except OSError:
+                project_dir = None
+            candidates = [
+                store / "config" / "gui.new.json",
+                store / "gui.new.json",
+                store / "config" / "gui.json",
+                store / "gui.json",
+            ]
+            if project_dir is not None:
+                candidates.extend([
+                    project_dir / "config" / "gui.new.json",
+                    project_dir / "config" / "gui.json",
+                ])
+            for path in candidates:
+                if not path.is_file():
+                    continue
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    continue
+                cfgs = data.get("Configurations")
+                if isinstance(cfgs, dict) and cfgs:
+                    for cfg_name in cfgs.keys():
+                        _add(cfg_name)
+                    break
         else:
             for pattern in ("*.yml", "*.yaml", "*.json"):
                 for item in sorted(store.glob(pattern)):
@@ -412,7 +511,11 @@ def discover_project_configs(key, spec=None):
     return found
 
 
-# -- 任务清单（chain.tasks） --------------------------------------------------
+# -- 任务清单与多运行顺序配置（chain.profiles / chain.tasks） -----------------
+DEFAULT_CHAIN_PROFILE_ID = "default"
+DEFAULT_CHAIN_PROFILE_NAME = "默认顺序"
+
+
 def _task_id_for(project, existing_ids):
     if project not in existing_ids:
         return project
@@ -422,98 +525,323 @@ def _task_id_for(project, existing_ids):
     return "{0}#{1}".format(project, n)
 
 
-def load_tasks(settings=None, registry=None):
-    """读出任务清单；settings 里还没有 chain.tasks 时按 chain.order 合成默认清单。"""
-    settings = settings if settings is not None else config.settings()
-    projects = _projects(registry)
-    chain = settings.get("chain") or {}
-    raw = chain.get("tasks")
+def _clean_task_list(raw, projects):
     tasks = []
-    if isinstance(raw, list) and raw:
-        seen = set()
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            project = str(item.get("project") or "")
-            if project not in projects:
-                continue
-            tid = str(item.get("id") or "") or _task_id_for(project, seen)
-            if tid in seen:
-                tid = _task_id_for(project, seen)
-            seen.add(tid)
-            tasks.append({
-                "id": tid,
-                "project": project,
-                "config": str(item.get("config") or ""),
-                "enabled": bool(item.get("enabled", True)),
-            })
+    if not isinstance(raw, list):
         return tasks
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        project = str(item.get("project") or "")
+        if project not in projects:
+            continue
+        tid = str(item.get("id") or "") or _task_id_for(project, seen)
+        if tid in seen:
+            tid = _task_id_for(project, seen)
+        seen.add(tid)
+        tasks.append({
+            "id": tid,
+            "project": project,
+            "config": str(item.get("config") or ""),
+            "enabled": bool(item.get("enabled", True)),
+        })
+    return tasks
+
+
+def _clean_parallel_blocks(raw_blocks, valid_ids):
+    id_set = set(valid_ids or ())
+    blocks = []
+    for block in listval.as_str_groups(raw_blocks, what="chain.parallel_blocks"):
+        kept = [str(k) for k in block if str(k) in id_set]
+        if len(kept) >= 2:
+            blocks.append(kept)
+    return blocks
+
+
+def _synthesize_legacy_tasks(settings, projects):
+    chain = (settings or {}).get("chain") or {}
+    raw = chain.get("tasks")
+    if isinstance(raw, list) and raw:
+        return _clean_task_list(raw, projects)
     raw_order = listval.as_str_list(chain.get("order"), what="chain.order")
     order = [k for k in raw_order if k in projects]
     order += [k for k in projects if k not in order]
     hidden = set(
         listval.as_str_list(
-            (settings.get("gui") or {}).get("hidden_projects"),
+            ((settings or {}).get("gui") or {}).get("hidden_projects"),
             what="gui.hidden_projects",
         )
     )
-    for key in order:
-        if key in hidden:
-            continue
-        tasks.append({"id": key, "project": key, "config": "", "enabled": True})
-    return tasks
+    return [
+        {"id": key, "project": key, "config": "", "enabled": True}
+        for key in order
+        if key not in hidden
+    ]
 
 
-def save_tasks(tasks, registry=None):
-    """把任务清单写回 settings.yaml（chain.tasks + chain.order），并清掉失效的并行块。"""
+def load_chain_profiles(settings=None, registry=None):
+    """读出全部运行顺序配置，返回 (active_id, profiles_dict)。
+
+    兼容旧配置：若 settings.chain.profiles 尚未建立，则自动按现有 chain.tasks/order/parallel_blocks
+    合成 default（默认顺序）配置。
+    """
+    settings = settings if settings is not None else config.settings()
     projects = _projects(registry)
-    clean = []
-    for item in tasks:
-        if str(item.get("project")) not in projects:
-            continue
-        clean.append({
-            "id": str(item["id"]),
-            "project": str(item["project"]),
-            "config": str(item.get("config") or ""),
-            "enabled": bool(item.get("enabled", True)),
-        })
+    chain = (settings or {}).get("chain") or {}
+    raw_profiles = chain.get("profiles")
+    profiles = {}
+    if isinstance(raw_profiles, dict) and raw_profiles:
+        for raw_pid, entry in raw_profiles.items():
+            pid = str(raw_pid or "").strip()
+            if not pid or not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip() or (
+                DEFAULT_CHAIN_PROFILE_NAME if pid == DEFAULT_CHAIN_PROFILE_ID else pid
+            )
+            if isinstance(entry.get("tasks"), list):
+                tasks = _clean_task_list(entry.get("tasks"), projects)
+            else:
+                raw_order = listval.as_str_list(entry.get("order"), what="chain.profiles.order")
+                tasks = [
+                    {"id": k, "project": k, "config": "", "enabled": True}
+                    for k in raw_order
+                    if k in projects
+                ]
+            ids = [t["id"] for t in tasks]
+            blocks = _clean_parallel_blocks(entry.get("parallel_blocks"), ids)
+            profiles[pid] = {
+                "id": pid,
+                "name": name,
+                "tasks": tasks,
+                "order": ids,
+                "parallel_blocks": blocks,
+            }
+    if not profiles:
+        tasks = _synthesize_legacy_tasks(settings, projects)
+        ids = [t["id"] for t in tasks]
+        blocks = _clean_parallel_blocks(chain.get("parallel_blocks"), ids)
+        profiles[DEFAULT_CHAIN_PROFILE_ID] = {
+            "id": DEFAULT_CHAIN_PROFILE_ID,
+            "name": DEFAULT_CHAIN_PROFILE_NAME,
+            "tasks": tasks,
+            "order": ids,
+            "parallel_blocks": blocks,
+        }
+    active = str(chain.get("active_profile") or "").strip()
+    if active not in profiles:
+        active = DEFAULT_CHAIN_PROFILE_ID if DEFAULT_CHAIN_PROFILE_ID in profiles else next(iter(profiles))
+    return active, profiles
+
+
+def list_chain_profiles(settings=None, registry=None):
+    """返回 [(profile_id, display_name), ...]，默认顺序排在最前。"""
+    _active, profiles = load_chain_profiles(settings, registry)
+    ordered = []
+    if DEFAULT_CHAIN_PROFILE_ID in profiles:
+        ordered.append((DEFAULT_CHAIN_PROFILE_ID, profiles[DEFAULT_CHAIN_PROFILE_ID]["name"]))
+    for pid, entry in profiles.items():
+        if pid != DEFAULT_CHAIN_PROFILE_ID:
+            ordered.append((pid, entry["name"]))
+    return ordered
+
+
+def resolve_chain_profile(settings=None, registry=None, profile_id=None):
+    """按 profile_id 解析配置；未指定或已删除时自动回退到当前激活配置。返回 (resolved_id, profile_dict)。"""
+    active, profiles = load_chain_profiles(settings, registry)
+    wanted = str(profile_id or "").strip()
+    if wanted and wanted in profiles:
+        return wanted, profiles[wanted]
+    return active, profiles[active]
+
+
+def _ensure_profiles_in_settings(settings, registry=None):
+    """在内存中的 settings['chain'] 补齐 profiles 结构并返回 (chain, active_id)。"""
+    active, profiles = load_chain_profiles(settings, registry)
+    chain = settings.setdefault("chain", {})
+    if not isinstance(chain, dict):
+        chain = {}
+        settings["chain"] = chain
+    stored = {}
+    for pid, entry in profiles.items():
+        stored[pid] = {
+            "name": entry["name"],
+            "tasks": list(entry["tasks"]),
+            "order": list(entry["order"]),
+            "parallel_blocks": [list(b) for b in entry["parallel_blocks"]],
+        }
+    chain["profiles"] = stored
+    chain["active_profile"] = active
+    return chain, active
+
+
+def _mirror_active_profile(chain):
+    profiles = chain.get("profiles") or {}
+    active = str(chain.get("active_profile") or "")
+    if active not in profiles and profiles:
+        active = next(iter(profiles))
+        chain["active_profile"] = active
+    entry = profiles.get(active)
+    if isinstance(entry, dict):
+        chain["tasks"] = list(entry.get("tasks") or [])
+        chain["order"] = list(entry.get("order") or [t["id"] for t in chain["tasks"] if isinstance(t, dict)])
+        chain["parallel_blocks"] = [list(b) for b in (entry.get("parallel_blocks") or [])]
+
+
+def load_tasks(settings=None, registry=None, profile_id=None):
+    """读出指定配置（默认当前激活配置）的任务清单。"""
+    _pid, prof = resolve_chain_profile(settings, registry, profile_id=profile_id)
+    return [dict(t) for t in prof["tasks"]]
+
+
+def load_parallel_blocks(settings=None, registry=None, profile_id=None):
+    """读出指定配置（默认当前激活配置）的并行块列表。"""
+    _pid, prof = resolve_chain_profile(settings, registry, profile_id=profile_id)
+    return [list(b) for b in prof["parallel_blocks"]]
+
+
+def save_tasks(tasks, registry=None, profile_id=None, parallel_blocks=None):
+    """把任务清单写回指定配置（默认当前激活配置），并同步镜像顶层 chain.tasks/order/parallel_blocks。"""
+    projects = _projects(registry)
+    clean = _clean_task_list(tasks, projects)
     ids = [t["id"] for t in clean]
 
-    def mutate(settings):
-        chain = settings.setdefault("chain", {})
-        if not isinstance(chain, dict):
-            chain = {}
-            settings["chain"] = chain
-        first_migration = not (isinstance(chain.get("tasks"), list) and chain.get("tasks"))
-        chain["tasks"] = clean
-        chain["order"] = ids
-        blocks = []
-        for block in chain.get("parallel_blocks") or []:
-            if isinstance(block, (list, tuple)):
-                kept = [str(k) for k in block if str(k) in ids]
-                if len(kept) >= 2:
-                    blocks.append(kept)
-        if first_migration:
-            # 从旧「分组」模式迁到任务模式：分组里本来就并行的成员保持并行
-            used = {k for b in blocks for k in b}
-            for group in (registry or config.registry()).get("groups") or []:
-                members = [m for m in (group.get("members") or []) if m in ids]
-                if group.get("parallel") and len(members) >= 2 and not (set(members) & used):
-                    blocks.append(members)
-                    used |= set(members)
-        chain["parallel_blocks"] = blocks
-
     settings = config.settings()
-    mutate(settings)
+    first_migration = not (
+        isinstance((settings.get("chain") or {}).get("tasks"), list)
+        and (settings.get("chain") or {}).get("tasks")
+    ) and not isinstance((settings.get("chain") or {}).get("profiles"), dict)
+    chain, active = _ensure_profiles_in_settings(settings, registry)
+    target_pid = str(profile_id or "").strip() or active
+    if target_pid not in chain["profiles"]:
+        target_pid = active
+    entry = chain["profiles"][target_pid]
+    entry["tasks"] = clean
+    entry["order"] = ids
+    raw_blocks = parallel_blocks if parallel_blocks is not None else entry.get("parallel_blocks")
+    blocks = _clean_parallel_blocks(raw_blocks, ids)
+    if first_migration and target_pid == DEFAULT_CHAIN_PROFILE_ID:
+        used = {k for b in blocks for k in b}
+        for group in (registry or config.registry()).get("groups") or []:
+            members = [m for m in (group.get("members") or []) if m in ids]
+            if group.get("parallel") and len(members) >= 2 and not (set(members) & used):
+                blocks.append(members)
+                used |= set(members)
+    entry["parallel_blocks"] = blocks
+    _mirror_active_profile(chain)
     config.save_yaml(config.SETTINGS_YAML, settings)
     return clean
 
 
-def add_task(project, cfg="", settings=None, registry=None):
-    tasks = load_tasks(settings, registry)
+def save_parallel_blocks(blocks, registry=None, profile_id=None):
+    """把并行块写回指定配置（默认当前激活配置），并同步顶层镜像。"""
+    settings = config.settings()
+    chain, active = _ensure_profiles_in_settings(settings, registry)
+    target_pid = str(profile_id or "").strip() or active
+    if target_pid not in chain["profiles"]:
+        target_pid = active
+    entry = chain["profiles"][target_pid]
+    ids = [t["id"] for t in (entry.get("tasks") or []) if isinstance(t, dict) and t.get("id")]
+    entry["parallel_blocks"] = _clean_parallel_blocks(blocks, ids)
+    _mirror_active_profile(chain)
+    config.save_yaml(config.SETTINGS_YAML, settings)
+    return [list(b) for b in entry["parallel_blocks"]]
+
+
+def switch_chain_profile(profile_id, registry=None):
+    """切换当前激活的运行顺序配置并同步顶层 chain.tasks/order/parallel_blocks。"""
+    settings = config.settings()
+    chain, active = _ensure_profiles_in_settings(settings, registry)
+    pid = str(profile_id or "").strip()
+    if pid not in chain["profiles"]:
+        return active, chain["profiles"][active]["name"]
+    chain["active_profile"] = pid
+    _mirror_active_profile(chain)
+    config.save_yaml(config.SETTINGS_YAML, settings)
+    return pid, chain["profiles"][pid]["name"]
+
+
+def create_chain_profile(name, clone_from=None, registry=None, activate=True):
+    """新建一个运行顺序配置（可复制已有配置或空白起步），返回 (new_id, display_name)。"""
+    display = str(name or "").strip()
+    if not display:
+        raise ValueError("配置名称不能为空")
+    settings = config.settings()
+    chain, active = _ensure_profiles_in_settings(settings, registry)
+    existing = set(chain["profiles"].keys())
+    idx = 1
+    while "profile_{0}".format(idx) in existing:
+        idx += 1
+    new_pid = "profile_{0}".format(idx)
+    if clone_from:
+        src_pid = str(clone_from).strip()
+        src = chain["profiles"].get(src_pid) or chain["profiles"].get(active) or {}
+        tasks = [dict(t) for t in (src.get("tasks") or [])]
+        order = list(src.get("order") or [t["id"] for t in tasks])
+        blocks = [list(b) for b in (src.get("parallel_blocks") or [])]
+    else:
+        tasks, order, blocks = [], [], []
+    chain["profiles"][new_pid] = {
+        "name": display,
+        "tasks": tasks,
+        "order": order,
+        "parallel_blocks": blocks,
+    }
+    if activate:
+        chain["active_profile"] = new_pid
+    _mirror_active_profile(chain)
+    config.save_yaml(config.SETTINGS_YAML, settings)
+    return new_pid, display
+
+
+def rename_chain_profile(profile_id, new_name, registry=None):
+    display = str(new_name or "").strip()
+    if not display:
+        raise ValueError("配置名称不能为空")
+    settings = config.settings()
+    chain, _active = _ensure_profiles_in_settings(settings, registry)
+    pid = str(profile_id or "").strip()
+    if pid not in chain["profiles"]:
+        raise KeyError("未找到运行顺序配置：{0}".format(pid))
+    chain["profiles"][pid]["name"] = display
+    config.save_yaml(config.SETTINGS_YAML, settings)
+    return pid, display
+
+
+def delete_chain_profile(profile_id, registry=None):
+    """删除运行顺序配置（至少保留 1 份），并清理定时/空闲中指向它的失效引用。"""
+    settings = config.settings()
+    chain, active = _ensure_profiles_in_settings(settings, registry)
+    pid = str(profile_id or "").strip()
+    if pid not in chain["profiles"]:
+        return False, "配置不存在", active
+    if len(chain["profiles"]) <= 1:
+        return False, "至少需要保留一个运行顺序配置", active
+    removed_name = chain["profiles"][pid].get("name") or pid
+    chain["profiles"].pop(pid, None)
+    if active == pid:
+        new_active = (
+            DEFAULT_CHAIN_PROFILE_ID
+            if DEFAULT_CHAIN_PROFILE_ID in chain["profiles"]
+            else next(iter(chain["profiles"]))
+        )
+        chain["active_profile"] = new_active
+    else:
+        new_active = active
+    _mirror_active_profile(chain)
+    for sec_key in ("schedule", "idle"):
+        sec = settings.get(sec_key)
+        if isinstance(sec, dict) and str(sec.get("profile") or "").strip() == pid:
+            sec["profile"] = ""
+    config.save_yaml(config.SETTINGS_YAML, settings)
+    return True, removed_name, new_active
+
+
+def add_task(project, cfg="", settings=None, registry=None, profile_id=None):
+    tasks = load_tasks(settings, registry, profile_id=profile_id)
     tid = _task_id_for(project, {t["id"] for t in tasks})
     tasks.append({"id": tid, "project": project, "config": cfg or "", "enabled": True})
-    save_tasks(tasks, registry)
+    save_tasks(tasks, registry, profile_id=profile_id)
     return tid
 
 
@@ -569,7 +897,27 @@ def delete_project(key, delete_files=False, bus=None):
 
     settings = config.settings()
     chain = settings.get("chain") or {}
-    if isinstance(chain.get("tasks"), list):
+    if isinstance(chain.get("profiles"), dict):
+        for entry in chain["profiles"].values():
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("tasks"), list):
+                dropped = {
+                    t.get("id") for t in entry["tasks"]
+                    if isinstance(t, dict) and t.get("project") == key
+                }
+                entry["tasks"] = [
+                    t for t in entry["tasks"]
+                    if not (isinstance(t, dict) and t.get("project") == key)
+                ]
+                entry["order"] = [k for k in (entry.get("order") or []) if k not in dropped]
+                entry["parallel_blocks"] = [
+                    [k for k in b if k not in dropped]
+                    for b in (entry.get("parallel_blocks") or [])
+                    if isinstance(b, list) and len([k for k in b if k not in dropped]) >= 2
+                ]
+        _mirror_active_profile(chain)
+    elif isinstance(chain.get("tasks"), list):
         dropped = {t.get("id") for t in chain["tasks"] if isinstance(t, dict) and t.get("project") == key}
         chain["tasks"] = [t for t in chain["tasks"] if not (isinstance(t, dict) and t.get("project") == key)]
         chain["order"] = [k for k in (chain.get("order") or []) if k not in dropped]
@@ -713,8 +1061,219 @@ def _rollback_spec(reg_key):
         config.save_yaml(config.PROJECTS_YAML, data)
 
 
+_RELEASE_VERSION_FILE = ".afk_release_version"
+
+
+def _read_github_token():
+    """读取可用的 ASCII GitHub Token（忽略中文占位说明），用于提升 API 限额。"""
+    candidates = [os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GH_TOKEN", "")]
+    token_file = config.CORE_CONFIG_DIR / "github_token.txt"
+    if token_file.is_file():
+        try:
+            for line in token_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    candidates.append(line)
+                    break
+        except OSError:
+            pass
+    for raw in candidates:
+        tok = str(raw or "").strip()
+        if not tok or len(tok) < 16 or any(ch.isspace() for ch in tok):
+            continue
+        try:
+            tok.encode("ascii")
+        except UnicodeEncodeError:
+            continue
+        return tok
+    return ""
+
+
+def read_release_version(project_dir):
+    """读取预编译发行版项目（如 MAA）的本地版本号。"""
+    path = Path(project_dir)
+    if not path.is_dir():
+        return ""
+    marker = path / _RELEASE_VERSION_FILE
+    marker_ver = ""
+    marker_mtime = -1.0
+    if marker.is_file():
+        try:
+            marker_ver = marker.read_text(encoding="utf-8", errors="ignore").strip()
+            marker_mtime = marker.stat().st_mtime
+        except OSError:
+            pass
+    gui_ver = ""
+    gui_mtime = -1.0
+    gui_new = path / "config" / "gui.new.json"
+    if gui_new.is_file():
+        try:
+            data = json.loads(gui_new.read_text(encoding="utf-8-sig"))
+            upd = data.get("Update")
+            if isinstance(upd, dict):
+                gui_ver = str(upd.get("Name") or "").strip()
+                gui_mtime = gui_new.stat().st_mtime
+        except (OSError, ValueError):
+            pass
+    if marker_ver and gui_ver:
+        return marker_ver if marker_mtime >= gui_mtime else gui_ver
+    return gui_ver or marker_ver
+
+
+def fetch_latest_github_release(repo, asset_pattern, timeout=30):
+    """查询 GitHub 最新 Release 及匹配正则的资产下载地址。"""
+    repo_clean = str(repo or "").strip().strip("/")
+    if not repo_clean:
+        raise ValueError("未配置 GitHub 仓库地址")
+    url = "https://api.github.com/repos/{0}/releases/latest".format(repo_clean)
+    headers = {
+        "User-Agent": "Game-AFK-OneDragon",
+        "Accept": "application/vnd.github+json",
+    }
+    tok = _read_github_token()
+    if tok:
+        headers["Authorization"] = "Bearer " + tok
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    tag = str(payload.get("tag_name") or "").strip()
+    if not tag:
+        raise RuntimeError("GitHub Release 响应中缺少 tag_name")
+    pat = re.compile(str(asset_pattern or r".*\.zip$"), re.IGNORECASE)
+    for asset in payload.get("assets") or []:
+        name = str(asset.get("name") or "")
+        if pat.search(name):
+            return {
+                "tag": tag,
+                "asset_name": name,
+                "download_url": str(asset.get("browser_download_url") or ""),
+                "size": int(asset.get("size") or 0),
+            }
+    raise RuntimeError("在 {0} {1} 中未找到匹配 {2} 的发布资产".format(repo_clean, tag, asset_pattern))
+
+
+def _safe_extract_zip(zip_path, target_dir, preserve_dirs=("config", "debug", "data")):
+    target = Path(target_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    target_resolved = target.resolve()
+    preserve = {str(p).lower() for p in (preserve_dirs or ())}
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = [info for info in zf.infolist() if info.filename and not info.filename.startswith("__MACOSX/")]
+        top_names = set()
+        for info in infos:
+            parts = [p for p in info.filename.replace("\\", "/").split("/") if p and p != "."]
+            if parts:
+                top_names.add(parts[0])
+        strip_prefix = ""
+        if len(top_names) == 1:
+            sole = next(iter(top_names))
+            if all(
+                info.filename.replace("\\", "/").startswith(sole + "/")
+                or info.filename.replace("\\", "/").rstrip("/") == sole
+                for info in infos
+            ):
+                strip_prefix = sole + "/"
+
+        for info in infos:
+            rel = info.filename.replace("\\", "/")
+            if strip_prefix:
+                if rel.rstrip("/") == strip_prefix.rstrip("/"):
+                    continue
+                if rel.startswith(strip_prefix):
+                    rel = rel[len(strip_prefix):]
+            parts = [p for p in rel.split("/") if p and p != "."]
+            if not parts or any(p == ".." for p in parts):
+                continue
+            top_dir = parts[0].lower()
+            dest = target.joinpath(*parts)
+            try:
+                dest_resolved = dest.resolve(strict=False)
+                if not str(dest_resolved).startswith(str(target_resolved)):
+                    continue
+            except OSError:
+                continue
+            if top_dir in preserve and (target / parts[0]).exists():
+                continue
+            if info.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+
+
+def download_and_extract_github_release(
+    repo,
+    asset_pattern,
+    target_dir,
+    preserve_dirs=("config", "debug", "data"),
+    log_cb=None,
+    release_info=None,
+):
+    """下载并解压 GitHub 最新 Release 压缩包，升级时自动保留用户配置/日志目录。"""
+    log_cb = log_cb or (lambda _text: None)
+    info = release_info or fetch_latest_github_release(repo, asset_pattern)
+    tag = info["tag"]
+    asset_name = info["asset_name"]
+    url = info["download_url"]
+    total = int(info.get("size") or 0)
+    if not url:
+        raise RuntimeError("发布资产 {0} 缺少下载链接".format(asset_name))
+
+    log_cb("正在下载 {0} ({1}{2})".format(
+        asset_name,
+        tag,
+        ", {0:.1f} MB".format(total / 1048576.0) if total > 0 else "",
+    ))
+    headers = {"User-Agent": "Game-AFK-OneDragon"}
+    tok = _read_github_token()
+    if tok:
+        headers["Authorization"] = "Bearer " + tok
+
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="afk_rel_", suffix=".zip")
+    os.close(tmp_fd)
+    tmp_path = Path(tmp_name)
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=1800) as resp, open(tmp_path, "wb") as out_f:
+            if total <= 0:
+                try:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    total = 0
+            downloaded = 0
+            next_pct = 10
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+                downloaded += len(chunk)
+                if total > 0:
+                    pct = int(downloaded * 100 / total)
+                    if pct >= next_pct:
+                        log_cb("下载进度：{0}% ({1:.1f}/{2:.1f} MB)".format(
+                            min(100, pct), downloaded / 1048576.0, total / 1048576.0
+                        ))
+                        while next_pct <= pct:
+                            next_pct += 10
+        log_cb("正在解压到 {0} ...".format(target_dir))
+        _safe_extract_zip(tmp_path, target_dir, preserve_dirs=preserve_dirs)
+        marker = Path(target_dir) / _RELEASE_VERSION_FILE
+        marker.write_text(tag + "\n", encoding="utf-8")
+        log_cb("已安装版本 {0}".format(tag))
+        return tag
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+
+
 def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key=None):
-    """克隆 + 构建 + 打监测补丁 + 建配置链接。支持多次安装到自定义文件夹。返回 (ok, message)。"""
+    """克隆/下载预编译发行包 + 构建 + 打监测补丁 + 建配置链接。支持多次安装到自定义文件夹。返回 (ok, message)。"""
     log_cb = log_cb or (lambda text: None)
     item = supported_project(key)
     if item is None:
@@ -732,24 +1291,43 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
         log_cb("已把 {0} 写入项目注册表".format(reg_key))
     spec = _projects().get(reg_key) or item["default_spec"]
     project_dir = config.project_dir(spec)
-    has_git = (project_dir / ".git").exists()
-    has_worktree = project_dir.exists() and any(p.name != ".git" for p in project_dir.iterdir())
-    if has_git and not has_worktree:
-        log_cb("检测到上次克隆中断残留的空 .git 目录，正在清理并重新克隆")
-        shutil.rmtree(project_dir, ignore_errors=True)
-        has_git = False
-    if project_dir.exists() and not has_git and has_worktree:
-        log_cb("目录已存在且不是 git 仓库，跳过克隆：{0}".format(project_dir))
-    elif not has_git:
-        log_cb("git clone {0}".format(item["clone_url"]))
-        code = _stream(["git", "clone"] + list(item["clone_args"]) + [item["clone_url"], str(project_dir)],
-                       config.ROOT, log_cb)
-        if code != 0:
-            if spec_added:
-                _rollback_spec(reg_key)
-            return False, "git clone 失败（退出码 {0}）".format(code)
+
+    if item.get("install_type") == "github_release":
+        exe_rel = spec.get("exe") or ""
+        exe_path = (project_dir / exe_rel) if exe_rel else None
+        if exe_path is not None and exe_path.is_file():
+            log_cb("检测到已有可执行文件，跳过下载：{0}".format(exe_path))
+        else:
+            try:
+                download_and_extract_github_release(
+                    item.get("repo") or spec.get("repo"),
+                    item.get("release_asset_pattern") or spec.get("release_asset_pattern") or r".*\.zip$",
+                    project_dir,
+                    log_cb=log_cb,
+                )
+            except Exception as exc:
+                if spec_added:
+                    _rollback_spec(reg_key)
+                return False, "下载或解压失败：{0}".format(exc)
     else:
-        log_cb("源码已存在，跳过克隆")
+        has_git = (project_dir / ".git").exists()
+        has_worktree = project_dir.exists() and any(p.name != ".git" for p in project_dir.iterdir())
+        if has_git and not has_worktree:
+            log_cb("检测到上次克隆中断残留的空 .git 目录，正在清理并重新克隆")
+            shutil.rmtree(project_dir, ignore_errors=True)
+            has_git = False
+        if project_dir.exists() and not has_git and has_worktree:
+            log_cb("目录已存在且不是 git 仓库，跳过克隆：{0}".format(project_dir))
+        elif not has_git:
+            log_cb("git clone {0}".format(item["clone_url"]))
+            code = _stream(["git", "clone"] + list(item["clone_args"]) + [item["clone_url"], str(project_dir)],
+                           config.ROOT, log_cb)
+            if code != 0:
+                if spec_added:
+                    _rollback_spec(reg_key)
+                return False, "git clone 失败（退出码 {0}）".format(code)
+        else:
+            log_cb("源码已存在，跳过克隆")
 
     script = item.get("build_script")
     if script:

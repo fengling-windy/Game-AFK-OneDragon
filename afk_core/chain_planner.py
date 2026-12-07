@@ -162,10 +162,20 @@ def merge_parallel_blocks(steps, blocks, warn=None):
     return result
 
 
-def normalize_chain_tasks(settings, registry):
-    """读 settings.chain.tasks，丢掉项目不存在的条目；没写（或为空）返回 []。"""
+def normalize_chain_tasks(settings, registry, profile_id=None):
+    """读 settings.chain.profiles[profile_id].tasks（或回退到 chain.tasks），丢掉项目不存在的条目。"""
     chain = (settings or {}).get("chain") or {}
-    raw = chain.get("tasks")
+    raw = None
+    profiles = chain.get("profiles")
+    if isinstance(profiles, dict) and profiles:
+        pid = str(profile_id or "").strip() or str(chain.get("active_profile") or "").strip()
+        if pid not in profiles:
+            pid = "default" if "default" in profiles else next(iter(profiles))
+        entry = profiles.get(pid)
+        if isinstance(entry, dict) and isinstance(entry.get("tasks"), list):
+            raw = entry.get("tasks")
+    if raw is None:
+        raw = chain.get("tasks")
     if not isinstance(raw, list):
         return []
     projects = (registry or {}).get("projects", {}) or {}

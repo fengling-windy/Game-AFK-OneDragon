@@ -192,6 +192,68 @@ class Updater:
             self._emit(key, "baah deps install failed: {0}".format(out[-400:]), level="warn")
         return code == 0, out
 
+    def _update_github_release(self, key, spec, project, result):
+        from . import project_ops
+
+        repo = str(spec.get("repo") or "").strip()
+        pattern = str(spec.get("release_asset_pattern") or r".*\.zip$")
+        if not repo:
+            result["steps"].append("no repo configured, skipped")
+            return result
+        self._emit(key, "pre-run update: checking latest release for {0}".format(key))
+        current = project_ops.read_release_version(project)
+        try:
+            rel = project_ops.fetch_latest_github_release(repo, pattern, timeout=30)
+        except Exception as exc:
+            result["ok"] = False
+            result["error"] = "检查 GitHub Release 失败：{0}".format(exc)
+            self._emit(key, result["error"], level="error")
+            return result
+        latest = str(rel.get("tag") or "").strip()
+        if current and latest and current.lstrip("vV") == latest.lstrip("vV"):
+            self._emit(key, "already up to date ({0})".format(current))
+            return result
+
+        # 避免在进程占用 DLL/EXE 时覆盖导致半残
+        exe_name = Path(str(spec.get("exe") or "")).name.lower()
+        if exe_name:
+            try:
+                import psutil
+
+                for proc in psutil.process_iter(["name", "exe"]):
+                    if (proc.info.get("name") or "").lower() != exe_name:
+                        continue
+                    try:
+                        p_exe = Path(proc.info.get("exe") or "").resolve()
+                        if p_exe.parent == project.resolve():
+                            result["ok"] = False
+                            result["error"] = "{0} 正在运行，请先关闭后再更新".format(exe_name)
+                            self._emit(key, result["error"], level="error")
+                            return result
+                    except (OSError, psutil.Error):
+                        continue
+            except Exception:
+                pass
+
+        self._emit(key, "updating {0}: {1} -> {2}".format(key, current or "unknown", latest))
+        try:
+            project_ops.download_and_extract_github_release(
+                repo,
+                pattern,
+                project,
+                log_cb=lambda line: self._emit(key, line),
+                release_info=rel,
+            )
+        except Exception as exc:
+            result["ok"] = False
+            result["error"] = "下载或解压更新失败：{0}".format(exc)
+            self._emit(key, result["error"], level="error")
+            return result
+        result["updated"] = True
+        result["steps"].append("release: {0} -> {1}".format(current or "none", latest))
+        self._emit(key, "updated to {0}".format(latest))
+        return result
+
     def update_project(self, key, spec=None):
         spec = spec or (config.registry().get("projects", {}) or {}).get(key, {})
         project = config.project_dir(spec)
@@ -201,6 +263,8 @@ class Updater:
             result["ok"] = False
             result["error"] = "项目目录不存在"
             return result
+        if spec.get("install_type") == "github_release":
+            return self._update_github_release(key, spec, project, result)
         if not (project / ".git").exists():
             result["steps"].append("not a git repo, skipped")
             return result

@@ -103,6 +103,8 @@ class ProcessCleaner:
             return
         try:
             parent = psutil.Process(process.pid)
+            if not parent.is_running():
+                return
             children = parent.children(recursive=True)
             for child in children:
                 try:

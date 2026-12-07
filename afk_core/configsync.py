@@ -445,4 +445,9 @@ def import_release_config(key, spec):
             if (src / name).exists():
                 shutil.copytree(src / name, store / rel, dirs_exist_ok=True)
                 results.append(name + " -> " + rel)
+    elif key == "MAA":
+        src = source_root / "MAA" / "config"
+        if src.is_dir():
+            shutil.copytree(src, store / "config", dirs_exist_ok=True)
+            results.append("config/")
     return results

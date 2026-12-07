@@ -14,7 +14,6 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
@@ -79,21 +78,21 @@ class _StageArrow(QWidget):
         painter.drawPath(poly)
 
 class _StageProgressBar(QWidget):
-    """按任务节点分段的红绿进度条：正常/完成为绿色，出错/卡死为红色，运行中带动态加载脉冲。"""
+    """按任务节点分段的红绿进度条：正常/完成为绿色，出错/卡死为红色，运行中带单向流光能量波。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("stageProgress")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._nodes = []  # [(title, state), ...]  state in ok/error/running/hang/stopped/pending
-        self._phase = 0.55
+        self._phase = 0.42
         self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(40)
+        self._anim_timer.setInterval(33)
         self._anim_timer.timeout.connect(self._advance_anim)
         self.refresh_scale()
 
     def refresh_scale(self):
-        self.setFixedHeight(scaled_px(6, minimum=5))
+        self.setFixedHeight(scaled_px(7, minimum=6))
         self.update()
 
     def _has_active_node(self):
@@ -108,7 +107,7 @@ class _StageProgressBar(QWidget):
                 self._anim_timer.stop()
 
     def _advance_anim(self):
-        self._phase = (self._phase + 0.025) % 1.0
+        self._phase = (self._phase + 0.017) % 1.0
         self.update()
 
     def showEvent(self, ev):
@@ -129,6 +128,26 @@ class _StageProgressBar(QWidget):
         self._sync_anim()
         self.update()
 
+    def _draw_solid_capsule(self, painter, rect, radius, base, is_dark):
+        grad = QLinearGradient(rect.left(), 0.0, rect.right(), 0.0)
+        left_col = QColor(base).darker(108 if is_dark else 104)
+        right_col = QColor(base).lighter(108 if is_dark else 112)
+        grad.setColorAt(0.0, left_col)
+        grad.setColorAt(1.0, right_col)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(grad)
+        painter.drawRoundedRect(rect, radius, radius)
+
+        # 顶部 1.5px 微高光带，增加立体质感
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, radius, radius)
+        painter.save()
+        painter.setClipPath(clip)
+        sheen = QColor(255, 255, 255, 38 if is_dark else 52)
+        painter.setBrush(sheen)
+        painter.drawRect(QRectF(rect.left(), rect.top(), rect.width(), max(1.2, rect.height() * 0.28)))
+        painter.restore()
+
     def paintEvent(self, ev):
         count = len(self._nodes)
         if count <= 0:
@@ -141,58 +160,90 @@ class _StageProgressBar(QWidget):
         tok = themes.resolve(theme)
         green = QColor(themes.status_color(theme, "success"))
         red = QColor(themes.status_color(theme, "failed"))
-        track = QColor(255, 255, 255, 24) if is_dark else QColor(15, 23, 42, 26)
+        green_hi = QColor("#6ee7b7") if is_dark else QColor("#34d399")
+        red_hi = QColor("#fca5a5") if is_dark else QColor("#f87171")
+        track = QColor(255, 255, 255, 24) if is_dark else QColor(15, 23, 42, 24)
         stopped_col = QColor(tok["text_disabled"])
-        stopped_col.setAlpha(155 if is_dark else 165)
+        stopped_col.setAlpha(150 if is_dark else 160)
 
         w = float(self.width())
         h = float(self.height())
-        gap = float(scaled_px(4, minimum=3)) if count > 1 else 0.0
+        gap = float(scaled_px(5, minimum=4)) if count > 1 else 0.0
         total_gap = gap * (count - 1)
-        seg_w = max(4.0, (w - total_gap) / count)
+        seg_w = max(6.0, (w - total_gap) / count)
         radius = min(h * 0.5, seg_w * 0.5)
 
-        painter.setPen(Qt.NoPen)
         for idx, (_, state) in enumerate(self._nodes):
             x = idx * (seg_w + gap)
             rect = QRectF(x, 0.0, seg_w, h)
             if state == "ok":
-                painter.setBrush(green)
-                painter.drawRoundedRect(rect, radius, radius)
+                self._draw_solid_capsule(painter, rect, radius, green, is_dark)
             elif state == "error":
-                painter.setBrush(red)
-                painter.drawRoundedRect(rect, radius, radius)
+                self._draw_solid_capsule(painter, rect, radius, red, is_dark)
             elif state in ("running", "hang"):
                 base = red if state == "hang" else green
-                # 先铺低透明度底轨，再叠加呼吸/流动高亮，明确传达“正在加载该节点”
-                soft = QColor(base)
-                soft.setAlpha(72 if is_dark else 64)
-                painter.setBrush(soft)
-                painter.drawRoundedRect(rect, radius, radius)
+                hi = red_hi if state == "hang" else green_hi
 
+                # 1) 呼吸底槽 + 精致描边：始终清楚标明当前活跃节点
+                breath = 0.5 + 0.5 * math.sin(self._phase * math.tau)
+                bed = QColor(base)
+                bed.setAlpha(int((54 if is_dark else 42) + 22 * breath))
+                border = QColor(base)
+                border.setAlpha(int((115 if is_dark else 95) + 45 * breath))
+                painter.setPen(QPen(border, 0.9))
+                painter.setBrush(bed)
+                painter.drawRoundedRect(rect.adjusted(0.45, 0.45, -0.45, -0.45), radius, radius)
+
+                # 2) 单向丝滑流光能量波（缓入缓出持续向右滑过，无往返生硬感）
                 clip = QPainterPath()
                 clip.addRoundedRect(rect, radius, radius)
                 painter.save()
                 painter.setClipPath(clip)
+                painter.setPen(Qt.NoPen)
 
-                # 动态填充进度 + 柔和亮边，无蓝色残留
-                pulse = 0.5 + 0.5 * math.sin(self._phase * math.tau)
-                fill_ratio = 0.42 + 0.46 * (0.5 - 0.5 * math.cos(self._phase * math.pi))
-                fill_w = max(h, seg_w * fill_ratio)
-                grad = QLinearGradient(x, 0.0, x + fill_w, 0.0)
-                c_start = QColor(base)
-                c_start.setAlpha(int(185 + 45 * pulse))
-                c_end = QColor(base)
-                c_end.setAlpha(255)
-                grad.setColorAt(0.0, c_start)
-                grad.setColorAt(1.0, c_end)
-                painter.setBrush(grad)
-                painter.drawRoundedRect(QRectF(x, 0.0, fill_w, h), radius, radius)
+                t = self._phase
+                # 平滑缓动：中段流畅推进，进出端自然柔和
+                eased = t * t * (3.0 - 2.0 * t)
+                wave_w = max(h * 2.6, seg_w * 0.62)
+                center_x = x - wave_w * 0.45 + (seg_w + wave_w * 0.9) * eased
+                left_x = center_x - wave_w * 0.5
+                right_x = center_x + wave_w * 0.5
+
+                wave = QLinearGradient(left_x, 0.0, right_x, 0.0)
+                c0 = QColor(base)
+                c0.setAlpha(0)
+                c1 = QColor(base)
+                c1.setAlpha(190 if is_dark else 205)
+                c2 = QColor(hi)
+                c2.setAlpha(255)
+                c3 = QColor(base)
+                c3.setAlpha(215 if is_dark else 225)
+                c4 = QColor(base)
+                c4.setAlpha(0)
+                wave.setColorAt(0.0, c0)
+                wave.setColorAt(0.28, c1)
+                wave.setColorAt(0.62, c2)
+                wave.setColorAt(0.84, c3)
+                wave.setColorAt(1.0, c4)
+                painter.setBrush(wave)
+                painter.drawRoundedRect(QRectF(left_x, 0.0, wave_w, h), radius, radius)
+
+                # 3) 前沿高光核，强化前进方向感
+                core_w = max(h * 1.1, wave_w * 0.22)
+                core_x = center_x + wave_w * 0.08 - core_w * 0.5
+                core = QLinearGradient(core_x, 0.0, core_x + core_w, 0.0)
+                core.setColorAt(0.0, QColor(255, 255, 255, 0))
+                core.setColorAt(0.55, QColor(255, 255, 255, 160 if is_dark else 175))
+                core.setColorAt(1.0, QColor(255, 255, 255, 0))
+                painter.setBrush(core)
+                painter.drawRoundedRect(QRectF(core_x, 0.0, core_w, h), radius, radius)
                 painter.restore()
             elif state == "stopped":
+                painter.setPen(Qt.NoPen)
                 painter.setBrush(stopped_col)
                 painter.drawRoundedRect(rect, radius, radius)
             else:
+                painter.setPen(Qt.NoPen)
                 painter.setBrush(track)
                 painter.drawRoundedRect(rect, radius, radius)
 
@@ -363,9 +414,7 @@ class RunStageWidget(QWidget):
         self._outer = outer
 
         self.prev_card = _SideCard("上一个任务", "今天还没有完成的任务")
-        self._prev_opacity = QGraphicsOpacityEffect(self.prev_card)
-        self._prev_opacity.setOpacity(1.0)
-        self.prev_card.setGraphicsEffect(self._prev_opacity)
+        self.prev_card.setProperty("dimmed", "false")
         self.arrow_left = _StageArrow(self)
 
         self.hero = HoverGlowCard()
@@ -407,9 +456,7 @@ class RunStageWidget(QWidget):
 
         self.arrow_right = _StageArrow(self)
         self.next_card = _SideCard("下一个任务", "队列暂无待办任务")
-        self._next_opacity = QGraphicsOpacityEffect(self.next_card)
-        self._next_opacity.setOpacity(1.0)
-        self.next_card.setGraphicsEffect(self._next_opacity)
+        self.next_card.setProperty("dimmed", "false")
         self.order_btn = AnimatedButton("调整顺序", variant="mini")
         self.order_btn.clicked.connect(self.open_order_requested.emit)
         self.next_card.footer.addWidget(self.order_btn)
@@ -566,9 +613,12 @@ class RunStageWidget(QWidget):
             row.gui_btn.setVisible(bool(self._can_gui(key)))
             row.tick_elapsed()
         busy = bool(running)
-        side_alpha = 0.75 if busy else 1.0
-        self._prev_opacity.setOpacity(side_alpha)
-        self._next_opacity.setOpacity(side_alpha)
+        dim_val = "true" if busy else "false"
+        for side_card in (self.prev_card, self.next_card):
+            if side_card.property("dimmed") != dim_val:
+                side_card.setProperty("dimmed", dim_val)
+                side_card.style().unpolish(side_card)
+                side_card.style().polish(side_card)
         active_val = "true" if busy else "false"
         if self.hero.property("active") != active_val:
             self.hero.setProperty("active", active_val)

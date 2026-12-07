@@ -394,6 +394,7 @@ def fade_in_widget(widget, duration=210, delay=0):
         if getattr(widget, "_afk_fade_anim", None) is anim:
             widget._afk_fade_anim = None
             widget.setGraphicsEffect(None)
+            widget.update()
         anim.stop()
         anim.deleteLater()
 

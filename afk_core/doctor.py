@@ -359,7 +359,7 @@ def run_project_checks(key, spec=None):
             "detail": "已提权" if elevated else "未提权：该项目需要管理员权限（请用 Game-AFK-OneDragon-Admin.bat 启动）",
         })
 
-    needed = ["git"]
+    needed = [] if spec.get("install_type") == "github_release" else ["git"]
     if launch_type == "python" or key == "MaaEnd":
         needed.append("uv")
     if key == "MaaEnd":
@@ -453,6 +453,48 @@ def run_project_checks(key, spec=None):
             "status": "ok" if (main_py.is_file() and cfg_py.is_file()) else "fail",
             "detail": "main.py={0} src/config.py={1}".format(main_py.is_file(), cfg_py.is_file()),
         })
+    if key == "MAA" or str(spec.get("template") or "") == "MAA":
+        gui_new = project_dir / "config" / "gui.new.json"
+        gui_old = project_dir / "config" / "gui.json"
+        if gui_new.is_file():
+            try:
+                import json as _json
+
+                mdata = _json.loads(gui_new.read_text(encoding="utf-8-sig"))
+                cur_name = str(spec.get("config_name") or mdata.get("Current") or "Default")
+                cfgs = mdata.get("Configurations") or {}
+                entry = cfgs.get(cur_name) or cfgs.get(mdata.get("Current") or "Default") or {}
+                gui_sec = (entry.get("Gui") or {}) if isinstance(entry, dict) else {}
+                startup = gui_sec.get("StartUpSettings") or {}
+                run_directly = bool(startup.get("RunDirectly", False))
+                post_actions = str(gui_sec.get("PostActions") or "")
+                results.append({
+                    "group": "project", "name": key + ":autorun",
+                    "status": "ok" if run_directly else "warn",
+                    "detail": (
+                        "配置「{0}」已开启启动后直接运行".format(cur_name)
+                        if run_directly
+                        else "配置「{0}」未开启「启动后直接运行」(StartUpSettings.RunDirectly)，请在 MAA 设置→启动设置中勾选".format(cur_name)
+                    ),
+                })
+                has_exit = "ExitSelf" in post_actions or bool(spec.get("stop_on_finish", False))
+                results.append({
+                    "group": "project", "name": key + ":post_actions",
+                    "status": "ok" if has_exit else "warn",
+                    "detail": "PostActions={0} (stop_on_finish={1})".format(post_actions or "None", bool(spec.get("stop_on_finish", False))),
+                })
+            except Exception as exc:
+                results.append({
+                    "group": "project", "name": key + ":gui_config",
+                    "status": "warn",
+                    "detail": "读取 gui.new.json 失败：{0}".format(exc),
+                })
+        else:
+            results.append({
+                "group": "project", "name": key + ":gui_config",
+                "status": "warn",
+                "detail": "尚未生成 config/gui.new.json（请先点击「打开界面」完成首次配置）" if not gui_old.is_file() else "检测到旧版 gui.json，建议打开一次 MAA 界面迁移配置",
+            })
     if spec.get("manage_emulator"):
         emu_cfg = ((config.settings().get("pre_run") or {}).get("emulator") or {})
         device_exe = Path(str(emu_cfg.get("device_exe", "")))
