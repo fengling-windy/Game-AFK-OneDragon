@@ -15,7 +15,6 @@
 
 import logging
 import math
-import re
 import time
 from pathlib import Path
 
@@ -51,13 +50,11 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLayout,
     QPushButton,
     QSizePolicy,
     QTabBar,
     QTabWidget,
     QWidget,
-    QWidgetItem,
 )
 
 from gui import themes

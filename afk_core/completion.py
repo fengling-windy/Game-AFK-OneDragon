@@ -50,20 +50,20 @@ def mark_task_success(task_id, when=None):
     key = str(task_id or "").strip()
     if not key:
         return None
-    today = _today()
     ts = float(when if when is not None else time.time())
+    day = _date_for(ts)
     try:
         path = daily_tasks_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with _LOCK:
             data = _load_daily_tasks_raw()
-            if not data or str(data.get("date") or "") != today:
+            if not data or str(data.get("date") or "") != day:
                 tasks = {}
             else:
                 raw_tasks = data.get("tasks")
                 tasks = dict(raw_tasks) if isinstance(raw_tasks, dict) else {}
             tasks[key] = {"ts": ts}
-            payload = {"date": today, "tasks": tasks}
+            payload = {"date": day, "tasks": tasks}
             config.write_text_atomic(
                 path, json.dumps(payload, ensure_ascii=False, indent=2)
             )
@@ -86,17 +86,21 @@ def completed_tasks_today():
     return set()
 
 
+def _date_for(ts=None, local=True):
+    tm = time.localtime(ts) if local else time.gmtime(ts)
+    return time.strftime("%Y-%m-%d", tm)
+
+
 def _today(local=True):
-    if local:
-        return time.strftime("%Y-%m-%d", time.localtime())
-    return time.strftime("%Y-%m-%d", time.gmtime())
+    return _date_for(None, local=local)
 
 
 def mark_chain_success(projects=None, when=None):
     """记录「今天成功完成了一轮链」。由 Supervisor 在链成功结束时调用。"""
+    ts = float(when if when is not None else time.time())
     payload = {
-        "date": _today(),
-        "ts": float(when if when is not None else time.time()),
+        "date": _date_for(ts),
+        "ts": ts,
         "projects": sorted(str(p) for p in (projects or [])),
     }
     try:

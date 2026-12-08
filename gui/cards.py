@@ -3,7 +3,7 @@
 从 gui/main.py 拆出来，免得 run_order_page 反过来 import main 造成循环依赖。
 """
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -28,7 +28,6 @@ from gui.modern import (
     HoverGlowCard,
     current_theme,
     scaled_px,
-    set_label_color,
 )
 
 STATUS_TEXT = {

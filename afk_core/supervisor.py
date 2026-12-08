@@ -1,4 +1,3 @@
-import codecs
 import copy
 import json
 import logging
@@ -7,13 +6,11 @@ import queue
 import subprocess
 import threading
 import time
-import uuid
 from pathlib import Path
 
 import psutil
 
 from . import config, configsync, monitor, notify, report, scripts
-from .ansi import strip_ansi
 from .numval import as_float, as_int
 from .listval import as_str_groups, as_str_list
 from .proc import host_env, popen as proc_popen, run as proc_run

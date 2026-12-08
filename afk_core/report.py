@@ -82,7 +82,8 @@ def take_screenshot(target: Path):
         import mss
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        with mss.mss() as sct:
+        mss_cls = getattr(mss, "MSS", None) or mss.mss
+        with mss_cls() as sct:
             monitor = sct.monitors[0]
             shot = sct.grab(monitor)
             mss.tools.to_png(shot.rgb, shot.size, output=str(target))

@@ -408,9 +408,7 @@ class RepairEngine:
         # 正常运行时优先采用注册表 spec["path"]（支持多实例/自定义目录）；
         # 仅在测试显式注入 patcher_root 或注册表无记录时回退到补丁定义的相对路径。
         patch_spec = (getattr(module, "PATCHES", {}) or {}).get(project) or {}
-        if self.patcher_root is not None and patch_spec.get("path"):
-            project_dir = self._patch_root() / patch_spec["path"]
-        elif project_dir is None and patch_spec.get("path"):
+        if (self.patcher_root is not None or project_dir is None) and patch_spec.get("path"):
             project_dir = self._patch_root() / patch_spec["path"]
         if project_dir is None or not Path(project_dir).exists():
             return False, "找不到项目目录：{0}".format(project_dir)

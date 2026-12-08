@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
-    QPushButton,
     QSpinBox,
     QSplitter,
     QVBoxLayout,
@@ -670,18 +669,17 @@ class ScriptsPage(QWidget):
         box.setWindowTitle("删除脚本")
         box.setIcon(QMessageBox.Warning)
         box.setText("确定删除本地脚本「{0}」吗？".format(script["name"]))
-        btn_reg = None
         btn_file = None
         if in_scripts_dir and is_registered:
             box.setInformativeText("该脚本位于 scripts/ 目录，可选择仅移除登记或同时删除脚本文件。")
-            btn_reg = box.addButton("仅从列表移除", QMessageBox.AcceptRole)
+            box.addButton("仅从列表移除", QMessageBox.AcceptRole)
             btn_file = box.addButton("同时删除文件", QMessageBox.DestructiveRole)
         elif in_scripts_dir and not is_registered:
             box.setInformativeText("该脚本由 scripts/ 目录自动扫描发现，删除将移除该文件。")
             btn_file = box.addButton("删除脚本文件", QMessageBox.DestructiveRole)
         else:
             box.setInformativeText("外部路径脚本仅从列表移除，不会删除磁盘上的原始文件。")
-            btn_reg = box.addButton("从列表移除", QMessageBox.AcceptRole)
+            box.addButton("从列表移除", QMessageBox.AcceptRole)
         btn_cancel = box.addButton("取消", QMessageBox.RejectRole)
         box.setDefaultButton(btn_cancel)
         box.exec()

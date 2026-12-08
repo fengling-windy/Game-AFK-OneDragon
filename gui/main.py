@@ -29,12 +29,11 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--cli":
 
     sys.exit(_afk_cli.main(sys.argv[2:]))
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTime, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
-    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -42,10 +41,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QSplitter,
     QStackedWidget,
     QSystemTrayIcon,
-    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -55,13 +52,12 @@ from afk_core.events import EventBus
 from afk_core.idle import IdleWatcher
 from afk_core.repair import RepairEngine
 from afk_core.scheduler import Scheduler
-from afk_core.supervisor import Supervisor, normalize_chain_tasks
+from afk_core.supervisor import Supervisor
 
 from gui.modern import (
     AnimatedButton,
     AnimatedPill,
     CardBackground,
-    ElidedLabel,
     add_shadow,
     apply_theme,
     current_theme,
@@ -79,24 +75,19 @@ from gui.idle_prompt import (
     decide_on_timeout,
 )
 from gui.cards import (
-    BUSY_STATUSES,
-    CARDS_MIN_HEIGHT,
-    STATUS_DETAIL_FALLBACK,
     STATUS_TEXT,
-    CardsScrollArea,
-    ProjectCard,
     _theme_status_colors,
 )
 from gui.advanced_panel import AdvancedPanel
 from gui.live_log_columns import CORE_KEY, CORE_TITLE, MultiColumnLogBoard
 from gui.nav_rail import NavRail
-from gui.project_status_page import ProjectConfigPage, ProjectStatusPage
+from gui.project_status_page import ProjectConfigPage
 from gui.run_order_page import RunOrderPage
 from gui.run_stage import RunStageWidget
 from gui.scripts_page import ScriptsPage
 from gui.settings_page import SettingsPage
 from gui.widget import DesktopWidget
-from gui import icons, themes
+from gui import themes
 
 # 深色主题的状态色（兼容旧引用；真正用的时候请用 _theme_status_colors()，
 # 它会跟着当前主题走）。

@@ -470,10 +470,15 @@ def count_installed_copies(template_key, registry=None):
 
 
 _INVALID_FOLDER_CHARS = set('<>:"/\\|?*')
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {"COM{0}".format(i) for i in range(1, 10)}
+    | {"LPT{0}".format(i) for i in range(1, 10)}
+)
 
 
 def validate_folder_name(name):
-    """校验用户自定义项目文件夹名称（单个目录名，不含路径分隔符与非法字符）。"""
+    """校验用户自定义项目文件夹名称（单个目录名，不含路径分隔符、非法字符与 Windows 保留设备名）。"""
     text = str(name or "").strip()
     if not text:
         return False, "", "文件夹名称不能为空"
@@ -483,6 +488,9 @@ def validate_folder_name(name):
         return False, "", '不能包含 / \\ : * ? " < > | 等非法字符'
     if text.endswith("."):
         return False, "", "文件夹名称不能以点号结尾"
+    base = text.split(".", 1)[0].rstrip(" ").upper()
+    if base in _WIN_RESERVED_NAMES:
+        return False, "", "不能使用 Windows 保留设备名：{0}".format(base)
     return True, text, ""
 
 

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import config, listval, project_ops, scripts
+from afk_core import config, project_ops, scripts
 from gui import icons, themes
 from gui.cards import CARDS_MIN_HEIGHT, CardsScrollArea, ProjectCard
 from gui.scripts_page import SCRIPT_FILE_FILTER, ScriptMetaDialog

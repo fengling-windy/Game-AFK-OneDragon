@@ -180,8 +180,8 @@ class IdleWatcher:
                         "message": "idle trigger callback failed: {0}".format(self.last_error),
                     }
                 )
-            except Exception as exc:
-                log.warning("idle failure emit failed: %s", exc)
+            except Exception as emit_exc:
+                log.warning("idle failure emit failed: %s", emit_exc)
 
     def _note_skip(self, reason):
         """记录「本次空闲被跳过」的原因，并写入事件流（同一原因只记一次，避免刷屏）。"""

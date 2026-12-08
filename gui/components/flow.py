@@ -5,10 +5,7 @@ import math
 import time
 
 from PySide6.QtCore import (
-    QEasingCurve,
-    QPoint,
     QPointF,
-    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
@@ -20,7 +17,7 @@ from PySide6.QtWidgets import QLayout, QSizePolicy, QWidget, QWidgetItem
 
 from gui import themes
 from gui.spring import spring_step
-from gui.style.qss import accent_color, current_theme, links_color
+from gui.style.qss import accent_color, current_theme
 
 
 def _mix(a, b, t):
