@@ -12,7 +12,7 @@ from pathlib import Path
 
 import psutil
 
-from . import config, configsync, monitor, notify, report
+from . import config, configsync, monitor, notify, report, scripts
 from .ansi import strip_ansi
 from .numval import as_float, as_int
 from .listval import as_str_groups, as_str_list
@@ -108,6 +108,12 @@ class Supervisor:
         """
         entry = task_entry or self._task_entry_for(task_id)
         base_key = entry["project"] if entry else task_id
+        if scripts.is_script_project(base_key):
+            extra_args = str(entry.get("config") or "").strip() if entry else ""
+            spec = scripts.resolve_script_spec(base_key, extra_args=extra_args)
+            if spec is not None:
+                spec["_base_project"] = base_key
+            return base_key, spec
         base_spec = self._projects().get(base_key)
         if base_spec is None:
             return base_key, None
@@ -373,6 +379,13 @@ class Supervisor:
             }
 
     def _build_command(self, key, spec):
+        if spec.get("launch_type") == "script":
+            script_info = spec.get("_script") or scripts.get_script(spec.get("script_id") or key) or {
+                "path": spec.get("script_path") or spec.get("path") or "",
+                "args": spec.get("script_args") or "",
+                "workdir": spec.get("script_workdir") or "",
+            }
+            return scripts.build_script_command(script_info, extra_args=spec.get("script_extra_args") or "")
         project = config.project_dir(spec)
         fmt = dict(spec)
         fmt.setdefault("instance", spec.get("instance", ""))
@@ -631,24 +644,37 @@ class Supervisor:
             run = ProjectRun(key, spec, attempt)
             self.runs[key] = run
 
-        try:
-            configsync.ensure_links(base_key, spec)
-            sync_results = configsync.sync_in(base_key, spec)
-        except Exception as exc:
-            # 配置同步（建 junction / 拷配置）会碰项目目录。项目目录不存在、
-            # 盘没插、路径写错时这里会抛 FileNotFoundError——原来是裸调用，
-            # 异常直接把 afk-start-<key> 线程打死：没有事件、没有日志、卡片永远
-            # 停在「等待 / 等待启动」，用户点「启动」后界面毫无反应，也看不到
-            # 任何原因（只能在 stderr 里看到 traceback）。这里转成一次失败的
-            # run + 明确错误信息，卡片会显示「已失败」并带上原因。
-            run.status = "failed"
-            run.exit_code = -4
-            run.finished_at = time.time()
-            run.last_message = "配置同步失败：{0}".format(exc)
-            run.finished_event.set()
-            self._emit(key, "error", run.last_message, level="error")
-            self._persist()
-            return run
+        if spec.get("launch_type") == "script":
+            script_file = scripts.resolve_script_path(spec.get("script_path") or spec.get("path") or "")
+            if not script_file.is_file():
+                run.status = "failed"
+                run.exit_code = -4
+                run.finished_at = time.time()
+                run.last_message = "自定义脚本文件不存在：{0}".format(script_file)
+                run.finished_event.set()
+                self._emit(key, "error", run.last_message, level="error")
+                self._persist()
+                return run
+            sync_results = []
+        else:
+            try:
+                configsync.ensure_links(base_key, spec)
+                sync_results = configsync.sync_in(base_key, spec)
+            except Exception as exc:
+                # 配置同步（建 junction / 拷配置）会碰项目目录。项目目录不存在、
+                # 盘没插、路径写错时这里会抛 FileNotFoundError——原来是裸调用，
+                # 异常直接把 afk-start-<key> 线程打死：没有事件、没有日志、卡片永远
+                # 停在「等待 / 等待启动」，用户点「启动」后界面毫无反应，也看不到
+                # 任何原因（只能在 stderr 里看到 traceback）。这里转成一次失败的
+                # run + 明确错误信息，卡片会显示「已失败」并带上原因。
+                run.status = "failed"
+                run.exit_code = -4
+                run.finished_at = time.time()
+                run.last_message = "配置同步失败：{0}".format(exc)
+                run.finished_event.set()
+                self._emit(key, "error", run.last_message, level="error")
+                self._persist()
+                return run
         if sync_results:
             self._emit(key, "config", "; ".join(sync_results))
 
@@ -656,7 +682,7 @@ class Supervisor:
             run.status = "failed"
             run.exit_code = -2
             run.finished_at = time.time()
-            run.last_message = "需要管理员权限：请使用 Game-AFK-OneDragon-Admin.bat 以管理员身份启动"
+            run.last_message = "需要管理员权限：请使用 Game-AFK-OneDragon-Admin.exe 或 Game-AFK-OneDragon-Admin.bat 以管理员身份启动"
             run.finished_event.set()
             self._emit(key, "error", run.last_message, level="error")
             self._persist()

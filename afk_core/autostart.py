@@ -44,6 +44,8 @@ def build_command(mode=MODE_TRAY, extra_args=("--tray",)):
     if exe.is_file() and mode == MODE_TRAY:
         parts = [str(exe)]
     else:
+        # 管理员开机自启继续走 tools\launch_admin.vbs（ShellExecute "runas"）：
+        # Windows 登录加载 HKCU\...\Run 时会静默跳过带 requireAdministrator 清单的 exe。
         vbs = _root() / "tools" / _LAUNCHERS[mode]
         parts = ["wscript.exe", str(vbs)]
     parts.extend(args)
@@ -110,7 +112,8 @@ def status():
     """当前自启状态，供 GUI / CLI / 环境自检显示。"""
     command = current()
     mode = MODE_TRAY
-    if command and "launch_admin.vbs" in command.lower():
+    low = (command or "").lower()
+    if low and ("launch_admin.vbs" in low or "game-afk-onedragon-admin.exe" in low):
         mode = MODE_ADMIN
     return {
         "supported": supported(),

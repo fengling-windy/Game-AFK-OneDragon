@@ -19,7 +19,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from . import config, listval
+from . import config, listval, scripts
 from .proc import host_env
 
 log = logging.getLogger("afk.project_ops")
@@ -436,6 +436,11 @@ def project_nav_name(key, spec=None):
     custom = str(spec.get("nav_name") or "").strip()
     if custom:
         return custom
+    if scripts.is_script_project(key):
+        entry = scripts.get_script(key)
+        if entry and entry.get("name"):
+            return str(entry["name"])
+        return scripts.script_id_from_key(key)
     display = str(spec.get("display_name") or key).strip()
     return display.split("（")[0].strip() or str(key)
 
@@ -617,7 +622,15 @@ def discover_project_configs(key, spec=None):
 
 # -- 任务清单与多运行顺序配置（chain.profiles / chain.tasks） -----------------
 DEFAULT_CHAIN_PROFILE_ID = "default"
-DEFAULT_CHAIN_PROFILE_NAME = "默认顺序"
+DEFAULT_CHAIN_PROFILE_NAME = "默认"
+
+
+def _is_valid_task_project(project_key, projects):
+    if project_key in (projects or {}):
+        return True
+    if scripts.is_script_project(project_key):
+        return scripts.script_exists(project_key)
+    return False
 
 
 def _task_id_for(project, existing_ids):
@@ -638,7 +651,7 @@ def _clean_task_list(raw, projects):
         if not isinstance(item, dict):
             continue
         project = str(item.get("project") or "")
-        if project not in projects:
+        if not _is_valid_task_project(project, projects):
             continue
         tid = str(item.get("id") or "") or _task_id_for(project, seen)
         if tid in seen:
@@ -703,6 +716,8 @@ def load_chain_profiles(settings=None, registry=None):
             name = str(entry.get("name") or "").strip() or (
                 DEFAULT_CHAIN_PROFILE_NAME if pid == DEFAULT_CHAIN_PROFILE_ID else pid
             )
+            if pid == DEFAULT_CHAIN_PROFILE_ID and name == "默认顺序":
+                name = DEFAULT_CHAIN_PROFILE_NAME
             if isinstance(entry.get("tasks"), list):
                 tasks = _clean_task_list(entry.get("tasks"), projects)
             else:

@@ -97,10 +97,10 @@ def create_shortcuts(icon_path):
     desktop = os.path.join(os.environ.get("USERPROFILE", ""), "Desktop")
     lines = [
         "$ws = New-Object -ComObject WScript.Shell",
-        "function New-AfkShortcut([string]$path, [string]$arguments, [string]$desc, [string]$icon) {",
+        "function New-AfkShortcut([string]$path, [string]$target, [string]$arguments, [string]$desc, [string]$icon) {",
         "  $lnk = $ws.CreateShortcut($path)",
-        "  $lnk.TargetPath = \"$env:SystemRoot\\System32\\wscript.exe\"",
-        "  $lnk.Arguments = $arguments",
+        "  $lnk.TargetPath = $target",
+        "  if ($arguments) { $lnk.Arguments = $arguments }",
         "  $lnk.WorkingDirectory = '{root}'".format(root=ROOT),
         "  $lnk.Description = $desc",
         "  if ($icon -and (Test-Path $icon)) { $lnk.IconLocation = $icon }",
@@ -108,19 +108,37 @@ def create_shortcuts(icon_path):
         "  Write-Host ('created: ' + $path)",
         "}",
     ]
+    admin_exe = ROOT / "Game-AFK-OneDragon-Admin.exe"
     admin_vbs = ROOT / "tools" / "launch_admin.vbs"
+    if admin_exe.is_file():
+        target_path = str(admin_exe)
+        target_args = ""
+    else:
+        target_path = r"$env:SystemRoot\System32\wscript.exe"
+        target_args = '"{0}"'.format(admin_vbs)
     icon = icon_path or ""
     targets = [
-        ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(ROOT), admin_vbs, "Game-AFK-OneDragon 管理员模式启动"),
+        ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(ROOT), "Game-AFK-OneDragon 管理员模式启动"),
     ]
     if desktop and os.path.isdir(desktop):
         targets += [
-            ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(desktop), admin_vbs, "Game-AFK-OneDragon 管理员模式启动"),
+            ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(desktop), "Game-AFK-OneDragon 管理员模式启动"),
         ]
-    for path, vbs, desc in targets:
-        args = '"{0}"'.format(vbs)
-        args = args.replace("'", "''")
-        lines.append("New-AfkShortcut '{}' '{}' '{}' '{}'".format(path.replace("'", "''"), args, desc, icon))
+    for path, desc in targets:
+        t_expr = (
+            '"{0}"'.format(target_path)
+            if target_path.startswith("$env:")
+            else "'{0}'".format(target_path.replace("'", "''"))
+        )
+        lines.append(
+            "New-AfkShortcut '{}' {} '{}' '{}' '{}'".format(
+                path.replace("'", "''"),
+                t_expr,
+                target_args.replace("'", "''"),
+                desc,
+                icon.replace("'", "''"),
+            )
+        )
     run_ps("\r\n".join(lines))
 
 

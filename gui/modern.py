@@ -1109,6 +1109,8 @@ class SubNavBar(QFrame):
         self._editable = bool(editable)
         self._inline_edit = None
         self._inline_key = None
+        self._inline_btn = None
+        self._scroll_guard = False
         self._drag_btn = None
         self._settling_btn = None
         self._drag_press_global = None
@@ -1149,9 +1151,13 @@ class SubNavBar(QFrame):
         self._group.buttonClicked.connect(lambda btn: self.current_changed.emit(btn.property("tabKey")))
         self._wheel = SmoothScroller(self._scroll, notches=2.0)
         self._scroll.viewport().installEventFilter(self)
-        self._scroll.horizontalScrollBar().valueChanged.connect(
-            lambda *_: self._finish_inline_rename(commit=True)
-        )
+        self._scroll.horizontalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
+
+    def _on_scroll_value_changed(self, _value):
+        if self._scroll_guard:
+            return
+        if self._inline_edit is not None:
+            self._finish_inline_rename(commit=True)
 
     def resizeEvent(self, ev):
         if self._inline_edit is not None:
@@ -1349,39 +1355,78 @@ class SubNavBar(QFrame):
         return super().eventFilter(obj, ev)
 
     def _begin_inline_rename(self, btn):
-        """在被双击的标签位置原地弹出输入框编辑名称。"""
-        from PySide6.QtWidgets import QLineEdit
+        """在被双击的标签槽位内原地替换为输入框编辑名称，自动推移相邻标签避免遮挡。"""
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtWidgets import QLineEdit, QSizePolicy
 
         self._finish_inline_rename(commit=False)
+        self._stop_tab_springs()
         key = btn.property("tabKey")
         if key not in self._tabs:
             return
+        idx = self._tabs_layout.indexOf(btn)
+        if idx < 0:
+            return
+
         edit = QLineEdit(btn.text(), self._holder)
         edit.setObjectName("subNavInlineEdit")
-        geom = btn.geometry()
-        w = max(geom.width() + scaled_px(24, minimum=18), scaled_px(108, minimum=88))
-        x = max(0, min(geom.x(), max(0, self._holder.width() - w)))
-        edit.setGeometry(x, geom.y(), w, geom.height())
+        edit.setFont(btn.font())
+        edit.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+        btn_h = max(btn.height(), btn.sizeHint().height(), scaled_px(30, minimum=26))
+        min_w = max(btn.width(), btn.sizeHint().width(), scaled_px(76, minimum=64))
+        max_w = max(min_w, scaled_px(260, minimum=200))
+
+        def _fit_width(text):
+            if self._inline_edit is not edit:
+                return
+            fm = QFontMetrics(edit.font())
+            text_w = fm.horizontalAdvance(text or " ") + scaled_px(28, minimum=22)
+            target_w = max(min_w, min(text_w, max_w))
+            edit.setFixedSize(target_w, btn_h)
+            self._tabs_layout.invalidate()
+            self._tabs_layout.activate()
+            self._scroll_guard = True
+            try:
+                self._scroll.ensureWidgetVisible(edit, 16, 0)
+            finally:
+                self._scroll_guard = False
+
+        self._inline_edit = edit
+        self._inline_key = key
+        self._inline_btn = btn
+
+        btn.hide()
+        self._tabs_layout.insertWidget(idx, edit)
+        edit.textChanged.connect(_fit_width)
         edit.selectAll()
         edit.installEventFilter(self)
         edit.returnPressed.connect(lambda: self._finish_inline_rename(commit=True))
-        self._inline_edit = edit
-        self._inline_key = key
+        _fit_width(btn.text())
         edit.show()
-        edit.raise_()
         edit.setFocus()
 
     def _finish_inline_rename(self, commit=False):
         edit = self._inline_edit
         key = self._inline_key
+        btn = self._inline_btn
         if edit is None:
             return
         self._inline_edit = None
         self._inline_key = None
+        self._inline_btn = None
         new_text = edit.text().strip()
         edit.removeEventFilter(self)
+        self._tabs_layout.removeWidget(edit)
         edit.hide()
         edit.deleteLater()
+        if btn is not None:
+            try:
+                btn.show()
+            except RuntimeError:
+                pass
+        self._tabs_layout.invalidate()
+        self._tabs_layout.activate()
         if commit and key is not None:
             self.tab_renamed.emit(key, new_text)
 
@@ -1389,6 +1434,7 @@ class SubNavBar(QFrame):
         self._trail.addWidget(widget)
 
     def clear_tabs(self):
+        self._finish_inline_rename(commit=False)
         self._stop_tab_springs()
         for btn in list(self._tabs.values()):
             btn.removeEventFilter(self)

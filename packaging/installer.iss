@@ -1,11 +1,12 @@
 #ifndef AppVersion
-  #define AppVersion "2.3.1"
+  #define AppVersion "2.4.0"
 #endif
 
 #define AppName "Game-AFK-OneDragon"
 #define AppPublisher "fengling-windy"
 #define AppURL "https://github.com/fengling-windy/Game-AFK-OneDragon"
 #define AppExeName "Game-AFK-OneDragon.exe"
+#define AppAdminExeName "Game-AFK-OneDragon-Admin.exe"
 
 [Setup]
 AppId={{8E2D7D3F-5A18-4D9E-B1F6-4F92C19E7B20}
@@ -48,8 +49,9 @@ Name: "{app}\logs"
 Name: "{app}\configs\core"
 
 [Files]
-; PyInstaller 单文件主程序
+; PyInstaller 单文件主程序与管理员启动器
 Source: "..\dist\Game-AFK-OneDragon.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\Game-AFK-OneDragon-Admin.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; 开源协议与文档
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -65,15 +67,16 @@ Source: "..\configs\core\settings.yaml"; DestDir: "{app}\configs\core"; Flags: o
 Source: "..\monitor_kit\*"; DestDir: "{app}\monitor_kit"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\setup\*"; DestDir: "{app}\setup"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__,*.pyc"
+Source: "..\Game-AFK-OneDragon.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Game-AFK-OneDragon-Admin.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\Game-AFK-OneDragon-CLI.bat"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Game-AFK-OneDragon"; Filename: "{app}\{#AppExeName}"
-Name: "{group}\Game-AFK-OneDragon (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"
+Name: "{group}\Game-AFK-OneDragon (Admin)"; Filename: "{app}\{#AppAdminExeName}"
 Name: "{group}\Uninstall Game-AFK-OneDragon"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Game-AFK-OneDragon"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
-Name: "{autodesktop}\Game-AFK-OneDragon (Admin)"; Filename: "wscript.exe"; Parameters: """{app}\tools\launch_admin.vbs"""; IconFilename: "{app}\{#AppExeName}"; Tasks: desktopadmin
+Name: "{autodesktop}\Game-AFK-OneDragon (Admin)"; Filename: "{app}\{#AppAdminExeName}"; Tasks: desktopadmin
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Launch Game-AFK-OneDragon"; Flags: nowait postinstall skipifsilent

@@ -195,17 +195,32 @@ class ProjectCard(HoverGlowCard):
         self._detail_wrap.hide()
         layout.addWidget(self._detail_wrap)
 
-        # 配置文件 / 实例选择行
+        # 配置文件 / 实例选择行（自定义脚本卡片显示脚本类型与参数摘要而非游戏配置下拉）
+        self._is_script_card = bool((spec or {}).get("_is_script") or (spec or {}).get("launch_type") == "script")
         cfg_row = QHBoxLayout()
         cfg_row.setContentsMargins(0, 0, 0, 0)
         cfg_row.setSpacing(6)
-        cfg_cap = QLabel("配置")
+        cfg_cap = QLabel("脚本" if self._is_script_card else "配置")
         cfg_cap.setObjectName("hintLabel")
         self.config_combo = QComboBox()
         self.config_combo.setToolTip("指定本次任务运行使用的配置文件/实例")
         self.config_combo.currentIndexChanged.connect(self._on_config_selected)
         cfg_row.addWidget(cfg_cap)
-        cfg_row.addWidget(self.config_combo, 1)
+        if self._is_script_card:
+            self.config_combo.hide()
+            script_info = (spec or {}).get("_script") or {}
+            ext_label = (str(script_info.get("ext") or "").lstrip(".").upper() or "SCRIPT")
+            path_short = str(script_info.get("path") or (spec or {}).get("path") or "")
+            summary_text = "[{0}] {1}".format(ext_label, path_short)
+            if current_config:
+                summary_text += " ({0})".format(current_config)
+            self._script_meta_label = ElidedLabel(summary_text, min_width=60)
+            self._script_meta_label.setObjectName("cardDetail")
+            self._script_meta_label.setToolTip(str(script_info.get("resolved_path") or path_short))
+            cfg_row.addWidget(self._script_meta_label, 1)
+        else:
+            self._script_meta_label = None
+            cfg_row.addWidget(self.config_combo, 1)
         layout.addLayout(cfg_row)
         self.set_config_options(config_options or [], current_config)
 
@@ -277,7 +292,7 @@ class ProjectCard(HoverGlowCard):
             menu.addAction(act_par)
         if self.on_remove is not None:
             menu.addSeparator()
-            act_rm = QAction("从运行顺序移除", menu)
+            act_rm = QAction("从运行列表移除", menu)
             act_rm.triggered.connect(lambda: self.on_remove(self.key))
             menu.addAction(act_rm)
         menu.exec(self.more_btn.mapToGlobal(self.more_btn.rect().bottomLeft()))

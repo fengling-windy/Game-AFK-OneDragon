@@ -7,6 +7,7 @@ dist/
 build/
 packaging/output/
 Game-AFK-OneDragon.exe
+Game-AFK-OneDragon-Admin.exe
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
@@ -44,3 +45,5 @@ configs/MAA/
 configs/core/backups/
 configs/core/config/
 configs/core/github_token.txt
+configs/core/scripts.yaml
+scripts/

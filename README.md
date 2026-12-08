@@ -98,9 +98,9 @@ Game-AFK-OneDragon/
 
 ## 常用启动与 CLI 命令
 
-- **三种启动方式**：
-  - **正常用户启动**：直接双击 `Game-AFK-OneDragon.exe`（单文件独立版）。
-  - **管理员模式启动**：运行 `Game-AFK-OneDragon-Admin.bat`（支持提权运行需管理员权限的游戏脚本）。
+- **多种启动方式（同时提供 `.exe` 与 `.bat` 入口）**：
+  - **正常用户启动**：直接双击 `Game-AFK-OneDragon.exe`（单文件独立版）或运行 `Game-AFK-OneDragon.bat`。
+  - **管理员模式启动**：直接双击 `Game-AFK-OneDragon-Admin.exe`（带原生 UAC 盾牌提权启动器）或运行 `Game-AFK-OneDragon-Admin.bat`（支持提权运行需管理员权限的游戏脚本）。
   - **CLI 命令行启动**：运行 `Game-AFK-OneDragon-CLI.bat <命令>`：
   ```powershell
   Game-AFK-OneDragon-CLI.bat run            # 按顺序与并行组运行一键挂机
@@ -119,12 +119,12 @@ Game-AFK-OneDragon/
 确保本机已安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 与 PyInstaller（`pip install pyinstaller`）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.3.1
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version 2.4.0
 ```
 
 产物输出在 `packaging\output\`：
-- `Game-AFK-OneDragon-Setup-v2.3.1.exe`
-- `Game-AFK-OneDragon-v2.3.1-win64-portable.zip`
+- `Game-AFK-OneDragon-Setup-v2.4.0.exe`
+- `Game-AFK-OneDragon-v2.4.0-win64-portable.zip`
 
 此外，仓库已配置 [GitHub Actions Release 工作流](.github/workflows/release.yml)：每次推送 `v*` 标签或手动触发 workflow 时会自动在云端 `windows-latest` 构建安装包与便携包并发布到 GitHub Releases。
 

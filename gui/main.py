@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import config, doctor, idle, listval, numval, project_ops
+from afk_core import config, doctor, idle, listval, numval, project_ops, scripts
 from afk_core.events import EventBus
 from afk_core.idle import IdleWatcher
 from afk_core.repair import RepairEngine
@@ -93,6 +93,7 @@ from gui.nav_rail import NavRail
 from gui.project_status_page import ProjectConfigPage, ProjectStatusPage
 from gui.run_order_page import RunOrderPage
 from gui.run_stage import RunStageWidget
+from gui.scripts_page import ScriptsPage
 from gui.settings_page import SettingsPage
 from gui.widget import DesktopWidget
 from gui import icons, themes
@@ -336,10 +337,12 @@ class MainWindow(QMainWindow):
         self._ts_cache_str = ""
         self._narrow_mode = False
         self._last_auto_compact = None
-        # 懒加载的次级页面实例（「运行顺序」「项目配置」「设置 + 高级设置」首屏不实例化，
+        # 懒加载的次级页面实例（「运行」「Script」「项目配置」「设置 + 高级设置」首屏不实例化，
         # 切页或访问对应 property 时才挂载进 stack，降低冷启动耗时与控件树体积）
         self._order_slot = None
         self._order_page_inst = None
+        self._scripts_slot = None
+        self._scripts_page_inst = None
         self._projects_slot = None
         self._projects_page_inst = None
         self._settings_slot = None
@@ -445,10 +448,11 @@ class MainWindow(QMainWindow):
         # 问题很多（窗口被抢走后布局错乱、跨进程输入法/焦点异常、关窗后进程
         # 残留），已整体移除。现在只保留「一键挂机」这一套编排入口，项目界面
         # 一律由卡片上的「界面」按钮用原生方式独立打开。
-        self.nav = NavRail()
+        self.nav = NavRail("FLC")
         self.nav.add_item("overview", "总览", icon="home")
-        self.nav.add_item("order", "运行顺序", icon="order")
-        self.nav.add_item("projects", "项目配置", icon="status")
+        self.nav.add_item("order", "运行", icon="order")
+        self.nav.add_item("projects", "项目", icon="status")
+        self.nav.add_item("scripts", "Script", icon="terminal")
         self.nav.add_item("settings", "设置", icon="settings", bottom=True)
         self.nav.finish()
         nav_collapsed = bool((self.settings.get("gui") or {}).get("nav_collapsed", False))
@@ -538,15 +542,19 @@ class MainWindow(QMainWindow):
         # -- 路由级懒加载占位槽（首屏只构建总览页） ----------------------------
         self._order_slot = QWidget()
         self._order_slot.setObjectName("central")
-        self.stack.addWidget(self._order_slot)  # index 1 = 运行顺序（懒加载）
+        self.stack.addWidget(self._order_slot)  # index 1 = 运行（懒加载）
 
         self._projects_slot = QWidget()
         self._projects_slot.setObjectName("central")
-        self.stack.addWidget(self._projects_slot)  # index 2 = 项目配置（懒加载）
+        self.stack.addWidget(self._projects_slot)  # index 2 = 项目（懒加载）
+
+        self._scripts_slot = QWidget()
+        self._scripts_slot.setObjectName("central")
+        self.stack.addWidget(self._scripts_slot)  # index 3 = Script（懒加载）
 
         self._settings_slot = QWidget()
         self._settings_slot.setObjectName("central")
-        self.stack.addWidget(self._settings_slot)  # index 3 = 设置（懒加载）
+        self.stack.addWidget(self._settings_slot)  # index 4 = 设置（懒加载）
 
         self.nav.set_active("overview", animate=False)
         self.setCentralWidget(central)
@@ -590,6 +598,7 @@ class MainWindow(QMainWindow):
             parent=self.stack,
         )
         page.order_changed.connect(self._on_order_changed)
+        page.scripts_changed.connect(self._on_scripts_changed)
         page.start_requested.connect(self.start_project)
         page.stop_requested.connect(self.stop_project)
         page.logs_requested.connect(self.show_project_logs)
@@ -602,6 +611,27 @@ class MainWindow(QMainWindow):
                 self.stack.removeWidget(self._order_slot)
                 self._order_slot.deleteLater()
                 self._order_slot = None
+                self.stack.insertWidget(idx, page)
+                if was_current:
+                    self.stack.setCurrentWidget(page)
+        return page
+
+    def _ensure_scripts_page(self):
+        if self._scripts_page_inst is not None:
+            return self._scripts_page_inst
+        page = ScriptsPage(log_fn=self._append_log, parent=self.stack)
+        page.scripts_changed.connect(self._on_scripts_changed)
+        page.run_requested.connect(self._run_custom_script_now)
+        page.add_to_run_requested.connect(self._add_script_to_run)
+        page.open_path_requested.connect(self._open_path)
+        self._scripts_page_inst = page
+        if self._scripts_slot is not None:
+            idx = self.stack.indexOf(self._scripts_slot)
+            if idx >= 0:
+                was_current = self.stack.currentWidget() is self._scripts_slot
+                self.stack.removeWidget(self._scripts_slot)
+                self._scripts_slot.deleteLater()
+                self._scripts_slot = None
                 self.stack.insertWidget(idx, page)
                 if was_current:
                     self.stack.setCurrentWidget(page)
@@ -678,6 +708,14 @@ class MainWindow(QMainWindow):
         self._order_page_inst = value
 
     @property
+    def scripts_page(self):
+        return self._ensure_scripts_page()
+
+    @scripts_page.setter
+    def scripts_page(self, value):
+        self._scripts_page_inst = value
+
+    @property
     def projects_page(self):
         return self._ensure_projects_page()
 
@@ -720,7 +758,7 @@ class MainWindow(QMainWindow):
         return self._order_page_inst.links if self._order_page_inst is not None else None
 
     def _navigate(self, key):
-        """导航栏切换页面（总览 / 运行顺序 / 项目配置 / 设置）。"""
+        """导航栏切换页面（总览 / 运行 / 项目 / Script / 设置）。"""
         page = None
         if key == "overview":
             page = self.stack.widget(0)
@@ -729,6 +767,11 @@ class MainWindow(QMainWindow):
             page = self._ensure_order_page()
             if already_built:
                 page.update_runs(self.supervisor.status_snapshot().get("runs"))
+        elif key == "scripts":
+            already_built = self._scripts_page_inst is not None
+            page = self._ensure_scripts_page()
+            if already_built:
+                page.reload()
         elif key == "projects":
             already_built = self._projects_page_inst is not None
             page = self._ensure_projects_page()
@@ -847,6 +890,12 @@ class MainWindow(QMainWindow):
             seen.add(key)
             short = project_ops.project_nav_name(key, spec)
             items.append((key, short))
+        for item in scripts.list_scripts(include_dir_scan=True):
+            tk = item["task_key"]
+            if tk in seen:
+                continue
+            seen.add(tk)
+            items.append((tk, item["name"]))
         board.set_catalog(items)
 
     def _backfill_lines_for(self, key):
@@ -926,6 +975,34 @@ class MainWindow(QMainWindow):
         self._update_run_stage(self.supervisor.status_snapshot())
         if self._settings_page_inst is not None:
             self._settings_page_inst.reload_from_disk()
+
+    def _on_scripts_changed(self):
+        self.settings = config.settings()
+        self.supervisor.settings = self.settings
+        if self._scripts_page_inst is not None:
+            self._scripts_page_inst.reload()
+        if self._order_page_inst is not None:
+            self._order_page_inst.reload_tasks(settings=self.settings, registry=self._registry_cache)
+        self._sync_log_catalog()
+        self._update_run_stage(self.supervisor.status_snapshot())
+
+    def _add_script_to_run(self, task_key):
+        registry = self._registry_cache or config.registry()
+        tid = project_ops.add_task(task_key, "", settings=config.settings(), registry=registry)
+        name = project_ops.project_nav_name(task_key)
+        self._append_log("core", "info", "已将本地脚本添加到运行列表：{0} ({1})".format(name, tid))
+        self.settings = config.settings()
+        self.supervisor.settings = self.settings
+        if self._order_page_inst is not None:
+            self._order_page_inst.reload_tasks(settings=self.settings, registry=registry)
+        self._sync_log_catalog()
+        self._update_run_stage(self.supervisor.status_snapshot())
+
+    def _run_custom_script_now(self, task_key):
+        self._sync_log_catalog()
+        self._navigate("overview")
+        self.show_project_logs(task_key)
+        self.start_project(task_key)
 
     def _reset_window_size(self):
         def mutate(settings):
@@ -1117,6 +1194,8 @@ class MainWindow(QMainWindow):
                 self._advanced_inst.refresh_theme()
             if self._projects_page_inst is not None:
                 self._projects_page_inst.refresh_theme()
+            if self._scripts_page_inst is not None:
+                self._scripts_page_inst.refresh_theme()
             if self._settings_page_inst is not None:
                 self._settings_page_inst.refresh_theme()
 
@@ -1262,15 +1341,20 @@ class MainWindow(QMainWindow):
         order = listval.as_str_list(chain.get("order"), what="chain.order")
         blocks = listval.as_str_groups(chain.get("parallel_blocks"), what="chain.parallel_blocks")
 
+        def _is_alive(proj_key):
+            return proj_key in alive or (
+                scripts.is_script_project(proj_key) and scripts.script_exists(proj_key)
+            )
+
         dropped_task_ids = set()
         if raw_tasks is not None:
             for item in raw_tasks:
-                if isinstance(item, dict) and str(item.get("project") or "") not in alive:
+                if isinstance(item, dict) and not _is_alive(str(item.get("project") or "")):
                     dropped_task_ids.add(str(item.get("id") or item.get("project") or ""))
-        stale_order = [k for k in order if k in dropped_task_ids or (raw_tasks is None and k not in alive)]
+        stale_order = [k for k in order if k in dropped_task_ids or (raw_tasks is None and not _is_alive(k))]
         stale_blocks = [
             k for b in blocks for k in b
-            if k in dropped_task_ids or (raw_tasks is None and k not in alive)
+            if k in dropped_task_ids or (raw_tasks is None and not _is_alive(k))
         ]
         if not dropped_task_ids and not stale_order and not stale_blocks:
             return []
@@ -1283,13 +1367,13 @@ class MainWindow(QMainWindow):
             if isinstance(chain_cfg.get("tasks"), list):
                 chain_cfg["tasks"] = [
                     t for t in chain_cfg["tasks"]
-                    if isinstance(t, dict) and str(t.get("project") or "") in alive
+                    if isinstance(t, dict) and _is_alive(str(t.get("project") or ""))
                 ]
                 kept_ids = {t["id"] for t in chain_cfg["tasks"] if t.get("id")}
                 chain_cfg["order"] = [k for k in order if k in kept_ids]
                 dead = dropped_task_ids
             else:
-                chain_cfg["order"] = [k for k in order if k in alive]
+                chain_cfg["order"] = [k for k in order if _is_alive(k)]
                 dead = set(stale_order) | set(stale_blocks)
             new_blocks = []
             for block in blocks:
@@ -1492,6 +1576,8 @@ class MainWindow(QMainWindow):
         base = self._base_project_for(key)
         if base in colors:
             return colors[base]
+        if scripts.is_script_project(base):
+            return themes.project_color(self._active_theme(), "script") or _project_color_for("script", self._active_theme())
         custom = (self.settings.get("gui") or {}).get("project_colors") or {}
         return _project_color_for(base, self._active_theme(), custom)
 

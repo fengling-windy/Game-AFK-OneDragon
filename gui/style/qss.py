@@ -472,6 +472,35 @@ QFrame#subNavBar {
     border: 1px solid $border;
     border-radius: 10px;
 }
+QListWidget#scriptList {
+    background: $input_bg;
+    border: 1px solid $border;
+    border-radius: 8px;
+    padding: 4px;
+    outline: none;
+}
+QListWidget#scriptList::item {
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: $text;
+}
+QListWidget#scriptList::item:hover {
+    background: $overlay_hover;
+}
+QListWidget#scriptList::item:selected {
+    background: $nav_checked_bg;
+    color: $nav_text_checked;
+    border: 1px solid $control_border_hover;
+}
+QPlainTextEdit#codeEditor {
+    background: $input_bg_deep;
+    color: $text;
+    border: 1px solid $border;
+    border-radius: 8px;
+    padding: 8px 10px;
+    selection-background-color: $selection;
+    selection-color: $on_selection;
+}
 QPushButton#subNavTab {
     background-color: $control_bg;
     border: 1px solid $control_border;
@@ -503,6 +532,18 @@ QPushButton#subNavTab[dragging="true"] {
     border-color: $accent_hover;
     background-color: $selection;
     color: $on_selection;
+}
+QLineEdit#subNavInlineEdit {
+    background-color: $input_bg;
+    color: $text;
+    border: 1.5px solid $accent;
+    border-radius: 6px;
+    padding: 2px 10px;
+    min-height: 0px;
+    font-size: 13px;
+    font-weight: 600;
+    selection-background-color: $selection;
+    selection-color: $on_selection;
 }
 /* 总览「上一个 / 当前 / 下一个」舞台 */
 QFrame#stageHeroCard {

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without leading v (e.g. 2.3.1)'
+        description: 'Release version without leading v (e.g. 2.4.0)'
         required: true
-        default: '2.3.1'
+        default: '2.4.0'
 
 permissions:
   contents: write
@@ -48,7 +48,7 @@ jobs:
         run: |
           $raw = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.version }}" }
           $ver = $raw.TrimStart('v')
-          if (-not $ver) { $ver = "2.3.1" }
+          if (-not $ver) { $ver = "2.4.0" }
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Building version: $ver"
 
@@ -57,14 +57,18 @@ jobs:
         run: |
           $env:QT_QPA_PLATFORM = "offscreen"
           python -c "import setup.create_shortcuts as s; p = s.create_icon(); assert p, 'icon generation failed'"
-          python -c "from afk_core import config, project_ops, doctor, report; from gui import spring, themes; print('smoke imports ok')"
+          python -c "from afk_core import config, project_ops, doctor, report, scripts; from gui import spring, themes; print('smoke imports ok')"
 
-      - name: Build Game-AFK-OneDragon.exe with PyInstaller
+      - name: Build Game-AFK-OneDragon.exe and Admin launcher
         shell: pwsh
         run: |
           pyinstaller --noconfirm --clean packaging\Game-AFK-OneDragon.spec
           if (-not (Test-Path dist\Game-AFK-OneDragon.exe)) {
             throw "dist\Game-AFK-OneDragon.exe missing"
+          }
+          & packaging\build_admin_exe.ps1 -Version $env:APP_VERSION
+          if (-not (Test-Path dist\Game-AFK-OneDragon-Admin.exe)) {
+            throw "dist\Game-AFK-OneDragon-Admin.exe missing"
           }
 
       - name: Build Windows Installer (.exe) and Portable ZIP
@@ -93,13 +97,14 @@ jobs:
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "dist\Game-AFK-OneDragon.exe" $stage -Force
+          Copy-Item "dist\Game-AFK-OneDragon-Admin.exe" $stage -Force
           New-Item -ItemType Directory -Force -Path "$stage\configs\core" | Out-Null
           Copy-Item "configs\core\*.yaml" "$stage\configs\core" -Force
           foreach ($dir in @("monitor_kit", "setup", "tools")) {
             Copy-Item $dir "$stage\$dir" -Recurse -Force
           }
           Get-ChildItem $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-          foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat")) {
+          foreach ($f in @("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "Game-AFK-OneDragon.bat", "Game-AFK-OneDragon-Admin.bat", "Game-AFK-OneDragon-CLI.bat")) {
             if (Test-Path $f) { Copy-Item $f $stage -Force }
           }
           Compress-Archive -Path "$stage\*" -DestinationPath "packaging\output\Game-AFK-OneDragon-v$env:APP_VERSION-win64-portable.zip" -CompressionLevel Optimal

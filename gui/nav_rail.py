@@ -536,7 +536,7 @@ class NavRail(QWidget):
     navigate = Signal(str)
     collapsed_changed = Signal(bool)
 
-    def __init__(self, title="OneDragon", parent=None):
+    def __init__(self, title="FLC", parent=None):
         super().__init__(parent)
         self.setObjectName("sidebar")
         self._ui_scale = current_ui_scale()
@@ -577,7 +577,7 @@ class NavRail(QWidget):
 
         brand_label = _FadingLabel(title, self)
         brand_label.setObjectName("navBrand")
-        brand_label.setToolTip("Game-AFK-OneDragon")
+        brand_label.setToolTip("FLC")
         brand_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._brand_label = brand_label
 

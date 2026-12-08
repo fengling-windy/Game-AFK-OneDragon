@@ -926,7 +926,7 @@ class SettingsPage(QWidget):
                     return m.group(1).strip()
             except OSError as exc:
                 _LOG.debug("read pyproject.toml version failed: %s", exc)
-        return "2.3.1"
+        return "2.4.0"
 
     def _build_about_tab(self, parent_layout):
         version = self._read_app_version()

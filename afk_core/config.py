@@ -52,6 +52,8 @@ MONITOR_KIT = _monitor_kit_dir()
 PROJECTS_YAML = CORE_CONFIG_DIR / "afk_projects.yaml"
 SETTINGS_YAML = CORE_CONFIG_DIR / "settings.yaml"
 REPAIR_YAML = CORE_CONFIG_DIR / "repair_rules.yaml"
+SCRIPTS_YAML = CORE_CONFIG_DIR / "scripts.yaml"
+SCRIPTS_DIR = ROOT / "scripts"
 
 
 def load_yaml(path, default=None):

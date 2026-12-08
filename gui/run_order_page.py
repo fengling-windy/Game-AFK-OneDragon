@@ -19,9 +19,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import config, listval, project_ops
+from afk_core import config, listval, project_ops, scripts
 from gui import icons, themes
 from gui.cards import CARDS_MIN_HEIGHT, CardsScrollArea, ProjectCard
+from gui.scripts_page import SCRIPT_FILE_FILTER, ScriptMetaDialog
 from gui.modern import (
     AnimatedButton,
     FlowHost,
@@ -36,20 +37,36 @@ from gui.spring import pick_drag_slot
 
 
 class _AddTaskDialog(QDialog):
-    """添加运行任务弹窗：带明确字段标签，取代顶部未标注双下拉框。"""
+    """添加运行任务弹窗：支持添加已安装的游戏项目或本地自定义脚本。"""
 
     def __init__(self, projects, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("添加运行任务")
-        self.setMinimumWidth(scaled_px(360))
+        self.setWindowTitle("添加")
+        self.setMinimumWidth(scaled_px(420, minimum=360))
         self._projects = projects or {}
+        self._scripts = []
+        self.scripts_modified = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 16)
         layout.setSpacing(14)
 
-        form = QFormLayout()
-        form.setSpacing(10)
+        type_row = QHBoxLayout()
+        type_row.setSpacing(8)
+        type_lbl = QLabel("任务类型")
+        self.type_combo = QComboBox()
+        self.type_combo.addItem("游戏项目", "project")
+        self.type_combo.addItem("自定义脚本", "script")
+        self.type_combo.currentIndexChanged.connect(self._sync_mode)
+        type_row.addWidget(type_lbl)
+        type_row.addWidget(self.type_combo, 1)
+        layout.addLayout(type_row)
+
+        # -- 游戏项目面板 -----------------------------------------------------
+        self._project_panel = QWidget()
+        proj_form = QFormLayout(self._project_panel)
+        proj_form.setContentsMargins(0, 0, 0, 0)
+        proj_form.setSpacing(10)
         self.project_combo = QComboBox()
         for key, spec in self._projects.items():
             short = project_ops.project_nav_name(key, spec)
@@ -57,16 +74,47 @@ class _AddTaskDialog(QDialog):
         self.project_combo.currentIndexChanged.connect(self._refresh_configs)
 
         self.config_combo = QComboBox()
-        form.addRow("选择项目", self.project_combo)
-        form.addRow("配置 / 实例", self.config_combo)
-        layout.addLayout(form)
+        proj_form.addRow("选择项目", self.project_combo)
+        proj_form.addRow("配置 / 实例", self.config_combo)
+        layout.addWidget(self._project_panel)
+
+        # -- 自定义脚本面板 ---------------------------------------------------
+        self._script_panel = QWidget()
+        script_form = QFormLayout(self._script_panel)
+        script_form.setContentsMargins(0, 0, 0, 0)
+        script_form.setSpacing(10)
+
+        script_pick_row = QHBoxLayout()
+        script_pick_row.setSpacing(6)
+        self.script_combo = QComboBox()
+        self.script_combo.currentIndexChanged.connect(self._sync_ok)
+        self.import_script_btn = AnimatedButton("导入…", variant="mini")
+        self.import_script_btn.setToolTip("选择本地脚本文件（.ps1 / .bat / .py / .exe）")
+        self.import_script_btn.clicked.connect(self._on_import_script)
+        self.create_script_btn = AnimatedButton("新建…", variant="mini")
+        self.create_script_btn.setToolTip("在 scripts/ 目录新建本地脚本")
+        self.create_script_btn.clicked.connect(self._on_create_script)
+        script_pick_row.addWidget(self.script_combo, 1)
+        script_pick_row.addWidget(self.import_script_btn)
+        script_pick_row.addWidget(self.create_script_btn)
+        script_form.addRow("选择脚本", script_pick_row)
+
+        self.script_args_edit = QLineEdit()
+        self.script_args_edit.setPlaceholderText("可选：本次运行附加命令行参数")
+        script_form.addRow("附加参数", self.script_args_edit)
+
+        self.script_hint = QLabel("")
+        self.script_hint.setObjectName("hintLabel")
+        self.script_hint.setWordWrap(True)
+        script_form.addRow("", self.script_hint)
+        layout.addWidget(self._script_panel)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        self._ok_btn = buttons.button(QDialogButtonBox.Ok)
         cancel_btn = buttons.button(QDialogButtonBox.Cancel)
-        if ok_btn is not None:
-            ok_btn.setText("添加")
-            ok_btn.setObjectName("primary")
+        if self._ok_btn is not None:
+            self._ok_btn.setText("添加")
+            self._ok_btn.setObjectName("primary")
         if cancel_btn is not None:
             cancel_btn.setText("取消")
         buttons.accepted.connect(self.accept)
@@ -74,6 +122,10 @@ class _AddTaskDialog(QDialog):
         layout.addWidget(buttons)
 
         self._refresh_configs()
+        self._refresh_scripts()
+        if not self._projects:
+            self.type_combo.setCurrentIndex(1)
+        self._sync_mode()
 
     def _refresh_configs(self):
         proj = str(self.project_combo.currentData() or "")
@@ -84,7 +136,95 @@ class _AddTaskDialog(QDialog):
             for label, val in project_ops.discover_project_configs(proj, spec):
                 self.config_combo.addItem(label, val)
 
+    def _refresh_scripts(self, select_key=""):
+        self._scripts = scripts.list_scripts(include_dir_scan=True)
+        self.script_combo.blockSignals(True)
+        self.script_combo.clear()
+        for item in self._scripts:
+            ext = (item.get("ext") or "").upper().lstrip(".") or "FILE"
+            label = "{0}  [{1}]".format(item["name"], ext)
+            self.script_combo.addItem(label, item["task_key"])
+        if select_key:
+            idx = self.script_combo.findData(select_key)
+            if idx >= 0:
+                self.script_combo.setCurrentIndex(idx)
+        self.script_combo.blockSignals(False)
+        if self._scripts:
+            self.script_hint.setText("脚本同时展示在左侧「Script」栏目中，可随时查看或编辑内容。")
+        else:
+            self.script_hint.setText("当前暂无本地脚本，请点击「导入…」选择本地脚本或「新建…」创建。")
+        self._sync_ok()
+
+    def _on_import_script(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        start_dir = str(scripts.ensure_scripts_dir())
+        path, _ = QFileDialog.getOpenFileName(self, "选择本地脚本文件", start_dir, SCRIPT_FILE_FILTER)
+        if not path:
+            return
+        dlg = ScriptMetaDialog(mode="import", initial_path=path, parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        vals = dlg.values()
+        try:
+            saved = scripts.save_script(
+                name=vals["name"],
+                path=vals["path"],
+                args=vals["args"],
+                workdir=vals["workdir"],
+                timeout_sec=vals["timeout_sec"],
+                require_admin=vals["require_admin"],
+                description=vals["description"],
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "导入脚本失败", str(exc))
+            return
+        self.scripts_modified = True
+        self._refresh_scripts(select_key=saved["task_key"])
+
+    def _on_create_script(self):
+        dlg = ScriptMetaDialog(mode="create", parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        vals = dlg.values()
+        try:
+            created = scripts.create_local_script(
+                name=vals["name"],
+                ext=vals["ext"] or ".ps1",
+                args=vals["args"],
+                workdir=vals["workdir"],
+                timeout_sec=vals["timeout_sec"],
+                require_admin=vals["require_admin"],
+                description=vals["description"],
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "新建脚本失败", str(exc))
+            return
+        self.scripts_modified = True
+        self._refresh_scripts(select_key=created["task_key"])
+
+    def _sync_mode(self):
+        mode = str(self.type_combo.currentData() or "project")
+        self._project_panel.setVisible(mode == "project")
+        self._script_panel.setVisible(mode == "script")
+        self._sync_ok()
+
+    def _sync_ok(self):
+        if self._ok_btn is None:
+            return
+        mode = str(self.type_combo.currentData() or "project")
+        if mode == "script":
+            self._ok_btn.setEnabled(bool(self.script_combo.currentData()))
+        else:
+            self._ok_btn.setEnabled(bool(self.project_combo.currentData()))
+
     def selection(self):
+        mode = str(self.type_combo.currentData() or "project")
+        if mode == "script":
+            return (
+                str(self.script_combo.currentData() or ""),
+                self.script_args_edit.text().strip(),
+            )
         return (
             str(self.project_combo.currentData() or ""),
             str(self.config_combo.currentData() or ""),
@@ -145,6 +285,7 @@ class RunOrderPage(QWidget):
     """独立「运行顺序」页：支持同项目多配置任务与并行连线。"""
 
     order_changed = Signal()
+    scripts_changed = Signal()
     start_requested = Signal(str)
     stop_requested = Signal(str)
     logs_requested = Signal(str)
@@ -188,14 +329,15 @@ class RunOrderPage(QWidget):
         bar_layout.setContentsMargins(16, 10, 16, 10)
         bar_layout.setSpacing(10)
 
-        title = QLabel("运行顺序")
+        title = QLabel("运行")
         title.setObjectName("title")
         self.help_btn = QPushButton("")
         self.help_btn.setObjectName("iconBtn")
         self.help_btn.setCursor(Qt.PointingHandCursor)
         self.help_btn.setToolTip(
             "操作说明：\n"
-            "• 顶部可新建并切换多套运行顺序配置（可在总览、定时启动、空闲挂机里分别指定）\n"
+            "• 顶部可新建并切换多套运行配置（可在总览、定时启动、空闲挂机里分别指定）\n"
+            "• 点击「+ 添加」可添加游戏项目或本地自定义脚本\n"
             "• 按住卡片空白区域拖动即可调整执行顺序\n"
             "• 点击卡片右上角「⋯ → 与相邻任务并行」可让两张相邻卡片同时运行\n"
             "• 箭头指示先后步骤顺序"
@@ -204,27 +346,24 @@ class RunOrderPage(QWidget):
         bar_layout.addWidget(self.help_btn)
         bar_layout.addStretch(1)
 
-        prof_lbl = QLabel("顺序配置")
-        prof_lbl.setObjectName("hintLabel")
         self.profile_combo = QComboBox()
         self.profile_combo.setMinimumWidth(scaled_px(136, minimum=110))
-        self.profile_combo.setToolTip("切换当前编辑与运行的顺序配置")
+        self.profile_combo.setToolTip("切换当前编辑与运行的配置")
         self.profile_combo.currentIndexChanged.connect(self._on_profile_selected)
-        self.new_profile_btn = AnimatedButton("+ 新建配置", variant="mini")
+        self.new_profile_btn = AnimatedButton("+ 新建", variant="mini")
         self.new_profile_btn.clicked.connect(self._on_new_profile)
         self.profile_more_btn = QPushButton("")
         self.profile_more_btn.setObjectName("iconBtn")
         self.profile_more_btn.setCursor(Qt.PointingHandCursor)
-        self.profile_more_btn.setToolTip("重命名、复制或删除当前运行顺序配置")
+        self.profile_more_btn.setToolTip("重命名、复制或删除当前配置")
         self.profile_more_btn.clicked.connect(self._open_profile_menu)
         self._refresh_help_icon()
-        bar_layout.addWidget(prof_lbl)
         bar_layout.addWidget(self.profile_combo)
         bar_layout.addWidget(self.new_profile_btn)
         bar_layout.addWidget(self.profile_more_btn)
         bar_layout.addSpacing(4)
 
-        self.add_task_btn = AnimatedButton("+ 添加任务", variant="primary")
+        self.add_task_btn = AnimatedButton("+ 添加", variant="primary")
         self.add_task_btn.setObjectName("primary")
         self.add_task_btn.clicked.connect(self._on_add_task)
         bar_layout.addWidget(self.add_task_btn)
@@ -400,8 +539,7 @@ class RunOrderPage(QWidget):
 
     # -- 数据与控件构建 -------------------------------------------------------
     def _populate_add_combos(self, registry=None):
-        projects = (registry or self._registry_getter() or {}).get("projects", {}) or {}
-        self.add_task_btn.setEnabled(bool(projects))
+        self.add_task_btn.setEnabled(True)
 
     def _make_card(self, task, spec, config_options):
         tid = task["id"]
@@ -450,10 +588,20 @@ class RunOrderPage(QWidget):
         cfg_cache = {}
         for task in tasks:
             proj = task["project"]
-            spec = projects.get(proj) or {}
-            if proj not in cfg_cache:
-                cfg_cache[proj] = project_ops.discover_project_configs(proj, spec)
-            card = self._make_card(task, spec, cfg_cache[proj])
+            if scripts.is_script_project(proj):
+                spec = scripts.resolve_script_spec(proj, extra_args=task.get("config", "")) or {
+                    "display_name": project_ops.project_nav_name(proj),
+                    "nav_name": project_ops.project_nav_name(proj),
+                    "launch_type": "script",
+                    "_is_script": True,
+                }
+                cfg_opts = []
+            else:
+                spec = projects.get(proj) or {}
+                if proj not in cfg_cache:
+                    cfg_cache[proj] = project_ops.discover_project_configs(proj, spec)
+                cfg_opts = cfg_cache[proj]
+            card = self._make_card(task, spec, cfg_opts)
             self.cards[task["id"]] = card
             flow.addWidget(card)
 
@@ -468,10 +616,11 @@ class RunOrderPage(QWidget):
     def _on_add_task(self):
         registry = self._registry_getter() or {}
         projects = registry.get("projects", {}) or {}
-        if not projects:
-            return
         dlg = _AddTaskDialog(projects, parent=self)
-        if dlg.exec() != QDialog.Accepted:
+        accepted = dlg.exec() == QDialog.Accepted
+        if dlg.scripts_modified:
+            self.scripts_changed.emit()
+        if not accepted:
             return
         proj, cfg = dlg.selection()
         if not proj:
@@ -479,11 +628,11 @@ class RunOrderPage(QWidget):
         settings = self._settings_getter()
         tid = project_ops.add_task(proj, cfg, settings=settings, registry=registry)
         self.reload_tasks(settings=self._settings_getter(), registry=registry)
-        self._log(
-            "core",
-            "info",
-            "已添加运行任务 {0}{1}".format(tid, "（配置：{0}）".format(cfg) if cfg else ""),
-        )
+        name_show = project_ops.project_nav_name(proj, projects.get(proj))
+        suffix = ""
+        if cfg:
+            suffix = "（参数：{0}）".format(cfg) if scripts.is_script_project(proj) else "（配置：{0}）".format(cfg)
+        self._log("core", "info", "已添加任务 {0}{1}".format(name_show if tid == proj else tid, suffix))
         self.order_changed.emit()
 
     def _on_config_change(self, task_id, cfg):

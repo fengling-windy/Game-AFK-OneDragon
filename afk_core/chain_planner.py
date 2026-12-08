@@ -4,7 +4,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config
+from . import config, scripts
 from .ansi import strip_ansi
 
 MAX_TAIL_CHUNK = 1 * 1024 * 1024
@@ -186,7 +186,10 @@ def normalize_chain_tasks(settings, registry, profile_id=None):
             continue
         project = str(item.get("project") or "")
         tid = str(item.get("id") or project)
-        if project not in projects or tid in seen:
+        valid_proj = (project in projects) or (
+            scripts.is_script_project(project) and scripts.script_exists(project)
+        )
+        if not valid_proj or tid in seen:
             continue
         seen.add(tid)
         out.append(

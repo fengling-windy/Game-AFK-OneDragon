@@ -448,7 +448,7 @@ class RunStageWidget(QWidget):
         self.idle_detail = QLabel("")
         self.idle_detail.setObjectName("cardDetail")
         self.idle_detail.setWordWrap(True)
-        self.idle_btn = AnimatedButton("去编排运行顺序", variant="mini")
+        self.idle_btn = AnimatedButton("前往运行页", variant="mini")
         self.idle_btn.clicked.connect(self.open_order_requested.emit)
         hero_layout.addWidget(self.idle_title)
         hero_layout.addWidget(self.idle_detail)
@@ -688,25 +688,25 @@ class RunStageWidget(QWidget):
                 self.idle_title.setText("全部完成")
                 self.idle_detail.setText(
                     "队列里共有 {0} 个任务，点「开始」按顺序重新运行。".format(len(tasks))
-                    if tasks else "运行顺序里还没有任务，先去添加。"
+                    if tasks else "运行列表里还没有任务，先去添加。"
                 )
             elif chain_status == "failed":
                 self.idle_title.setText("本轮有失败")
                 self.idle_detail.setText(
                     "队列里共有 {0} 个任务，点「开始」按顺序重新运行。".format(len(tasks))
-                    if tasks else "运行顺序里还没有任务，先去添加。"
+                    if tasks else "运行列表里还没有任务，先去添加。"
                 )
             elif chain_status == "stopped":
                 self.idle_title.setText("已停止")
                 self.idle_detail.setText(
                     "队列里共有 {0} 个任务，点「开始」按顺序开始。".format(len(tasks))
-                    if tasks else "运行顺序里还没有任务，先去添加。"
+                    if tasks else "运行列表里还没有任务，先去添加。"
                 )
             else:
                 self.idle_title.setText("空闲待命")
                 self.idle_detail.setText(
                     "队列里共有 {0} 个任务，点「开始」按顺序开始。".format(len(tasks))
-                    if tasks else "运行顺序里还没有任务，先去添加。"
+                    if tasks else "运行列表里还没有任务，先去添加。"
                 )
             self._timer.stop()
         elif self.isVisible() and not self._timer.isActive():
