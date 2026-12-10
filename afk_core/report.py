@@ -47,8 +47,9 @@ def error_signature(text):
     # 先抹掉 ANSI 颜色：同一条错误带上 \x1b[31m 和不带颜色必须是同一个签名，
     # 否则 find_recent() 的去重失效，同一错误在几小时内会重复生成报告。
     normalized = re.sub(r"\s+", " ", strip_ansi(text or "").strip().lower())
-    normalized = re.sub(r"\d+", "N", normalized)
+    # 先归一化十六进制地址再归一化十进制数字，避免 \d+ 把 0x... 的前缀 0 提前替换成 N
     normalized = re.sub(r"0x[0-9a-f]+", "H", normalized)
+    normalized = re.sub(r"\d+", "N", normalized)
     return hashlib.sha1(normalized.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
