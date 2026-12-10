@@ -94,6 +94,7 @@ class ProjectCard(HoverGlowCard):
         on_logs,
         on_gui=None,
         on_parallel=None,
+        on_unparallel=None,
         on_remove=None,
         config_options=None,
         current_config="",
@@ -111,6 +112,7 @@ class ProjectCard(HoverGlowCard):
         self.on_logs = on_logs
         self.on_gui = on_gui
         self.on_parallel = on_parallel
+        self.on_unparallel = on_unparallel
         self.on_remove = on_remove
         self.on_config_change = on_config_change
         self._updating_config = False
@@ -169,11 +171,11 @@ class ProjectCard(HoverGlowCard):
         self.status_label = self.status_pill
         head.addWidget(self.status_pill)
 
-        # 右上角 ⋯ 菜单按钮（收纳 界面 / 日志 / 并行 / 移除）
+        # 右上角 ⋯ 菜单按钮（收纳 界面 / 日志 / 移除）
         self.more_btn = QPushButton("")
         self.more_btn.setObjectName("iconBtn")
         self.more_btn.setCursor(Qt.PointingHandCursor)
-        self.more_btn.setToolTip("更多操作（界面 / 日志 / 并行 / 移除）")
+        self.more_btn.setToolTip("更多操作（界面 / 日志 / 移除）")
         self.more_btn.clicked.connect(self._open_more_menu)
         self.close_btn = self.more_btn
         head.addWidget(self.more_btn)
@@ -223,7 +225,7 @@ class ProjectCard(HoverGlowCard):
         layout.addLayout(cfg_row)
         self.set_config_options(config_options or [], current_config)
 
-        # 底部仅保留 1 个动态主操作按钮（未运行时「启动」，运行中切换为「停止」）+ 并行状态徽章
+        # 底部左侧动态主操作按钮（启动/停止）+ 右下角常显并行操作按钮（并行后仍保留以便继续并行 3 个及以上任务）
         buttons = QHBoxLayout()
         buttons.setSpacing(6)
         self.action_btn = AnimatedButton("启动", variant="mini", parent=self)
@@ -234,11 +236,10 @@ class ProjectCard(HoverGlowCard):
         self.parallel_btn = AnimatedButton("并行", variant="parallel", parent=self)
         self.parallel_btn.setObjectName("parallel")
         self.parallel_btn.setCheckable(True)
-        self.parallel_btn.setToolTip("与相邻的项目同时运行：两张相邻的卡各点一次")
-        self.parallel_btn.clicked.connect(
-            lambda: self.on_parallel(self.key) if self.on_parallel else None
-        )
-        self.parallel_btn.hide()
+        self.parallel_btn.setToolTip("与相邻任务同时运行：依次点击相邻卡片右下角「并行」（支持 3 个及以上任务）")
+        self.parallel_btn.clicked.connect(self._on_parallel_btn_clicked)
+        if self.on_parallel is None:
+            self.parallel_btn.hide()
 
         self._gui_cooldown = False
         buttons.addWidget(self.action_btn)
@@ -270,6 +271,18 @@ class ProjectCard(HoverGlowCard):
         self.on_gui(self.key)
         QTimer.singleShot(1500, self, lambda: setattr(self, "_gui_cooldown", False))
 
+    def _on_parallel_btn_clicked(self):
+        if self.on_parallel is None:
+            return
+        # 还原按钮勾选态，由上层状态机决定最终选中态（避免弹出菜单或取消时视觉错位）
+        self.parallel_btn.blockSignals(True)
+        self.parallel_btn.setChecked(self._parallel or self._parallel_pending)
+        self.parallel_btn.blockSignals(False)
+        try:
+            self.on_parallel(self.key, self.parallel_btn)
+        except TypeError:
+            self.on_parallel(self.key)
+
     def _open_more_menu(self):
         menu = QMenu(self)
         if self.on_gui is not None:
@@ -279,16 +292,10 @@ class ProjectCard(HoverGlowCard):
         act_logs = QAction("查看此任务日志", menu)
         act_logs.triggered.connect(lambda: self.on_logs(self.key) if self.on_logs else None)
         menu.addAction(act_logs)
-        if self.on_parallel is not None and self.is_enabled():
-            if self._parallel:
-                par_text = "取消并行"
-            elif self._parallel_pending:
-                par_text = "取消并行配对"
-            else:
-                par_text = "与相邻任务并行"
-            act_par = QAction(par_text, menu)
-            act_par.triggered.connect(lambda: self.on_parallel(self.key))
-            menu.addAction(act_par)
+        if self.on_unparallel is not None and self._parallel and self.is_enabled():
+            act_unpar = QAction("取消并行", menu)
+            act_unpar.triggered.connect(lambda: self.on_unparallel(self.key))
+            menu.addAction(act_unpar)
         if self.on_remove is not None:
             menu.addSeparator()
             act_rm = QAction("从运行列表移除", menu)
@@ -387,18 +394,25 @@ class ProjectCard(HoverGlowCard):
 
     # -- 并行状态 -----------------------------------------------------------
     def set_parallel(self, active, pending=False):
-        """active=已在并行组里（由外框与顶部「并行」角标统一表达），pending=待配对时显示提示徽章。"""
+        """右下角常显并行按钮：并行后仍保留，支持继续与相邻任务合并为 3+ 并行或取消并行。"""
         self._parallel = bool(active)
-        self._parallel_pending = bool(pending) and not active
+        self._parallel_pending = bool(pending)
         self.parallel_btn.blockSignals(True)
-        self.parallel_btn.setChecked(self._parallel_pending)
+        self.parallel_btn.setChecked(self._parallel or self._parallel_pending)
         self.parallel_btn.blockSignals(False)
-        if self._parallel_pending:
-            text, tip = "待配对…", "请点击相邻卡片右上角「⋯ → 与相邻任务并行」完成配对，或点此取消"
+        if self.on_parallel is not None:
             self.parallel_btn.show()
         else:
-            text, tip = "并行", "与相邻的项目同时运行"
             self.parallel_btn.hide()
+        if self._parallel_pending:
+            text = "待配对…"
+            tip = "请点击相邻卡片右下角「并行」完成合并（支持 3 个及以上任务并行），或再次点此取消"
+        elif self._parallel:
+            text = "并行"
+            tip = "已在并行组中：点击可继续合并相邻任务，或移出当前并行组"
+        else:
+            text = "并行"
+            tip = "与相邻任务同时运行：依次点击相邻卡片右下角「并行」"
         self.parallel_btn.setText(text)
         self.parallel_btn.setToolTip(tip)
 

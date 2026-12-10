@@ -59,7 +59,7 @@ jobs:
           python -c "import setup.create_shortcuts as s; p = s.create_icon(); assert p, 'icon generation failed'"
           python -c "from afk_core import config, project_ops, doctor, report, scripts; from gui import spring, themes; print('smoke imports ok')"
 
-      - name: Build Game-AFK-OneDragon.exe and Admin launcher
+      - name: Build Game-AFK-OneDragon.exe, Admin launcher and CLI launcher
         shell: pwsh
         run: |
           pyinstaller --noconfirm --clean packaging\Game-AFK-OneDragon.spec
@@ -69,6 +69,10 @@ jobs:
           & packaging\build_admin_exe.ps1 -Version $env:APP_VERSION
           if (-not (Test-Path dist\Game-AFK-OneDragon-Admin.exe)) {
             throw "dist\Game-AFK-OneDragon-Admin.exe missing"
+          }
+          & packaging\build_cli_exe.ps1 -Version $env:APP_VERSION
+          if (-not (Test-Path dist\Game-AFK-OneDragon-CLI.exe)) {
+            throw "dist\Game-AFK-OneDragon-CLI.exe missing"
           }
 
       - name: Build Windows Installer (.exe) and Portable ZIP
@@ -98,6 +102,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "dist\Game-AFK-OneDragon.exe" $stage -Force
           Copy-Item "dist\Game-AFK-OneDragon-Admin.exe" $stage -Force
+          Copy-Item "dist\Game-AFK-OneDragon-CLI.exe" $stage -Force
           New-Item -ItemType Directory -Force -Path "$stage\configs\core" | Out-Null
           Copy-Item "configs\core\*.yaml" "$stage\configs\core" -Force
           foreach ($dir in @("monitor_kit", "setup", "tools")) {

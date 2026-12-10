@@ -492,6 +492,37 @@ QListWidget#scriptList::item:selected {
     color: $nav_text_checked;
     border: 1px solid $control_border_hover;
 }
+QTableWidget#statsTable {
+    background: $input_bg;
+    color: $text;
+    border: 1px solid $border;
+    border-radius: 8px;
+    padding: 2px;
+    gridline-color: $border;
+    selection-background-color: $nav_checked_bg;
+    selection-color: $text;
+}
+QTableWidget#statsTable::item {
+    padding: 4px 6px;
+    border-bottom: 1px solid $border;
+}
+QTableWidget#statsTable::item:selected {
+    background: $nav_checked_bg;
+    color: $text;
+}
+QTableWidget#statsTable QHeaderView::section {
+    background: $panel;
+    color: $text_muted;
+    border: none;
+    border-bottom: 1px solid $border;
+    padding: 5px 6px;
+    font-weight: 600;
+    font-size: 12px;
+}
+QTableWidget#statsTable QTableCornerButton::section {
+    background: $panel;
+    border: none;
+}
 QPlainTextEdit#codeEditor {
     background: $input_bg_deep;
     color: $text;

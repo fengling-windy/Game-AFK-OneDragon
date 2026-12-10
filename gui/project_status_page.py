@@ -1146,7 +1146,7 @@ class ProjectConfigPage(QWidget):
         path = (spec or {}).get("path")
         if not path:
             return ""
-        return str(config.ROOT / str(path))
+        return str(config.project_dir(spec))
 
     def _populate_install_combo(self, registry):
         self._sync_install_button(registry)

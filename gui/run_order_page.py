@@ -318,6 +318,8 @@ class RunOrderPage(QWidget):
         self._profiles_cache = []
         self._drag_key = None
         self._drag_grab = None
+        self._drag_group_keys = []
+        self._drag_rel_offsets = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 12, 14, 10)
@@ -338,8 +340,8 @@ class RunOrderPage(QWidget):
             "操作说明：\n"
             "• 顶部可新建并切换多套运行配置（可在总览、定时启动、空闲挂机里分别指定）\n"
             "• 点击「+ 添加」可添加游戏项目或本地自定义脚本\n"
-            "• 按住卡片空白区域拖动即可调整执行顺序\n"
-            "• 点击卡片右上角「⋯ → 与相邻任务并行」可让两张相邻卡片同时运行\n"
+            "• 按住卡片空白区域拖动即可调整执行顺序（已并行的卡片会作为整体一起拖动，不会被拆开）\n"
+            "• 点击卡片右下角「并行」可让相邻任务同时运行（支持 3 个及以上任务并行，再次点击可继续合并或取消）\n"
             "• 箭头指示先后步骤顺序"
         )
         bar_layout.addWidget(title)
@@ -553,6 +555,7 @@ class RunOrderPage(QWidget):
             self.logs_requested.emit,
             on_gui=self.gui_requested.emit if (spec or {}).get("gui") else None,
             on_parallel=self.toggle_parallel,
+            on_unparallel=self.unparallel_task,
             on_remove=self.remove_task,
             config_options=config_options,
             current_config=task.get("config", ""),
@@ -682,10 +685,33 @@ class RunOrderPage(QWidget):
     def visible_card_keys(self):
         return [w.key for w in self.cards_host.ordered_widgets() if hasattr(w, "key")]
 
+    def _step_index_map(self, order_keys=None):
+        """返回 {task_key: step_col_index}，用于按步骤列判定并行组/单卡之间的相邻关系。"""
+        visible = list(order_keys) if order_keys is not None else self.visible_card_keys()
+        groups = self.parallel_groups(order_keys=visible)
+        group_by_head = {}
+        in_group = set()
+        for g in groups:
+            if len(g) >= 2:
+                group_by_head[g[0]] = g
+                in_group.update(g)
+        idx_map = {}
+        step_idx = 0
+        for k in visible:
+            if k in in_group:
+                if k in group_by_head:
+                    for m in group_by_head[k]:
+                        idx_map[m] = step_idx
+                    step_idx += 1
+            else:
+                idx_map[k] = step_idx
+                step_idx += 1
+        return idx_map
+
     def _adjacent_pair(self, first, second):
-        visible = self.visible_card_keys()
-        if first in visible and second in visible:
-            return abs(visible.index(first) - visible.index(second)) == 1
+        idx_map = self._step_index_map()
+        if first in idx_map and second in idx_map:
+            return abs(idx_map[first] - idx_map[second]) == 1
         return False
 
     def parallel_groups(self, order_keys=None):
@@ -761,16 +787,65 @@ class RunOrderPage(QWidget):
                 ),
             )
 
-    def toggle_parallel(self, key):
+    def _block_containing(self, key):
+        for block in self._parallel_blocks:
+            if key in block:
+                return block
+        return None
+
+    def start_parallel_pairing(self, key):
+        """显式进入待配对态（供已并行卡片继续合并第 3 个及更多相邻任务）。"""
+        self._prune_parallel_blocks()
+        self._parallel_pending = key
+        self._sync_parallel_state()
+
+    def unparallel_task(self, key):
+        """将单个任务移出其所在并行组；若原组剩余 >=2 个任务，自动把移出项挪到组后以保持其余成员继续并行。"""
+        self._prune_parallel_blocks()
+        block = self._block_containing(key)
+        if block is None:
+            return
+        visible = self.visible_card_keys()
+        block.remove(key)
+        if len(block) < 2:
+            self._parallel_blocks = [b for b in self._parallel_blocks if b is not block]
+        elif key in visible:
+            # 将移出的任务放到剩余并行成员之后，确保剩余并行组在顺序列表中依然连续
+            remaining_indices = [visible.index(m) for m in block if m in visible]
+            if remaining_indices:
+                new_keys = [k for k in visible if k != key]
+                last_member = max((m for m in block if m in new_keys), key=lambda m: new_keys.index(m))
+                insert_at = new_keys.index(last_member) + 1
+                new_keys.insert(insert_at, key)
+                new_widgets = [self.cards[k] for k in new_keys if k in self.cards]
+                by_id = {t["id"]: t for t in self._tasks}
+                self._tasks = [by_id[k] for k in new_keys if k in by_id] + [
+                    t for t in self._tasks if t["id"] not in set(new_keys)
+                ]
+                project_ops.save_tasks(self._tasks, self._registry_getter())
+                self.cards_host.set_order(new_widgets)
+        self._parallel_pending = None
+        self._write_parallel_blocks(log_text="取消并行：{0}".format(key))
+        self._prune_parallel_blocks()
+        self._sync_parallel_state(animate=True)
+        self._sync_cards_height()
+
+    def toggle_parallel(self, key, anchor_widget=None):
         self._prune_parallel_blocks()
         pending = self._parallel_pending
 
         if pending is not None and pending != key:
+            idx_map = self._step_index_map()
+            if pending in idx_map and key in idx_map and idx_map[pending] == idx_map[key]:
+                self._parallel_pending = None
+                self._sync_parallel_state()
+                self._log("core", "info", "{0} 与 {1} 已在同一并行组中".format(pending, key))
+                return
             if not self._adjacent_pair(pending, key):
                 self._log(
                     "core",
                     "warn",
-                    "只能把相邻的两个任务设为并行：{0} 和 {1} 之间隔着别的任务".format(pending, key),
+                    "只能把相邻步骤的任务设为并行：{0} 和 {1} 之间隔着别的步骤".format(pending, key),
                 )
                 self._parallel_pending = None
                 self._sync_parallel_state()
@@ -799,24 +874,27 @@ class RunOrderPage(QWidget):
                 self._parallel_blocks.insert(first_idx, merged)
             self._parallel_pending = None
             self._write_parallel_blocks(
-                log_text="并行：{0} 与 {1} 将上下合并同时运行".format(pending, key)
+                log_text="并行：{0} 将上下合并同时运行".format(" + ".join(merged))
             )
             self._sync_parallel_state(animate=True)
             self._sync_cards_height()
             return
 
         if pending is None:
-            for block in list(self._parallel_blocks):
-                if key in block:
-                    block.remove(key)
-                    if len(block) < 2:
-                        self._parallel_blocks = [b for b in self._parallel_blocks if b is not block]
-                    self._parallel_pending = None
-                    self._write_parallel_blocks(log_text="取消并行：{0}".format(key))
-                    self._prune_parallel_blocks()
-                    self._sync_parallel_state(animate=True)
-                    self._sync_cards_height()
+            block = self._block_containing(key)
+            if block is not None:
+                if anchor_widget is not None:
+                    menu = QMenu(self)
+                    act_add = QAction("继续与相邻任务并行", menu)
+                    act_add.triggered.connect(lambda: self.start_parallel_pairing(key))
+                    menu.addAction(act_add)
+                    act_cancel = QAction("取消此任务并行", menu)
+                    act_cancel.triggered.connect(lambda: self.unparallel_task(key))
+                    menu.addAction(act_cancel)
+                    menu.exec(anchor_widget.mapToGlobal(anchor_widget.rect().bottomLeft()))
                     return
+                self.unparallel_task(key)
+                return
             self._parallel_pending = key
             self._sync_parallel_state()
             return
@@ -844,18 +922,33 @@ class RunOrderPage(QWidget):
         self.links.set_groups(widgets, active=active)
         self.links.raise_()
 
-    # -- 拖动排序（弹簧动画 + 卡片中心点实时位置检测） ------------------------
+    # -- 拖动排序（并行组视为整体，不可被其他卡片拆开） ------------------------
+    def _drag_widgets(self):
+        return [self.cards[k] for k in self._drag_group_keys if k in self.cards]
+
     def _on_card_drag_started(self, key):
         self._drag_key = key
         card = self.cards.get(key)
         if card is None:
             return
         self._drag_grab = None
+        # 若被拖卡片属于并行组，整组作为一个整体一起浮起与移动
+        group_keys = [key]
+        for grp in self.parallel_groups():
+            if key in grp:
+                group_keys = list(grp)
+                break
+        self._drag_group_keys = group_keys
+        drag_widgets = self._drag_widgets()
+        origin = card.pos()
+        self._drag_rel_offsets = {w: w.pos() - origin for w in drag_widgets}
         shadow_color, shadow_alpha = themes.drag_shadow_spec(current_theme())
-        add_shadow(card, color=shadow_color, alpha=shadow_alpha, blur=24, dy=8)
-        self.cards_host.set_floating(card)
+        for w in drag_widgets:
+            add_shadow(w, color=shadow_color, alpha=shadow_alpha, blur=24, dy=8)
+        self.cards_host.set_floating(drag_widgets)
         self.links.raise_()
-        card.raise_()
+        for w in drag_widgets:
+            w.raise_()
         self.links.update()
 
     def _grab_offset(self, card, pos):
@@ -871,46 +964,108 @@ class RunOrderPage(QWidget):
         moving = self.cards.get(key)
         if moving is None:
             return
+        drag_widgets = self._drag_widgets() or [moving]
         pos = self.cards_host.mapFromGlobal(global_pos)
         grab = self._grab_offset(moving, pos)
-        x = max(0, min(pos.x() - grab.x(), max(0, self.cards_host.width() - moving.width())))
-        y = max(0, min(pos.y() - grab.y(), max(0, self.cards_host.height() - moving.height())))
-        if moving.pos() != QPoint(x, y):
-            moving.move(x, y)
+
+        # 按整组边界夹紧在容器内，保持并行卡片之间的相对竖直偏移
+        min_dx = min((self._drag_rel_offsets.get(w, QPoint(0, 0)).x() for w in drag_widgets), default=0)
+        min_dy = min((self._drag_rel_offsets.get(w, QPoint(0, 0)).y() for w in drag_widgets), default=0)
+        max_rx = max((self._drag_rel_offsets.get(w, QPoint(0, 0)).x() + w.width() for w in drag_widgets), default=moving.width())
+        max_by = max((self._drag_rel_offsets.get(w, QPoint(0, 0)).y() + w.height() for w in drag_widgets), default=moving.height())
+
+        x_low = -min_dx
+        x_high = max(x_low, self.cards_host.width() - max_rx)
+        y_low = -min_dy
+        y_high = max(y_low, self.cards_host.height() - max_by)
+
+        x = max(x_low, min(pos.x() - grab.x(), x_high))
+        y = max(y_low, min(pos.y() - grab.y(), y_high))
+        moved = False
+        for w in drag_widgets:
+            off = self._drag_rel_offsets.get(w, QPoint(0, 0))
+            target_pt = QPoint(x + off.x(), y + off.y())
+            if w.pos() != target_pt:
+                w.move(target_pt)
+                moved = True
+        if moved:
             self.links.raise_()
-            moving.raise_()
+            for w in drag_widgets:
+                w.raise_()
             self.links.update()
         else:
-            moving.raise_()
+            for w in drag_widgets:
+                w.raise_()
 
+        # 以「步骤列（并行组整体或单卡）」为单位计算落点，防止别的卡片插入拆散并行组
         order = [w for w in self.cards_host.ordered_widgets() if hasattr(w, "key")]
         slots = self.cards_host.slot_rects()
         if not order or len(slots) != len(order):
             return
-        try:
-            current_slot = order.index(moving)
-        except ValueError:
+        slot_by_widget = dict(zip(order, slots))
+        steps, _groups = self._build_step_columns(order_widgets=order)
+        if len(steps) < 2:
             return
+        raw_unit_rects = []
+        cur_unit_idx = -1
+        for u_idx, unit in enumerate(steps):
+            u_slots = [slot_by_widget[w] for w in unit if w in slot_by_widget]
+            if not u_slots:
+                return
+            rect = u_slots[0]
+            for r in u_slots[1:]:
+                rect = rect.united(r)
+            raw_unit_rects.append(rect)
+            if moving in unit:
+                cur_unit_idx = u_idx
+        if cur_unit_idx < 0:
+            return
+
+        # 同一视觉行内的单卡列与多卡并行高列统一垂直跨度，避免高度差引起水平换位偏移
+        row_buckets = []
+        for idx, rect in enumerate(raw_unit_rects):
+            placed = False
+            for bucket in row_buckets:
+                if abs(rect.top() - raw_unit_rects[bucket[0]].top()) <= 24:
+                    bucket.append(idx)
+                    placed = True
+                    break
+            if not placed:
+                row_buckets.append([idx])
+        unit_rects = [None] * len(raw_unit_rects)
+        for bucket in row_buckets:
+            row_top = min(raw_unit_rects[i].top() for i in bucket)
+            row_bottom = max(raw_unit_rects[i].bottom() for i in bucket)
+            for i in bucket:
+                r = raw_unit_rects[i]
+                unit_rects[i] = type(r)(r.left(), row_top, r.width(), max(1, row_bottom - row_top + 1))
+
         center = moving.geometry().center()
-        target_index = pick_drag_slot(
-            center.x(), center.y(), slots, current_slot=current_slot, hysteresis=8.0
+        target_unit_idx = pick_drag_slot(
+            center.x(), center.y(), unit_rects, current_slot=cur_unit_idx, hysteresis=8.0
         )
-        if current_slot == target_index:
+        if cur_unit_idx == target_unit_idx:
             return
-        order.remove(moving)
-        order.insert(max(0, min(target_index, len(order))), moving)
+        moving_unit = steps.pop(cur_unit_idx)
+        steps.insert(max(0, min(target_unit_idx, len(steps))), moving_unit)
+        new_order = [w for u in steps for w in u]
         self.cards_host.animate_next_layout()
-        self._sync_parallel_state(animate=True, order_widgets=order, apply_layout=True)
+        self._sync_parallel_state(animate=True, order_widgets=new_order, apply_layout=True)
         self.links.raise_()
-        moving.raise_()
+        for w in drag_widgets:
+            w.raise_()
         self.links.update()
 
     def _on_card_drag_finished(self, key):
+        for w in self._drag_widgets():
+            w.setGraphicsEffect(None)
         card = self.cards.get(key)
         if card is not None:
             card.setGraphicsEffect(None)
         self._drag_grab = None
         self._drag_key = None
+        self._drag_group_keys = []
+        self._drag_rel_offsets = {}
 
         keys = self.visible_card_keys()
         by_id = {t["id"]: t for t in self._tasks}

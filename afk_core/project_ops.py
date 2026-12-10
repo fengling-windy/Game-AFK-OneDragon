@@ -135,7 +135,7 @@ SUPPORTED_PROJECTS = [
         "repo": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
         "clone_url": "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon.git",
         "clone_args": [],
-        "build_script": None,
+        "build_script": "setup/34_build_zzz.ps1",
         "default_spec": {
             "display_name": "绝区零一条龙（PC 客户端）",
             "repo": "OneDragon-Anything/ZenlessZoneZero-OneDragon",

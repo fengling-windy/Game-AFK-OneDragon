@@ -12,8 +12,9 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTime, QTimer, QUrl, Signal, qVersion
-from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QBoxLayout,
     QCheckBox,
     QComboBox,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -31,6 +33,8 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -895,12 +899,33 @@ class SettingsPage(QWidget):
         stats_head.addWidget(self.stats_refresh_btn)
         stats_head.addStretch(1)
         self.stats_card.body.addLayout(stats_head)
-        self.stats_view = QPlainTextEdit()
-        self.stats_view.setReadOnly(True)
-        self.stats_view.setMinimumHeight(scaled_px(180, minimum=140))
-        self.stats_view.setFont(_mono_font())
-        enable_smooth_scroll(self.stats_view)
-        self.stats_card.body.addWidget(self.stats_view)
+        self.stats_empty_label = QLabel("")
+        self.stats_empty_label.setObjectName("hintLabel")
+        self.stats_empty_label.setWordWrap(True)
+        self.stats_empty_label.hide()
+        self.stats_card.body.addWidget(self.stats_empty_label)
+
+        self.stats_table = QTableWidget(0, 6)
+        self.stats_table.setObjectName("statsTable")
+        self.stats_table.setHorizontalHeaderLabels(["项目", "运行次数", "平均耗时", "最长耗时", "上次耗时", "上次状态"])
+        self.stats_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.stats_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.stats_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.stats_table.setAlternatingRowColors(False)
+        self.stats_table.setShowGrid(False)
+        self.stats_table.setFocusPolicy(Qt.NoFocus)
+        self.stats_table.verticalHeader().setVisible(False)
+        self.stats_table.verticalHeader().setDefaultSectionSize(scaled_px(32, minimum=26))
+        hdr = self.stats_table.horizontalHeader()
+        hdr.setHighlightSections(False)
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        for col_idx in range(1, 6):
+            hdr.setSectionResizeMode(col_idx, QHeaderView.ResizeToContents)
+        self.stats_table.setMinimumHeight(scaled_px(180, minimum=140))
+        enable_smooth_scroll(self.stats_table)
+        self.stats_view = self.stats_table
+        self.stats_card.body.addWidget(self.stats_table)
         maint_tab.addWidget(self.stats_card)
         maint_tab.addStretch(1)
         return (hk_row, maint_row)
@@ -1148,9 +1173,11 @@ class SettingsPage(QWidget):
         self.sub_nav.refresh_scale()
         mono = QFont("Cascadia Mono", max(8, int(round(10 * current_ui_scale()))))
         mono.setStyleHint(QFont.Monospace)
-        for edit in (getattr(self, "notify_params_edit", None), getattr(self, "stats_view", None)):
-            if edit is not None:
-                edit.setFont(mono)
+        if getattr(self, "notify_params_edit", None) is not None:
+            self.notify_params_edit.setFont(mono)
+        if getattr(self, "stats_table", None) is not None:
+            self.stats_table.verticalHeader().setDefaultSectionSize(scaled_px(32, minimum=26))
+            self._refresh_stats()
         self._refresh_about_logo()
         for content in getattr(self, "_tab_contents", ()):
             content.setMaximumWidth(scaled_px(880))
@@ -1706,25 +1733,74 @@ class SettingsPage(QWidget):
         self.maint_status_label.setText(msg)
         self._log("core", "info", msg)
 
-    def _refresh_stats(self):
-        try:
-            from afk_core import report
+    @staticmethod
+    def _format_duration_sec(sec):
+        val = max(0.0, float(sec or 0.0))
+        if val >= 3600:
+            h = int(val // 3600)
+            m = int((val % 3600) // 60)
+            s = int(round(val % 60))
+            return "{0}h {1}m {2}s".format(h, m, s)
+        if val >= 60:
+            m = int(val // 60)
+            s = val % 60
+            return "{0}m {1:.1f}s".format(m, s)
+        return "{0:.1f}s".format(val)
 
+    def _refresh_stats(self):
+        status_map = {
+            "success": ("成功", "success"),
+            "success_unverified": ("完成(未校验)", "success_unverified"),
+            "failed": ("失败", "failed"),
+            "hang": ("卡死", "hang"),
+            "stopped": ("已停止", "stopped"),
+            "running": ("运行中", "running"),
+        }
+        try:
             stats = report.duration_stats()
         except Exception as exc:
-            self.stats_view.setPlainText("读取统计失败：{0}".format(exc))
+            self.stats_table.setRowCount(0)
+            self.stats_table.hide()
+            self.stats_empty_label.setText("读取统计失败：{0}".format(exc))
+            self.stats_empty_label.show()
             return
         if not stats:
-            self.stats_view.setPlainText("暂无历史运行记录（logs/durations.jsonl 为空）。")
+            self.stats_table.setRowCount(0)
+            self.stats_table.hide()
+            self.stats_empty_label.setText("暂无历史运行记录（logs/durations.jsonl 为空）。")
+            self.stats_empty_label.show()
             return
-        lines = []
-        for proj, info in stats.items():
-            lines.append(
-                "{0:<26} 运行 {runs:>3} 次 | 平均 {avg_sec:>6.1f}s | 最长 {max_sec:>6.1f}s | 上次 {last_sec:>6.1f}s ({last_status})".format(
-                    proj, **info
-                )
-            )
-        self.stats_view.setPlainText("\n".join(lines))
+        self.stats_empty_label.hide()
+        self.stats_table.show()
+        projects = (config.registry().get("projects") or {})
+        theme_name = current_theme()
+        self.stats_table.setRowCount(len(stats))
+        for row_idx, (proj, info) in enumerate(stats.items()):
+            spec = projects.get(proj) or {}
+            disp = project_ops.project_nav_name(proj, spec) if spec else proj
+            raw_status = str(info.get("last_status") or "")
+            st_label, st_key = status_map.get(raw_status, (raw_status or "-", "pending"))
+            cells = [
+                (disp, Qt.AlignLeft | Qt.AlignVCenter, proj if disp != proj else ""),
+                (str(info.get("runs", 0)), Qt.AlignCenter, ""),
+                (self._format_duration_sec(info.get("avg_sec", 0)), Qt.AlignRight | Qt.AlignVCenter, "{0:.1f}s".format(float(info.get("avg_sec", 0)))),
+                (self._format_duration_sec(info.get("max_sec", 0)), Qt.AlignRight | Qt.AlignVCenter, "{0:.1f}s".format(float(info.get("max_sec", 0)))),
+                (self._format_duration_sec(info.get("last_sec", 0)), Qt.AlignRight | Qt.AlignVCenter, "{0:.1f}s".format(float(info.get("last_sec", 0)))),
+                (st_label, Qt.AlignCenter, raw_status),
+            ]
+            for col_idx, (text, align, tip) in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(int(align))
+                if tip:
+                    item.setToolTip(tip)
+                if col_idx == 5:
+                    item.setForeground(QColor(themes.status_color(theme_name, st_key)))
+                self.stats_table.setItem(row_idx, col_idx, item)
+        row_h = self.stats_table.verticalHeader().defaultSectionSize()
+        hdr_h = max(30, self.stats_table.horizontalHeader().sizeHint().height())
+        desired_h = min(scaled_px(360, minimum=260), max(scaled_px(160, minimum=130), hdr_h + row_h * len(stats) + 12))
+        self.stats_table.setMinimumHeight(desired_h)
+        self.stats_table.setMaximumHeight(scaled_px(420, minimum=320))
 
     # -- 状态提示与外部重载 ---------------------------------------------------
     def _refresh_completion_label(self):

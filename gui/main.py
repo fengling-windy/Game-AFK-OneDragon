@@ -16,13 +16,26 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--cli":
     if os.name == "nt" and getattr(sys, "frozen", False):
         try:
             import ctypes
+            import msvcrt
 
-            # GUI 子系统 exe 默认无控制台；优先附着父控制台以输出 CLI 文本
-            if ctypes.windll.kernel32.AttachConsole(-1):
-                if sys.stdout is None or sys.stdout.closed:
-                    sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
-                if sys.stderr is None or sys.stderr.closed:
-                    sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+            kernel32 = ctypes.windll.kernel32
+            # 优先复用重定向管道/文件句柄，未重定向时再附着父控制台
+            for std_id, attr in ((-11, "stdout"), (-12, "stderr")):
+                cur = getattr(sys, attr, None)
+                if cur is not None and not cur.closed:
+                    continue
+                handle = kernel32.GetStdHandle(std_id)
+                if handle and handle not in (-1, 0):
+                    file_type = kernel32.GetFileType(handle)
+                    if file_type in (1, 3):  # FILE_TYPE_DISK / FILE_TYPE_PIPE
+                        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY)
+                        setattr(sys, attr, open(fd, "w", encoding="utf-8", errors="replace", buffering=1))
+            if (sys.stdout is None or sys.stdout.closed or sys.stderr is None or sys.stderr.closed):
+                if kernel32.AttachConsole(-1):
+                    if sys.stdout is None or sys.stdout.closed:
+                        sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+                    if sys.stderr is None or sys.stderr.closed:
+                        sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
         except Exception:
             pass
     from afk_core import cli as _afk_cli

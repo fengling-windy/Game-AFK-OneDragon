@@ -7,6 +7,7 @@
 #define AppURL "https://github.com/fengling-windy/Game-AFK-OneDragon"
 #define AppExeName "Game-AFK-OneDragon.exe"
 #define AppAdminExeName "Game-AFK-OneDragon-Admin.exe"
+#define AppCliExeName "Game-AFK-OneDragon-CLI.exe"
 
 [Setup]
 AppId={{8E2D7D3F-5A18-4D9E-B1F6-4F92C19E7B20}
@@ -49,9 +50,10 @@ Name: "{app}\logs"
 Name: "{app}\configs\core"
 
 [Files]
-; PyInstaller 单文件主程序与管理员启动器
+; PyInstaller 单文件主程序、管理员启动器与 CLI 入口
 Source: "..\dist\Game-AFK-OneDragon.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\Game-AFK-OneDragon-Admin.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\Game-AFK-OneDragon-CLI.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; 开源协议与文档
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

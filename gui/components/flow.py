@@ -63,8 +63,11 @@ class FlowLayout(QLayout):
         self._anim_ms = 160
         self._animate_next = False
         self._floating = None
+        self._floating_widgets = []
+        self._floating_set = set()
         self._slot_rects = []
         self._floating_slot_rect = None
+        self._floating_slot_rects = {}
         self._anim_step_hook = None
         self._column_groups = None
 
@@ -129,29 +132,51 @@ class FlowLayout(QLayout):
             margins.left() + margins.right(), margins.top() + margins.bottom()
         )
 
-    # -- 拖动中的「浮起」控件 ------------------------------------------------
+    # -- 拖动中的「浮起」控件（支持单卡或整个并行组作为整体浮起） ---------------
     def set_floating(self, widget):
-        """拖动期间让某个控件脱离排版、由外部手动定位（跟随光标）。
-
-        为什么需要：拖动排序如果只重排顺序，被拖的那张卡还是钉在格子里，
-        用户手拖半天只看到邻居在动，卡片「粘」在原位——完全没有拖动感。
-        浮起之后布局跳过它的 geometry，由调用方按光标位置 move()，其余卡片
-        照常按新顺序滑动让位。
-        """
-        self._floating = widget
+        """拖动期间让单张卡或并行组所有卡片脱离排版、由外部手动定位（跟随光标）。"""
+        if widget is None:
+            self.clear_floating()
+            return
+        if isinstance(widget, (list, tuple, set)):
+            widgets = [w for w in widget if w is not None]
+        else:
+            widgets = [widget]
+        self._floating_widgets = widgets
+        self._floating_set = set(widgets)
+        self._floating = widgets[0] if widgets else None
 
     def clear_floating(self):
         self._floating = None
+        self._floating_widgets = []
+        self._floating_set = set()
+        self._floating_slot_rect = None
+        self._floating_slot_rects = {}
 
     def floating(self):
         return self._floating
+
+    def floating_widgets(self):
+        return list(self._floating_widgets)
+
+    def is_floating(self, widget):
+        return widget in self._floating_set
 
     # -- 折行计算与弹簧重排 -------------------------------------------------
     def slot_rects(self):
         return list(self._slot_rects)
 
-    def floating_slot_rect(self):
+    def floating_slot_rect(self, widget=None):
+        if widget is not None:
+            return self._floating_slot_rects.get(widget)
         return self._floating_slot_rect
+
+    def floating_slot_rects(self):
+        return [
+            self._floating_slot_rects[w]
+            for w in self._floating_widgets
+            if w in self._floating_slot_rects
+        ]
 
     def set_anim_step_hook(self, hook):
         self._anim_step_hook = hook
@@ -190,7 +215,7 @@ class FlowLayout(QLayout):
         self._last_tick = now
         finished = []
         for widget, st in list(self._springs.items()):
-            if widget is self._floating:
+            if widget in self._floating_set:
                 finished.append(widget)
                 continue
             x, vx, sx = spring_step(st["x"], st["vx"], st["tx"], dt)
@@ -261,7 +286,7 @@ class FlowLayout(QLayout):
             margins.left(), margins.top(), -margins.right(), -margins.bottom()
         )
 
-        floating = self._floating if not test_only else None
+        floating_set = self._floating_set if not test_only else set()
         visible = []
         widest = 0
         min_widest = 0
@@ -283,6 +308,7 @@ class FlowLayout(QLayout):
             if not test_only:
                 self._slot_rects = []
                 self._floating_slot_rect = None
+                self._floating_slot_rects = {}
             return margins.top() + margins.bottom()
 
         max_cell = max(float(widest) * self.MAX_CELL_SCALE, float(widest) + 24.0)
@@ -299,13 +325,16 @@ class FlowLayout(QLayout):
 
         slot_rects = []
         floating_slot = None
+        floating_slots = {}
         for item, x, item_y, cell, height in planned:
             target = QRectF(x, effective.y() + v_offset + item_y, cell, height).toAlignedRect()
             if not test_only:
                 slot_rects.append(target)
                 widget = item.widget()
-                if widget is not None and widget is floating:
-                    floating_slot = target
+                if widget is not None and widget in floating_set:
+                    floating_slots[widget] = target
+                    if floating_slot is None:
+                        floating_slot = target
                     self._springs.pop(widget, None)
                 else:
                     self._place(item, target)
@@ -313,9 +342,10 @@ class FlowLayout(QLayout):
         if not test_only:
             self._slot_rects = slot_rects
             self._floating_slot_rect = floating_slot
+            self._floating_slot_rects = floating_slots
             self._animate_next = False
             hook = self._anim_step_hook
-            if hook is not None and (self._springs or floating is not None):
+            if hook is not None and (self._springs or floating_set):
                 try:
                     hook()
                 except Exception as exc:
@@ -623,19 +653,27 @@ class FlowHost(QWidget):
     def floating(self):
         return self._flow.floating()
 
-    def floating_slot_rect(self):
-        return self._flow.floating_slot_rect()
+    def floating_widgets(self):
+        return self._flow.floating_widgets()
+
+    def is_floating(self, widget):
+        return self._flow.is_floating(widget)
+
+    def floating_slot_rect(self, widget=None):
+        return self._flow.floating_slot_rect(widget)
 
     def paintEvent(self, ev):
         super().paintEvent(ev)
-        if self._flow.floating() is None:
+        slots = [r for r in self._flow.floating_slot_rects() if r is not None and r.isValid()]
+        if not slots:
             return
-        slot = self._flow.floating_slot_rect()
-        if slot is None or not slot.isValid():
-            return
+        union = QRect(slots[0])
+        for r in slots[1:]:
+            union = union.united(r)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(slot).adjusted(1.5, 1.5, -1.5, -1.5)
+        pad = 6.0 if len(slots) >= 2 else -1.5
+        rect = QRectF(union).adjusted(-pad, -pad, pad, pad)
         col = QColor(accent_color())
         fill = QColor(col)
         fill.setAlpha(20)
@@ -770,11 +808,16 @@ class ParallelLinks(QWidget):
         self._flow = (self._flow + self.FLOW_SPEED) % 1.0
         self.update()
 
-    def _widget_rect(self, widget):
-        """若卡片正在拖拽浮起，连线与箭头锚定在它所占目标虚线槽位，避免追随光标拖拽断裂。"""
+    def _widget_rect(self, widget, follow_floating=False):
+        """卡片几何：箭头锚定在目标虚线槽位；整体拖拽并行组时外框跟随浮动卡片移动。"""
         parent = self.parentWidget()
-        if parent is not None and hasattr(parent, "floating") and parent.floating() is widget:
-            slot = parent.floating_slot_rect() if hasattr(parent, "floating_slot_rect") else None
+        if (
+            not follow_floating
+            and parent is not None
+            and hasattr(parent, "is_floating")
+            and parent.is_floating(widget)
+        ):
+            slot = parent.floating_slot_rect(widget) if hasattr(parent, "floating_slot_rect") else None
             if slot is not None and slot.isValid():
                 return QRectF(slot)
         return QRectF(widget.geometry())
@@ -794,17 +837,24 @@ class ParallelLinks(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        parent = self.parentWidget()
         for group in self._groups:
-            rects = [self._widget_rect(w) for w in group if w is not None]
-            if len(rects) < 2:
+            valid = [w for w in group if w is not None]
+            if len(valid) < 2:
                 continue
-            is_active = bool(self._active) and all(w in self._active for w in group)
-            self._draw_parallel_group(painter, rects, is_active)
+            group_floating = (
+                parent is not None
+                and hasattr(parent, "is_floating")
+                and all(parent.is_floating(w) for w in valid)
+            )
+            rects = [self._widget_rect(w, follow_floating=group_floating) for w in valid]
+            is_active = bool(self._active) and any(w in self._active for w in valid)
+            self._draw_parallel_group(painter, rects, is_active or group_floating)
         if len(self._steps) >= 2:
             self._draw_step_arrows(painter)
 
     def _draw_parallel_group(self, painter, rects, is_active):
-        """用柔和的圆角分组外框包住同一并行组卡片，并在左上角标注「并行」标签。"""
+        """用柔和的圆角蓝色框线包住同一并行组卡片（不绘制「并行」文字角标）。"""
         left = min(r.left() for r in rects)
         top = min(r.top() for r in rects)
         right = max(r.right() for r in rects)
@@ -823,40 +873,19 @@ class ParallelLinks(QWidget):
         ring_path = box_path.subtracted(cards_path)
 
         fill = QColor(color)
-        fill.setAlpha((24 if is_active else 14) if dark else (22 if is_active else 13))
+        fill.setAlpha((26 if is_active else 16) if dark else (24 if is_active else 14))
         painter.setPen(Qt.NoPen)
         painter.setBrush(fill)
         painter.drawPath(ring_path)
 
         border = QColor(color)
-        border.setAlpha((175 if is_active else 95) if dark else (150 if is_active else 85))
-        pen = QPen(border, 1.5 if is_active else 1.2)
-        if not is_active:
-            pen.setStyle(Qt.CustomDashLine)
-            pen.setDashPattern([4.0, 4.0])
+        border.setAlpha((210 if is_active else 145) if dark else (185 if is_active else 130))
+        pen = QPen(border, 1.8 if is_active else 1.4)
+        pen.setStyle(Qt.SolidLine)
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(box, 12.0, 12.0)
-
-        # 左上角小「并行」角标
-        badge_font = painter.font()
-        badge_font.setPixelSize(10)
-        badge_font.setBold(True)
-        painter.setFont(badge_font)
-        label = "并行"
-        fm = painter.fontMetrics()
-        bw = fm.horizontalAdvance(label) + 12.0
-        bh = 16.0
-        badge_rect = QRectF(box.left() + 10.0, box.top() - bh * 0.5, bw, bh)
-        tok = themes.resolve(current_theme())
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(tok["panel"]))
-        painter.drawRoundedRect(badge_rect, 8.0, 8.0)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawRoundedRect(badge_rect, 8.0, 8.0)
-        painter.setPen(color)
-        painter.drawText(badge_rect, int(Qt.AlignCenter), label)
 
     def _draw_arrowhead(self, painter, tip, ux, uy, color, size=7.5):
         """沿单位方向 (ux, uy) 在 tip 处画一个紧凑清晰的实心箭头。"""
