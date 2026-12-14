@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import json
 import logging
@@ -10,18 +11,19 @@ import time
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 from . import config
 
 _MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
-_SAFE_PROJECT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAX_PROJECT_INDEX = 64
 _MAX_PROJECT_FHS = 32
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
 
 def _is_safe_project_name(project):
-    name = str(project or "").strip()
-    return bool(name) and name not in (".", "..") and bool(_SAFE_PROJECT_RE.match(name))
+    return config.is_safe_project_name(project)
 
 
 def _safe_project_log_path(project):
@@ -219,7 +221,7 @@ class EventBus:
             return [e for e in items if e.get("run_id") == run_id]
         return items
 
-    def drain_spool(self, path):
+    def drain_spool(self, path, expected_project=None):
         try:
             with open(path, "r", encoding="utf-8") as f:
                 lines = f.readlines()
@@ -229,13 +231,24 @@ class EventBus:
         except OSError as exc:
             logging.getLogger("afk.events").debug("drain spool %s failed: %s", path, exc)
             return 0
+        expected = str(expected_project or "").strip()
         count = 0
         for line in lines:
             line = line.strip()
             if not line:
                 continue
             try:
-                self.emit(json.loads(line))
+                ev = json.loads(line)
+                if not isinstance(ev, dict):
+                    continue
+                if expected and str(ev.get("project") or "").strip() != expected:
+                    logging.getLogger("afk.events").warning(
+                        "dropped forged spool event for %r inside %s spool",
+                        ev.get("project"),
+                        expected,
+                    )
+                    continue
+                self.emit(ev)
                 count += 1
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
                 logging.getLogger("afk.events").debug("skip malformed spool line: %s", exc)
@@ -260,6 +273,25 @@ class EventBus:
             return False
         return hmac.compare_digest(provided, expected)
 
+    def issue_project_token(self, project):
+        """派生仅限单个项目写自己事件桶的作用域令牌（绝不暴露主控 token）。"""
+        proj = str(project or "").strip()
+        if not proj or not self._token:
+            return ""
+        return hmac.new(
+            self._token.encode("utf-8"),
+            ("project:" + proj).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+
+    def _is_project_authorized(self, project, provided):
+        if not isinstance(provided, str) or not provided:
+            return False
+        expected = self.issue_project_token(project)
+        if not expected:
+            return False
+        return hmac.compare_digest(provided, expected)
+
     def start_server(self, host=None):
         if host is None:
             try:
@@ -267,6 +299,13 @@ class EventBus:
             except Exception as exc:
                 logging.getLogger("afk.events").debug("read event.host failed: %s", exc)
                 host = "127.0.0.1"
+        else:
+            host = str(host or "").strip() or "127.0.0.1"
+        if host.lower() not in _LOOPBACK_HOSTS:
+            logging.getLogger("afk.events").warning(
+                "event.host=%r 非回环地址，已强制回落到 127.0.0.1", host
+            )
+            host = "127.0.0.1"
         bus = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -281,16 +320,33 @@ class EventBus:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _is_loopback_client(self):
+                try:
+                    addr = str(self.client_address[0] or "")
+                except Exception:
+                    return False
+                return addr in _LOOPBACK_ADDRS
+
+            def _require_loopback(self):
+                if not self._is_loopback_client():
+                    self._send(403, {"error": "loopback required"})
+                    return False
+                return True
+
             def _require_auth(self):
+                if not self._require_loopback():
+                    return False
                 if not bus._is_authorized(self.headers.get("X-AFK-Token", "")):
                     self._send(403, {"error": "forbidden"})
                     return False
                 return True
 
             def do_GET(self):
-                if self.path.startswith("/health"):
-                    self._send(200, {"ok": True, "port": bus.port})
-                elif self.path.startswith("/status"):
+                parsed = urlparse(self.path)
+                path = parsed.path
+                if path == "/health":
+                    self._send(200, {"ok": True})
+                elif path == "/status":
                     if not self._require_auth():
                         return
                     provider = bus.status_provider
@@ -301,20 +357,30 @@ class EventBus:
                             self._send(200, provider())
                         except Exception as exc:
                             self._send(500, {"error": str(exc)})
-                elif self.path.startswith("/events"):
-                    if not self._require_auth():
+                elif path == "/events":
+                    if not self._require_loopback():
                         return
-                    since = 0
-                    if "since=" in self.path:
-                        try:
-                            since = int(self.path.split("since=")[1].split("&")[0])
-                        except (ValueError, IndexError):
-                            since = 0
-                    self._send(200, {"events": bus.history(since)})
+                    qs = parse_qs(parsed.query)
+                    try:
+                        since = int((qs.get("since") or ["0"])[0])
+                    except (ValueError, IndexError):
+                        since = 0
+                    req_project = str((qs.get("project") or [""])[0] or "").strip() or None
+                    master_ok = bus._is_authorized(self.headers.get("X-AFK-Token", ""))
+                    if not master_ok:
+                        proj_tok = self.headers.get("X-AFK-Project-Token") or self.headers.get("X-AFK-Token", "")
+                        if not req_project or not bus._is_project_authorized(req_project, proj_tok):
+                            self._send(403, {"error": "forbidden"})
+                            return
+                    self._send(200, {"events": bus.history(since, project=req_project)})
                 else:
                     self._send(404, {"error": "not found"})
 
             def do_POST(self):
+                if not self._require_loopback():
+                    return
+                parsed = urlparse(self.path)
+                path = parsed.path
                 raw_len = self.headers.get("Content-Length", "0")
                 try:
                     length = int(raw_len)
@@ -327,8 +393,16 @@ class EventBus:
                 if length > _MAX_BODY_BYTES:
                     self._send(413, {"error": "payload too large"})
                     return
-                if not self._require_auth():
+
+                master_ok = bus._is_authorized(self.headers.get("X-AFK-Token", ""))
+                if path == "/command":
+                    if not master_ok:
+                        self._send(403, {"error": "forbidden"})
+                        return
+                elif path != "/event":
+                    self._send(404, {"error": "not found"})
                     return
+
                 raw = self.rfile.read(length) if length else b"{}"
                 try:
                     event = json.loads(raw.decode("utf-8"))
@@ -338,7 +412,7 @@ class EventBus:
                 if not isinstance(event, dict):
                     self._send(400, {"error": "json object required"})
                     return
-                if self.path.startswith("/command"):
+                if path == "/command":
                     handler = bus.command_handler
                     if handler is None:
                         self._send(503, {"error": "commands unavailable"})
@@ -349,11 +423,15 @@ class EventBus:
                         self._send(500, {"error": str(exc)})
                         return
                     self._send(200, result if isinstance(result, dict) else {"ok": bool(result)})
-                elif self.path.startswith("/event"):
+                elif path == "/event":
+                    if not master_ok:
+                        proj = str(event.get("project") or "").strip()
+                        proj_tok = self.headers.get("X-AFK-Project-Token") or self.headers.get("X-AFK-Token", "")
+                        if not proj or not bus._is_project_authorized(proj, proj_tok):
+                            self._send(403, {"error": "forbidden for project"})
+                            return
                     bus.emit(event)
                     self._send(200, {"ok": True})
-                else:
-                    self._send(404, {"error": "not found"})
 
         server = ThreadingHTTPServer((host, 0), Handler)
         self._host = host
@@ -370,7 +448,9 @@ class EventBus:
     def _write_server_info(self, host):
         try:
             info = {"port": self._port, "pid": os.getpid(), "token": self._token, "host": host, "ts": time.time()}
-            config.write_text_atomic(self._server_info_path(), json.dumps(info))
+            target = self._server_info_path()
+            config.write_text_atomic(target, json.dumps(info))
+            config.restrict_file_permissions(target)
         except Exception as exc:
             logging.getLogger("afk.events").warning("failed to write event server info: %s", exc)
 

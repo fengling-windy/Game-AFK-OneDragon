@@ -12,35 +12,58 @@ from .ansi import strip_ansi
 log = logging.getLogger("afk.report")
 
 MASK = re.compile(
-    r"(?:password|passwd|pwd|secret|token|cookie|api_?key|access_?key|private_?key|authorization|auth_?token|credential)",
+    r"(?:password|passwd|pwd|secret|token|cookie|api_?key|access_?key|private_?key|"
+    r"authorization|auth_?token|credential|sendkey|sckey|webhook|bot_?url|endpoint|chat_?id)",
     re.IGNORECASE,
 )
+_URL_CRED_RE = re.compile(r"(https?://)([^\s/:@]+:[^\s@]+)@", re.IGNORECASE)
 _TEXT_SECRET_RE = re.compile(
-    r"((?:X-AFK-Token|Authorization)\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?\S+"
+    r"((?:X-AFK-(?:Project-)?Token|Authorization)\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?\S+"
     r"|(?:Bearer|Basic)\s+[A-Za-z0-9._\-+/=]{8,}"
     r"|https?://[^\s/:@]+:[^\s@]+@"
     r"|hooks\.slack\.com/services/[^\s'\"<>]+"
-    r"|(?:access_token|webhook_key|bot_token|key)=[^\s&'\"#]+"
-    r"|(?:password|passwd|secret|token|api_?key)\s*[:=]\s*['\"]?[^\s'\",;]{4,}['\"]?"
-    r"|gh[pousr]_[A-Za-z0-9]{16,})",
+    r"|sctapi\.ftqq\.com/SCT[A-Za-z0-9]+"
+    r"|(?:access_token|webhook_key|bot_token|sendkey|sckey|key)=[^\s&'\"#]+"
+    r"|(?:password|passwd|secret|token|api_?key|sendkey)\s*[:=]\s*['\"]?[^\s'\",;]{4,}['\"]?"
+    r"|gh[pousr]_[A-Za-z0-9]{16,}"
+    r"|SCT[0-9A-Za-z]{16,})",
     re.IGNORECASE,
 )
+
+
+def _redact_url_credentials(text):
+    if not text:
+        return ""
+    return _URL_CRED_RE.sub(r"\1***@", text)
 
 
 def _sanitize_text(text):
     if not text:
         return ""
-    return _TEXT_SECRET_RE.sub("***", text)
+    return _TEXT_SECRET_RE.sub("***", _redact_url_credentials(text))
+
+
+def _mask_value(value):
+    if isinstance(value, str):
+        return _sanitize_text(value)
+    return value
 
 
 def _mask(value, key=""):
-    if MASK.search(str(key)):
+    key_str = str(key)
+    if MASK.search(key_str):
         return "***"
     if isinstance(value, dict):
-        return {k: _mask(v, k) for k, v in value.items()}
+        out = {}
+        for k, v in value.items():
+            if key_str.lower() == "notifications" and str(k).lower() == "params":
+                out[k] = "***"
+            else:
+                out[k] = _mask(v, k)
+        return out
     if isinstance(value, list):
         return [_mask(v, key) for v in value]
-    return value
+    return _mask_value(value)
 
 
 def error_signature(text):
@@ -115,7 +138,11 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
     now = time.time()
     ts = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
     ms = int((now - int(now)) * 1000)
-    report_dir = config.REPORTS_DIR / "{0}_{1:03d}_{2}".format(ts, ms, project)
+    safe_project = config.safe_fs_slug(project, default="project")
+    base_dir = config.REPORTS_DIR.resolve()
+    report_dir = (base_dir / "{0}_{1:03d}_{2}".format(ts, ms, safe_project)).resolve()
+    if not report_dir.is_relative_to(base_dir) or report_dir == base_dir:
+        report_dir = base_dir / "{0}_{1:03d}_project".format(ts, ms)
     report_dir.mkdir(parents=True, exist_ok=True)
 
     events = []
@@ -148,9 +175,11 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
     }
     if extra:
         snapshot["extra"] = extra
-    (report_dir / "snapshot.json").write_text(
+    snap_path = report_dir / "snapshot.json"
+    snap_path.write_text(
         json.dumps(_mask(snapshot), ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    config.restrict_file_permissions(snap_path)
 
     if repair_log:
         (report_dir / "repair_attempts.json").write_text(

@@ -42,6 +42,7 @@ class AfkClient:
         if self.host in ("0.0.0.0", "::"):
             self.host = "127.0.0.1"
         self.port = _parse_int(os.environ.get("AFK_EVENT_PORT", "0"), 0)
+        self.project_token = os.environ.get("AFK_EVENT_PROJECT_TOKEN", "")
         self.token = os.environ.get("AFK_EVENT_TOKEN", "")
         self.spool = os.environ.get("AFK_EVENT_SPOOL", "")
         self._timeout = _parse_float(os.environ.get("AFK_EVENT_TIMEOUT", "1.5"), 1.5)
@@ -195,7 +196,9 @@ class AfkClient:
             "Content-Type": "application/json; charset=utf-8",
             "Content-Length": str(len(body)),
         }
-        if self.token:
+        if self.project_token:
+            headers["X-AFK-Project-Token"] = self.project_token
+        elif self.token:
             headers["X-AFK-Token"] = self.token
         for attempt in range(2):
             try:

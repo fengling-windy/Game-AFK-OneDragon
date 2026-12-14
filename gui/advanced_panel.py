@@ -428,7 +428,24 @@ class AdvancedPanel(QWidget):
         if self._save_text_cb is not None:
             self._save_text_cb(edit, path)
             return
-        config.write_text_atomic(Path(path), edit.toPlainText())
+        target = Path(path)
+        try:
+            resolved = target.resolve(strict=False)
+            allowed_roots = (
+                (config.ROOT / "configs").resolve(strict=False),
+                config.LOGS_DIR.resolve(strict=False),
+            )
+            allowed = any(resolved.is_relative_to(root) and resolved != root for root in allowed_roots)
+        except (OSError, ValueError):
+            allowed = False
+        if not allowed:
+            QMessageBox.critical(
+                self,
+                "保存被拒绝",
+                "只允许保存 configs/ 或 logs/ 目录内的配置文件：\n\n{0}".format(target),
+            )
+            return
+        config.write_text_atomic(target, edit.toPlainText())
 
     # -- 错误报告 ---------------------------------------------------------------
     def _reports_dir_mtime(self):
@@ -490,10 +507,31 @@ class AdvancedPanel(QWidget):
         if self._open_path_cb is not None:
             self._open_path_cb(path)
             return
-        target = Path(path)
+        raw = str(path or "").strip()
+        if not raw:
+            return
+        if raw.startswith("\\\\") or raw.startswith("//"):
+            QMessageBox.warning(self, "已阻止", "不允许直接打开 UNC 网络路径：\n{0}".format(raw))
+            return
+        target = Path(raw)
         if not target.exists():
             QMessageBox.warning(self, "打开失败", "路径不存在：\n{0}".format(target))
             return
+        safe_suffixes = {
+            ".log", ".txt", ".md", ".json", ".jsonl",
+            ".png", ".jpg", ".jpeg", ".bmp", ".webp",
+            ".yaml", ".yml", ".ini", ".toml", ".cfg", ".conf", ".csv",
+        }
+        if target.is_file() and target.suffix.lower() not in safe_suffixes:
+            choice = QMessageBox.question(
+                self,
+                "确认打开文件",
+                "该文件类型可能被系统直接执行，确定要打开吗？\n\n{0}".format(target),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                return
         try:
             os.startfile(str(target))
         except OSError as exc:

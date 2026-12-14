@@ -59,7 +59,9 @@ func afkEmit(kind string, level string, message string, data map[string]interfac
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token := os.Getenv("AFK_EVENT_TOKEN"); token != "" {
+	if ptok := os.Getenv("AFK_EVENT_PROJECT_TOKEN"); ptok != "" {
+		req.Header.Set("X-AFK-Project-Token", ptok)
+	} else if token := os.Getenv("AFK_EVENT_TOKEN"); token != "" {
 		req.Header.Set("X-AFK-Token", token)
 	}
 	resp, err := afkHTTPClient.Do(req)

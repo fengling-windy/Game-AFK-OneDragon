@@ -435,11 +435,14 @@ class Supervisor:
     def _drain_spools(self, keys=None):
         try:
             if keys is None:
-                candidates = sorted(config.PROJECT_LOGS.glob("*_spool.jsonl"))
+                candidates = [(p, None) for p in sorted(config.PROJECT_LOGS.glob("*_spool.jsonl"))]
             else:
-                candidates = [config.PROJECT_LOGS / "{0}_spool.jsonl".format(key) for key in keys]
-            for path in candidates:
-                self.bus.drain_spool(path)
+                candidates = [
+                    (config.PROJECT_LOGS / "{0}_spool.jsonl".format(config.safe_fs_slug(key)), str(key))
+                    for key in keys
+                ]
+            for path, expected_project in candidates:
+                self.bus.drain_spool(path, expected_project=expected_project)
         except Exception as exc:
             logging.getLogger("afk.supervisor").warning("spool drain failed: %s", exc)
 
@@ -736,8 +739,16 @@ class Supervisor:
         env["AFK_RUN_ID"] = run.run_id
         env["AFK_EVENT_HOST"] = self.bus.host
         env["AFK_EVENT_PORT"] = str(self.bus.port)
-        env["AFK_EVENT_TOKEN"] = self.bus.token
-        env["AFK_EVENT_SPOOL"] = str(config.PROJECT_LOGS / "{0}_spool.jsonl".format(key))
+        # 仅下发派生的项目级受限令牌（不可用于 /command、/status 或跨项目伪造），绝不下发主控 token
+        proj_token = self.bus.issue_project_token(key)
+        env["AFK_EVENT_PROJECT_TOKEN"] = proj_token
+        env["AFK_EVENT_TOKEN"] = proj_token
+        safe_spool_name = "{0}_spool.jsonl".format(config.safe_fs_slug(key))
+        spool_path = (config.PROJECT_LOGS.resolve() / safe_spool_name).resolve()
+        if spool_path.is_relative_to(config.PROJECT_LOGS.resolve()):
+            env["AFK_EVENT_SPOOL"] = str(spool_path)
+        else:
+            env.pop("AFK_EVENT_SPOOL", None)
         env["AFK_HEARTBEAT_SEC"] = str(self.settings.get("heartbeat_sec", 20))
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"

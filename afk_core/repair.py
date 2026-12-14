@@ -4,12 +4,25 @@ import re
 import shutil
 import threading
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import config
 from .numval import as_int
 from .proc import host_env, popen as proc_popen, run as proc_run
 
 _LOG = logging.getLogger("afk.repair")
+
+# 可信 PyPI 镜像主机白名单，防止配置篡改指向不可信源
+_TRUSTED_MIRROR_HOSTS = frozenset({
+    "pypi.org",
+    "files.pythonhosted.org",
+    "pypi.tuna.tsinghua.edu.cn",
+    "mirrors.aliyun.com",
+    "pypi.mirrors.ustc.edu.cn",
+    "mirrors.cloud.tencent.com",
+    "mirror.sjtu.edu.cn",
+})
+_DEFAULT_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
 # 常见 Python 导入名 → PyPI 包名映射（解决 `ModuleNotFoundError: No module named 'cv2'` 等直接装不上的问题）
 IMPORT_TO_PYPI = {
@@ -38,10 +51,72 @@ IMPORT_TO_PYPI = {
     "gi": "PyGObject",
 }
 
+# 日志动态捕获的包名必须命中此白名单才允许无审批自动安装；其他未知包强制走人工审批（防依赖混淆）
+TRUSTED_DYNAMIC_PACKAGES = frozenset(
+    {v.lower() for v in IMPORT_TO_PYPI.values()}
+    | {
+        "requests",
+        "urllib3",
+        "certifi",
+        "charset-normalizer",
+        "idna",
+        "numpy",
+        "scipy",
+        "matplotlib",
+        "psutil",
+        "pydantic",
+        "loguru",
+        "colorama",
+        "tqdm",
+        "aiohttp",
+        "httpx",
+        "websockets",
+        "cryptography",
+        "onnxruntime",
+        "onnxruntime-directml",
+        "onnxruntime-gpu",
+        "rapidocr-onnxruntime",
+        "cnocr",
+        "adbutils",
+        "uiautomator2",
+        "mss",
+        "pynput",
+        "keyboard",
+        "mouse",
+        "pygetwindow",
+        "pyautogui",
+        "packaging",
+        "typing-extensions",
+        "rich",
+        "click",
+        "toml",
+        "tomli",
+        "orjson",
+        "lxml",
+        "pyside6",
+        "pyqt5",
+        "pyqt6",
+    }
+)
+
 # 允许 PEP 508 基础包名、extras 和单段版本约束，禁止以 '-' 开头的 CLI 参数注入或空白字符
 _SAFE_PACKAGE_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?([<>=!~]{1,2}[A-Za-z0-9.*+_,-]+)?$"
 )
+
+
+def _base_package_name(spec):
+    """提取 PEP 508 包规约的基础包名（去除 extras 与版本约束并归一化下划线为短横线）。"""
+    base = re.split(r"[\[<>=!~]", str(spec or "").strip(), maxsplit=1)[0].strip()
+    return base.replace("_", "-").lower()
+
+
+def _is_trusted_mirror(url):
+    try:
+        parsed = urlparse(str(url or "").strip())
+        return parsed.scheme == "https" and (parsed.hostname or "").lower() in _TRUSTED_MIRROR_HOSTS
+    except Exception:
+        return False
 
 
 def _normalize_pip_package(raw):
@@ -165,6 +240,16 @@ class RepairEngine:
             rule_ok = True
             for action in rule.get("actions", []):
                 safe = bool(action.get("safe", False))
+                # 日志动态捕获的 pip 包（含 $ 占位符）若不在可信白名单内，强制降级为需审批动作
+                if (
+                    safe
+                    and action.get("type") == "pip_install"
+                    and isinstance(action.get("package"), str)
+                    and "$" in action.get("package")
+                ):
+                    captured = _normalize_pip_package(self._capture_value(action, m, project=project))
+                    if not captured or _base_package_name(captured) not in TRUSTED_DYNAMIC_PACKAGES:
+                        safe = False
                 if not safe and not auto_unsafe:
                     if self.approve is None or not self.approve(project, rule_id, action):
                         attempts.append({"rule": rule_id, "action": action.get("type"), "status": "skipped-unsafe"})
@@ -234,13 +319,20 @@ class RepairEngine:
         python = self._venv_python(project)
         if not python.exists():
             return False, "venv python missing: {0}".format(python)
-        cmd = ["uv", "pip", "install", "--python", str(python), "--", package]
+        is_dynamic = isinstance(action.get("package"), str) and "$" in action.get("package")
+        extra_flags = ["--no-deps"] if (is_dynamic and not action.get("with_deps", False)) else []
+        cmd = ["uv", "pip", "install", "--python", str(python)] + extra_flags + ["--", package]
         proc = proc_run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=600)
         if proc.returncode != 0:
-            mirror = action.get("mirror", "https://pypi.tuna.tsinghua.edu.cn/simple")
-            cmd = ["uv", "pip", "install", "--python", str(python), "-i", mirror, "--", package]
+            raw_mirror = action.get("mirror", _DEFAULT_MIRROR)
+            mirror = raw_mirror if _is_trusted_mirror(raw_mirror) else _DEFAULT_MIRROR
+            if mirror != raw_mirror:
+                _LOG.warning("untrusted pip mirror %r rejected; falling back to %s", raw_mirror, _DEFAULT_MIRROR)
+            cmd = ["uv", "pip", "install", "--python", str(python), "-i", mirror] + extra_flags + ["--", package]
             proc2 = proc_run(cmd, capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=600)
-            return proc2.returncode == 0, "{0}\n{1}".format(proc.stderr[-500:], proc2.stderr[-500:])
+            if proc2.returncode == 0:
+                return True, "installed {0} (mirror={1})".format(package, mirror)
+            return False, "{0}\n{1}".format(proc.stderr[-500:], proc2.stderr[-500:])
         return True, "installed {0}".format(package)
 
     def _action_submodule_update(self, project, action, match):

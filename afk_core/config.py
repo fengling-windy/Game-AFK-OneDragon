@@ -1,6 +1,7 @@
 import copy
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -54,6 +55,72 @@ SETTINGS_YAML = CORE_CONFIG_DIR / "settings.yaml"
 REPAIR_YAML = CORE_CONFIG_DIR / "repair_rules.yaml"
 SCRIPTS_YAML = CORE_CONFIG_DIR / "scripts.yaml"
 SCRIPTS_DIR = ROOT / "scripts"
+
+INVALID_FILENAME_CHARS = set('<>:"/\\|?*')
+WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {"COM{0}".format(i) for i in range(1, 10)}
+    | {"LPT{0}".format(i) for i in range(1, 10)}
+)
+_SAFE_LOG_PROJECT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def is_reserved_win_name(name):
+    """判断文件名（忽略首个扩展名及尾随空格）是否为 Windows 保留设备名。"""
+    text = str(name or "").strip()
+    if not text:
+        return False
+    base = text.split(".", 1)[0].rstrip(" ").upper()
+    return base in WIN_RESERVED_NAMES
+
+
+def is_safe_project_key(name):
+    """校验注册表中的项目键名：拒绝路径分隔符、穿越、非法文件名字符与 Windows 保留名。"""
+    if not isinstance(name, str):
+        return False
+    text = name.strip()
+    if not text or text != name:
+        return False
+    if text in (".", "..") or text.endswith("."):
+        return False
+    if any(ch in INVALID_FILENAME_CHARS or ord(ch) < 32 for ch in text):
+        return False
+    if is_reserved_win_name(text):
+        return False
+    return True
+
+
+def is_safe_project_name(project):
+    """严格校验用于日志文件名/事件桶的 ASCII 项目名（拒绝路径穿越、前导/尾随点与 Windows 保留名）。"""
+    name = str(project or "").strip()
+    if not name or name in (".", ".."):
+        return False
+    if name.startswith(".") or name.endswith("."):
+        return False
+    if not _SAFE_LOG_PROJECT_RE.match(name):
+        return False
+    if is_reserved_win_name(name):
+        return False
+    return True
+
+
+def safe_fs_slug(name, default="unknown"):
+    """将任意任务/项目标识符规整为安全单段文件名（用于报告目录与 spool 文件，防止路径逃逸与保留名）。"""
+    raw = str(name or "").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")
+    if not cleaned or cleaned in (".", "..") or is_reserved_win_name(cleaned):
+        cleaned = "_{0}".format(cleaned) if cleaned and cleaned not in (".", "..") else default
+    return cleaned[:96]
+
+
+def restrict_file_permissions(path):
+    """尽量收紧敏感文件权限为仅当前用户读写（POSIX 0o600；Windows 静默忽略）。"""
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(Path(path), 0o600)
+    except OSError:
+        pass
 
 
 def load_yaml(path, default=None):
@@ -369,11 +436,20 @@ def _normalize_projects(raw, data, warned):
         return
     cleaned = {}
     dropped = []
+    dropped_unsafe = []
     for key, spec in raw.items():
+        if not is_safe_project_key(key):
+            dropped_unsafe.append(str(key))
+            continue
         if isinstance(spec, dict):
             cleaned[key] = spec
         else:
             dropped.append(str(key))
+    if dropped_unsafe and warned is not None and "projects:unsafe_key" not in warned:
+        warned.add("projects:unsafe_key")
+        logging.getLogger("afk.config").warning(
+            "afk_projects.yaml 里包含非法或保留的项目键名，已忽略：%s", ", ".join(dropped_unsafe)
+        )
     if dropped and warned is not None and "projects:spec" not in warned:
         warned.add("projects:spec")
         logging.getLogger("afk.config").warning(

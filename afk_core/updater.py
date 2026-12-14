@@ -254,6 +254,7 @@ class Updater:
                 project,
                 log_cb=lambda line: self._emit(key, line),
                 release_info=rel,
+                expected_sha256=spec.get("asset_sha256"),
             )
         except Exception as exc:
             result["ok"] = False

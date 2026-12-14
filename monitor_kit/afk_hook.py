@@ -80,18 +80,51 @@ def _thread_excepthook(args):
         get_client().emit("error", text, level="error", data={"source": "threading", "thread": args.thread.name if args.thread else ""})
     except Exception as exc:
         _hook_debug("thread_excepthook", exc)
+    orig = getattr(threading, "__excepthook__", None)
+    if callable(orig):
+        try:
+            orig(args)
+        except Exception as exc:
+            _hook_debug("orig_thread_excepthook", exc)
 
 
 def _install_input_guard():
+    if os.environ.get("AFK_INPUT_GUARD") == "0":
+        return
     original = builtins.input
+    try:
+        timeout_sec = max(0.0, float(os.environ.get("AFK_INPUT_TIMEOUT_SEC", "0")))
+    except (TypeError, ValueError):
+        timeout_sec = 0.0
 
     def guarded_input(prompt=""):
+        prompt_preview = str(prompt or "")[:120]
         if not _state["input_guard_warned"]:
             _state["input_guard_warned"] = True
             try:
-                get_client().emit("log", "AFK monitor intercepted input() call", level="warn", data={"source": "input_guard"})
+                get_client().emit(
+                    "log",
+                    "AFK monitor intercepted input() call"
+                    + (": {0}".format(prompt_preview) if prompt_preview else ""),
+                    level="warn",
+                    data={"source": "input_guard", "timeout_sec": timeout_sec},
+                )
             except Exception as exc:
                 _hook_debug("input_guard", exc)
+        if timeout_sec > 0.0:
+            result = []
+
+            def _reader():
+                try:
+                    result.append(original(prompt))
+                except Exception:
+                    pass
+
+            t = threading.Thread(target=_reader, daemon=True, name="afk-input-wait")
+            t.start()
+            t.join(timeout=timeout_sec)
+            if result:
+                return result[0]
         return ""
 
     guarded_input._afk_original = original

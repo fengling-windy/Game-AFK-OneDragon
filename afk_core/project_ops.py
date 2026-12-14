@@ -7,6 +7,8 @@ GUI 的「项目配置」页与「运行顺序」页只做展示，真正的磁�
 
 import ast
 import copy
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -469,12 +471,8 @@ def count_installed_copies(template_key, registry=None):
     return count
 
 
-_INVALID_FOLDER_CHARS = set('<>:"/\\|?*')
-_WIN_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {"COM{0}".format(i) for i in range(1, 10)}
-    | {"LPT{0}".format(i) for i in range(1, 10)}
-)
+_INVALID_FOLDER_CHARS = config.INVALID_FILENAME_CHARS
+_WIN_RESERVED_NAMES = config.WIN_RESERVED_NAMES
 
 
 def validate_folder_name(name):
@@ -488,8 +486,8 @@ def validate_folder_name(name):
         return False, "", '不能包含 / \\ : * ? " < > | 等非法字符'
     if text.endswith("."):
         return False, "", "文件夹名称不能以点号结尾"
-    base = text.split(".", 1)[0].rstrip(" ").upper()
-    if base in _WIN_RESERVED_NAMES:
+    if config.is_reserved_win_name(text):
+        base = text.split(".", 1)[0].rstrip(" ").upper()
         return False, "", "不能使用 Windows 保留设备名：{0}".format(base)
     return True, text, ""
 
@@ -1247,6 +1245,79 @@ def read_release_version(project_dir):
     return gui_ver or marker_ver
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+MAX_RELEASE_DOWNLOAD_BYTES = 2 * 1024 ** 3  # 2 GiB
+MAX_EXTRACT_BYTES = 4 * 1024 ** 3           # 4 GiB
+MAX_EXTRACT_ENTRIES = 20000
+_MAX_CHECKSUM_BYTES = 1024 * 1024           # 1 MiB
+
+
+def _parse_sha256_digest(raw):
+    """解析 GitHub API digest（如 'sha256:...'）或 64 位十六进制 SHA-256。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith("sha256:"):
+        text = text.split(":", 1)[1].strip()
+    return text.lower() if _SHA256_HEX_RE.match(text) else ""
+
+
+def _find_release_checksum_url(assets, asset_name):
+    """在同 Release 资产中寻找与目标资产配套的 SHA-256 校验和文件下载链接。"""
+    target_low = str(asset_name or "").lower()
+    exact_names = {
+        target_low + ".sha256",
+        target_low + ".sha256sum",
+        target_low + ".sha256.txt",
+    }
+    generic_names = {"sha256sums", "sha256sums.txt", "checksums.txt", "sha256.txt"}
+    generic_url = ""
+    for asset in assets or ():
+        name = str(asset.get("name") or "").strip()
+        url = str(asset.get("browser_download_url") or "").strip()
+        if not name or not url:
+            continue
+        low = name.lower()
+        if low in exact_names:
+            return url
+        if not generic_url and low in generic_names:
+            generic_url = url
+    return generic_url
+
+
+def _fetch_expected_sha256_from_url(checksum_url, asset_name, headers, timeout=30):
+    """从 Release 配套校验和文本中提取指定资产的 SHA-256；失败或未命中返回空串。"""
+    if not checksum_url or not str(checksum_url).lower().startswith("https://"):
+        return ""
+    try:
+        req = urllib.request.Request(checksum_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(_MAX_CHECKSUM_BYTES + 1)
+        if len(raw) > _MAX_CHECKSUM_BYTES:
+            return ""
+        text = raw.decode("utf-8", errors="ignore")
+    except Exception as exc:
+        log.debug("fetch checksum file %s failed: %s", checksum_url, exc)
+        return ""
+    target_low = str(asset_name or "").lower()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if len(lines) == 1:
+        parts = lines[0].split()
+        if len(parts) == 1:
+            return _parse_sha256_digest(parts[0])
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        cand_hash = _parse_sha256_digest(parts[0])
+        if not cand_hash:
+            continue
+        fname = parts[-1].lstrip("*").replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if fname == target_low:
+            return cand_hash
+    return ""
+
+
 def fetch_latest_github_release(repo, asset_pattern, timeout=30):
     """查询 GitHub 最新 Release 及匹配正则的资产下载地址。"""
     repo_clean = str(repo or "").strip().strip("/")
@@ -1267,7 +1338,8 @@ def fetch_latest_github_release(repo, asset_pattern, timeout=30):
     if not tag:
         raise RuntimeError("GitHub Release 响应中缺少 tag_name")
     pat = re.compile(str(asset_pattern or r".*\.zip$"), re.IGNORECASE)
-    for asset in payload.get("assets") or []:
+    assets = payload.get("assets") or []
+    for asset in assets:
         name = str(asset.get("name") or "")
         if pat.search(name):
             return {
@@ -1275,11 +1347,19 @@ def fetch_latest_github_release(repo, asset_pattern, timeout=30):
                 "asset_name": name,
                 "download_url": str(asset.get("browser_download_url") or ""),
                 "size": int(asset.get("size") or 0),
+                "asset_sha256": _parse_sha256_digest(asset.get("digest")),
+                "checksum_url": _find_release_checksum_url(assets, name),
             }
     raise RuntimeError("在 {0} {1} 中未找到匹配 {2} 的发布资产".format(repo_clean, tag, asset_pattern))
 
 
-def _safe_extract_zip(zip_path, target_dir, preserve_dirs=("config", "debug", "data")):
+def _safe_extract_zip(
+    zip_path,
+    target_dir,
+    preserve_dirs=("config", "debug", "data"),
+    max_extract_bytes=MAX_EXTRACT_BYTES,
+    max_entries=MAX_EXTRACT_ENTRIES,
+):
     target = Path(target_dir)
     target.mkdir(parents=True, exist_ok=True)
     target_resolved = target.resolve()
@@ -1287,6 +1367,13 @@ def _safe_extract_zip(zip_path, target_dir, preserve_dirs=("config", "debug", "d
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = [info for info in zf.infolist() if info.filename and not info.filename.startswith("__MACOSX/")]
+        if len(infos) > int(max_entries):
+            raise RuntimeError("压缩包条目过多（{0} > {1}），已中止解压".format(len(infos), max_entries))
+        declared_total = sum(max(0, int(info.file_size)) for info in infos)
+        if declared_total > int(max_extract_bytes):
+            raise RuntimeError(
+                "压缩包声明解压体积超出上限（{0} > {1} 字节），已中止解压".format(declared_total, max_extract_bytes)
+            )
         top_names = set()
         for info in infos:
             parts = [p for p in info.filename.replace("\\", "/").split("/") if p and p != "."]
@@ -1302,7 +1389,11 @@ def _safe_extract_zip(zip_path, target_dir, preserve_dirs=("config", "debug", "d
             ):
                 strip_prefix = sole + "/"
 
+        written = 0
         for info in infos:
+            # 拒绝 Unix 符号链接条目，避免符号链接穿越写到目标目录外
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                continue
             rel = info.filename.replace("\\", "/")
             if strip_prefix:
                 if rel.rstrip("/") == strip_prefix.rstrip("/"):
@@ -1329,7 +1420,16 @@ def _safe_extract_zip(zip_path, target_dir, preserve_dirs=("config", "debug", "d
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info, "r") as src, open(dest, "wb") as dst:
-                shutil.copyfileobj(src, dst, length=1024 * 1024)
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > int(max_extract_bytes):
+                        raise RuntimeError(
+                            "压缩包实际解压体积超出上限（>{0} 字节），疑似 Zip Bomb，已中止".format(max_extract_bytes)
+                        )
+                    dst.write(chunk)
 
 
 def download_and_extract_github_release(
@@ -1339,16 +1439,22 @@ def download_and_extract_github_release(
     preserve_dirs=("config", "debug", "data"),
     log_cb=None,
     release_info=None,
+    expected_sha256=None,
+    max_download_bytes=MAX_RELEASE_DOWNLOAD_BYTES,
 ):
     """下载并解压 GitHub 最新 Release 压缩包，升级时自动保留用户配置/日志目录。"""
     log_cb = log_cb or (lambda _text: None)
     info = release_info or fetch_latest_github_release(repo, asset_pattern)
     tag = info["tag"]
     asset_name = info["asset_name"]
-    url = info["download_url"]
+    url = str(info.get("download_url") or "").strip()
     total = int(info.get("size") or 0)
     if not url:
         raise RuntimeError("发布资产 {0} 缺少下载链接".format(asset_name))
+    if not url.lower().startswith("https://"):
+        raise RuntimeError("拒绝非 HTTPS 下载链接：{0}".format(url))
+    if total > int(max_download_bytes):
+        raise RuntimeError("发布资产体积超出上限（{0} > {1} 字节），已中止下载".format(total, max_download_bytes))
 
     log_cb("正在下载 {0} ({1}{2})".format(
         asset_name,
@@ -1365,20 +1471,30 @@ def download_and_extract_github_release(
     tmp_path = Path(tmp_name)
     try:
         req = urllib.request.Request(url, headers=headers)
+        hasher = hashlib.sha256()
         with urllib.request.urlopen(req, timeout=1800) as resp, open(tmp_path, "wb") as out_f:
             if total <= 0:
                 try:
                     total = int(resp.headers.get("Content-Length") or 0)
                 except (TypeError, ValueError):
                     total = 0
+            if total > int(max_download_bytes):
+                raise RuntimeError(
+                    "发布资产响应体积超出上限（{0} > {1} 字节），已中止下载".format(total, max_download_bytes)
+                )
             downloaded = 0
             next_pct = 10
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
                     break
-                out_f.write(chunk)
                 downloaded += len(chunk)
+                if downloaded > int(max_download_bytes):
+                    raise RuntimeError(
+                        "发布资产下载体积超出上限（>{0} 字节），已中止下载".format(max_download_bytes)
+                    )
+                hasher.update(chunk)
+                out_f.write(chunk)
                 if total > 0:
                     pct = int(downloaded * 100 / total)
                     if pct >= next_pct:
@@ -1387,6 +1503,24 @@ def download_and_extract_github_release(
                         ))
                         while next_pct <= pct:
                             next_pct += 10
+        got_sha256 = hasher.hexdigest().lower()
+        want_sha256 = (
+            _parse_sha256_digest(expected_sha256)
+            or _parse_sha256_digest((info or {}).get("asset_sha256"))
+        )
+        if not want_sha256 and (info or {}).get("checksum_url"):
+            want_sha256 = _fetch_expected_sha256_from_url(info["checksum_url"], asset_name, headers)
+        if want_sha256:
+            if not hmac.compare_digest(got_sha256, want_sha256):
+                raise RuntimeError(
+                    "发布资产 SHA-256 校验失败：{0}（期望 {1}，实际 {2}）".format(
+                        asset_name, want_sha256, got_sha256
+                    )
+                )
+            log_cb("SHA-256 完整性校验通过：{0}".format(got_sha256[:16] + "…"))
+        else:
+            log.warning("release asset %s (%s) has no upstream sha256; computed=%s", asset_name, tag, got_sha256)
+            log_cb("提示：上游未提供 SHA-256 摘要，实测 SHA-256={0}".format(got_sha256))
         log_cb("正在解压到 {0} ...".format(target_dir))
         _safe_extract_zip(tmp_path, target_dir, preserve_dirs=preserve_dirs)
         marker = Path(target_dir) / _RELEASE_VERSION_FILE
@@ -1433,6 +1567,7 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
                     item.get("release_asset_pattern") or spec.get("release_asset_pattern") or r".*\.zip$",
                     project_dir,
                     log_cb=log_cb,
+                    expected_sha256=spec.get("asset_sha256") or item.get("asset_sha256"),
                 )
             except Exception as exc:
                 if spec_added:

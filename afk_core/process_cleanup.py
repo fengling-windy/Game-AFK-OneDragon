@@ -2,10 +2,32 @@
 
 import logging
 import os
+from pathlib import Path
 
 import psutil
 
+from . import config
+
 log = logging.getLogger("afk.supervisor")
+
+# 通用系统/解释器/工具进程名：按名清理时必须位于当前项目目录内，防止误杀用户自己运行的同类程序
+_GENERIC_PROCESS_NAMES = frozenset({
+    "python.exe",
+    "pythonw.exe",
+    "node.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "conhost.exe",
+    "adb.exe",
+    "aria2c.exe",
+    "java.exe",
+    "javaw.exe",
+    "go.exe",
+    "git.exe",
+    "bash.exe",
+    "sh.exe",
+})
 
 
 class ProcessCleaner:
@@ -77,17 +99,54 @@ class ProcessCleaner:
         cleanup_names = run.spec.get("cleanup_processes", []) or []
         if cleanup_names:
             protected_pids = cls.active_other_pids(runs, run)
+            protected_pids.add(os.getpid())
+            try:
+                current_user = (psutil.Process().username() or "").lower()
+            except Exception:
+                current_user = ""
+            proj_dir = None
+            try:
+                raw_proj = getattr(run, "project", None) or (config.project_dir(run.spec) if run.spec else None)
+                if raw_proj:
+                    proj_dir = Path(raw_proj).resolve()
+            except OSError:
+                proj_dir = None
+            run_started = getattr(run, "started_at", None)
+            if not isinstance(run_started, (int, float)):
+                run_started = getattr(run, "started", None)
+
             for name in cleanup_names:
                 target = str(name).lower()
-                for proc in psutil.process_iter(["name", "pid"]):
+                is_generic = target in _GENERIC_PROCESS_NAMES
+                for proc in psutil.process_iter(["name", "pid", "exe", "username", "create_time"]):
                     try:
                         pid = proc.info.get("pid")
                         if pid in protected_pids:
                             continue
                         pname = (proc.info.get("name") or "").lower()
-                        if pname == target:
-                            proc.kill()
-                            killed.append(pid)
+                        if pname != target:
+                            continue
+                        if current_user:
+                            p_user = (proc.info.get("username") or "").lower()
+                            if p_user and p_user != current_user:
+                                continue
+                        in_project = False
+                        exe_raw = proc.info.get("exe") or ""
+                        if exe_raw and proj_dir is not None:
+                            try:
+                                in_project = Path(exe_raw).resolve().is_relative_to(proj_dir)
+                            except (OSError, ValueError):
+                                in_project = False
+                        if is_generic and not in_project:
+                            log.debug("skip generic cleanup process %s (pid=%s) outside project dir", target, pid)
+                            continue
+                        if not in_project and isinstance(run_started, (int, float)):
+                            p_ct = proc.info.get("create_time")
+                            if isinstance(p_ct, (int, float)) and p_ct < float(run_started) - 5.0:
+                                log.debug("skip pre-existing process %s (pid=%s) started before run", target, pid)
+                                continue
+                        proc.kill()
+                        killed.append(pid)
                     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
                         log.debug("kill process %s failed: %s", target, exc)
                         continue

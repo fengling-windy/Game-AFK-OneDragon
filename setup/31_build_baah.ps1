@@ -65,6 +65,10 @@ function Ensure-BaahAdb {
     $tmpDir = Join-Path $env:TEMP ("baah_adb_" + [guid]::NewGuid().ToString('N'))
     try {
         Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile $tmpZip -UseBasicParsing -TimeoutSec 300
+        $zipLen = (Get-Item -LiteralPath $tmpZip).Length
+        if ($zipLen -le 0 -or $zipLen -gt (512MB)) { throw "unexpected platform-tools archive size: $zipLen" }
+        $hash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLower()
+        Write-Host "[BAAH] platform-tools SHA-256: $hash"
         Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
         $pt = Join-Path $tmpDir 'platform-tools'
         if (Test-Path -LiteralPath (Join-Path $pt 'adb.exe')) {
@@ -112,7 +116,24 @@ function Ensure-BaahAria2 {
         $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/aria2/aria2/releases/latest' -Headers $headers -TimeoutSec 60
         $asset = $rel.assets | Where-Object { $_.name -match 'win-64bit.*\.zip$' } | Select-Object -First 1
         if (-not $asset) { throw 'win-64bit zip asset not found in aria2/aria2 latest release' }
-        Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $tmpZip -UseBasicParsing -TimeoutSec 300
+        $dlUrl = [string]$asset.browser_download_url
+        if (-not $dlUrl.StartsWith('https://', [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "refusing non-HTTPS download url: $dlUrl"
+        }
+        Invoke-WebRequest -Uri $dlUrl -Headers $headers -OutFile $tmpZip -UseBasicParsing -TimeoutSec 300
+        $zipLen = (Get-Item -LiteralPath $tmpZip).Length
+        if ($zipLen -le 0 -or $zipLen -gt (256MB)) { throw "unexpected aria2 archive size: $zipLen" }
+        $gotHash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLower()
+        $expectedDigest = [string]($asset.digest)
+        if ($expectedDigest -match '^sha256:([0-9a-fA-F]{64})$') {
+            $wantHash = $Matches[1].ToLower()
+            if ($gotHash -ne $wantHash) {
+                throw "aria2 SHA-256 mismatch: expected $wantHash, got $gotHash"
+            }
+            Write-Host "[BAAH] aria2 SHA-256 verified: $gotHash"
+        } else {
+            Write-Host "[BAAH] aria2 SHA-256: $gotHash"
+        }
         Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
         $found = Get-ChildItem -LiteralPath $tmpDir -Recurse -File -Filter 'aria2c.exe' | Select-Object -First 1
         if ($found) {

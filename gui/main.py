@@ -287,6 +287,31 @@ def make_icon(theme=None):
     return icon
 
 
+_SAFE_OPEN_SUFFIXES = frozenset({
+    ".log", ".txt", ".md", ".json", ".jsonl",
+    ".png", ".jpg", ".jpeg", ".bmp", ".webp",
+    ".yaml", ".yml", ".ini", ".toml", ".cfg", ".conf", ".csv",
+})
+
+
+def _is_unc_path(raw):
+    text = str(raw or "").strip()
+    return text.startswith("\\\\") or text.startswith("//")
+
+
+def _is_allowed_editable_path(path):
+    """高级编辑器只允许写入 configs/ 或 logs/ 目录内的文件。"""
+    try:
+        resolved = Path(path).resolve(strict=False)
+        allowed_roots = (
+            (config.ROOT / "configs").resolve(strict=False),
+            config.LOGS_DIR.resolve(strict=False),
+        )
+        return any(resolved.is_relative_to(root) and resolved != root for root in allowed_roots)
+    except (OSError, ValueError):
+        return False
+
+
 class MainWindow(QMainWindow):
     doctor_result = Signal(list)
     # IdleWatcher 在后台线程回调，必须用 Signal 把「该弹提示框了」投递回 GUI 线程：
@@ -1269,11 +1294,27 @@ class MainWindow(QMainWindow):
             self.activateWindow()
 
     def _open_path(self, path):
-        path = Path(path)
-        if path.exists():
-            os.startfile(str(path))
-        else:
-            QMessageBox.warning(self, "不存在", "路径不存在: {0}".format(path))
+        raw = str(path or "").strip()
+        if not raw:
+            return
+        if _is_unc_path(raw):
+            QMessageBox.warning(self, "已阻止", "为防止网络凭据泄漏，不允许直接打开 UNC 网络路径：\n{0}".format(raw))
+            return
+        target = Path(raw)
+        if not target.exists():
+            QMessageBox.warning(self, "不存在", "路径不存在: {0}".format(target))
+            return
+        if target.is_file() and target.suffix.lower() not in _SAFE_OPEN_SUFFIXES:
+            choice = QMessageBox.question(
+                self,
+                "确认打开文件",
+                "该文件类型可能被系统直接执行，确定要打开吗？\n\n{0}".format(target),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                return
+        os.startfile(str(target))
 
     def _load_text(self, edit, path):
         """把文件内容读进编辑器（面板搬进 gui/advanced_panel.py，脏标记归它管）。"""
@@ -1291,6 +1332,13 @@ class MainWindow(QMainWindow):
             advanced.sync_settings_editor()
 
     def _save_text(self, edit, path):
+        if not _is_allowed_editable_path(path):
+            QMessageBox.critical(
+                self,
+                "保存被拒绝",
+                "只允许保存 configs/ 或 logs/ 目录内的配置文件：\n\n{0}".format(path),
+            )
+            return
         text = edit.toPlainText()
         if str(path).lower().endswith((".yaml", ".yml")):
             try:
