@@ -24,12 +24,7 @@ try {
         throw "dist\Game-AFK-OneDragon.exe was not produced"
     }
 
-    Write-Host "[pack] 3/5 build Game-AFK-OneDragon-Admin.exe & Game-AFK-OneDragon-CLI.exe..."
-    & (Join-Path $PSScriptRoot "build_admin_exe.ps1") -Version $Version
-    if ($LASTEXITCODE -ne 0) { throw "admin launcher build failed" }
-    if (-not (Test-Path (Join-Path $Root "dist\Game-AFK-OneDragon-Admin.exe"))) {
-        throw "dist\Game-AFK-OneDragon-Admin.exe was not produced"
-    }
+    Write-Host "[pack] 3/5 build Game-AFK-OneDragon-CLI.exe..."
     & (Join-Path $PSScriptRoot "build_cli_exe.ps1") -Version $Version
     if ($LASTEXITCODE -ne 0) { throw "cli launcher build failed" }
     if (-not (Test-Path (Join-Path $Root "dist\Game-AFK-OneDragon-CLI.exe"))) {
@@ -44,7 +39,6 @@ try {
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item (Join-Path $Root "dist\Game-AFK-OneDragon.exe") $stage -Force
-    Copy-Item (Join-Path $Root "dist\Game-AFK-OneDragon-Admin.exe") $stage -Force
     Copy-Item (Join-Path $Root "dist\Game-AFK-OneDragon-CLI.exe") $stage -Force
     New-Item -ItemType Directory -Force -Path (Join-Path $stage "configs\core") | Out-Null
     Copy-Item (Join-Path $Root "configs\core\*.yaml") (Join-Path $stage "configs\core") -Force

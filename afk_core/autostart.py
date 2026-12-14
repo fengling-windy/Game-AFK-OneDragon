@@ -113,7 +113,7 @@ def status():
     command = current()
     mode = MODE_TRAY
     low = (command or "").lower()
-    if low and ("launch_admin.vbs" in low or "game-afk-onedragon-admin.exe" in low):
+    if low and "launch_admin.vbs" in low:
         mode = MODE_ADMIN
     return {
         "supported": supported(),

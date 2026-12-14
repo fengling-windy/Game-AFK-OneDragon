@@ -62,13 +62,13 @@ def _admin_check(for_project=False):
         detail = (
             "已提权"
             if elevated
-            else "未提权：该项目需要管理员权限（请用 Game-AFK-OneDragon-Admin.exe 或 Game-AFK-OneDragon-Admin.bat 启动）"
+            else "未提权：该项目需要管理员权限（请在「设置 → 常规」开启「以管理员权限运行」后重启，或用 Game-AFK-OneDragon-Admin.bat 启动）"
         )
     else:
         detail = (
             "running elevated"
             if elevated
-            else "not elevated; March7thAssistant/BAAH require admin (use Game-AFK-OneDragon-Admin.exe or Game-AFK-OneDragon-Admin.bat)"
+            else "not elevated; March7thAssistant/BAAH require admin (enable 'Run as admin' in Settings or use Game-AFK-OneDragon-Admin.bat)"
         )
     return {"group": "runtime", "name": "admin", "status": "ok" if elevated else "warn", "detail": detail}
 

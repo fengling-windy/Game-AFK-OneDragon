@@ -108,14 +108,9 @@ def create_shortcuts(icon_path):
         "  Write-Host ('created: ' + $path)",
         "}",
     ]
-    admin_exe = ROOT / "Game-AFK-OneDragon-Admin.exe"
     admin_vbs = ROOT / "tools" / "launch_admin.vbs"
-    if admin_exe.is_file():
-        target_path = str(admin_exe)
-        target_args = ""
-    else:
-        target_path = r"$env:SystemRoot\System32\wscript.exe"
-        target_args = '"{0}"'.format(admin_vbs)
+    target_path = r"$env:SystemRoot\System32\wscript.exe"
+    target_args = '"{0}"'.format(admin_vbs)
     icon = icon_path or ""
     targets = [
         ("{0}\\Game-AFK-OneDragon(管理员).lnk".format(ROOT), "Game-AFK-OneDragon 管理员模式启动"),

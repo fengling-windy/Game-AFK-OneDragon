@@ -7,7 +7,6 @@ dist/
 build/
 packaging/output/
 Game-AFK-OneDragon.exe
-Game-AFK-OneDragon-Admin.exe
 Game-AFK-OneDragon-CLI.exe
 *.egg-info/
 .pytest_cache/

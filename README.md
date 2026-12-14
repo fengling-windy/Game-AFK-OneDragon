@@ -99,8 +99,7 @@ Game-AFK-OneDragon/
 ## 常用启动与 CLI 命令
 
 - **多种启动方式（同时提供 `.exe` 与 `.bat` 入口）**：
-  - **正常用户启动**：直接双击 `Game-AFK-OneDragon.exe`（单文件独立版）或运行 `Game-AFK-OneDragon.bat`。
-  - **管理员模式启动**：直接双击 `Game-AFK-OneDragon-Admin.exe`（带原生 UAC 盾牌提权启动器）或运行 `Game-AFK-OneDragon-Admin.bat`（支持提权运行需管理员权限的游戏脚本）。
+  - **主程序启动**：直接双击 `Game-AFK-OneDragon.exe`（单文件独立版，默认开启「以管理员权限运行」自动提权，可在「设置 → 常规」关闭）；也支持运行 `Game-AFK-OneDragon.bat` 或 `Game-AFK-OneDragon-Admin.bat`。
   - **CLI 命令行启动**：直接运行 `Game-AFK-OneDragon-CLI.exe <命令>` 或 `Game-AFK-OneDragon-CLI.bat <命令>`：
   ```powershell
   Game-AFK-OneDragon-CLI.bat run            # 按顺序与并行组运行一键挂机

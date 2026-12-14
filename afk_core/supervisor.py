@@ -857,7 +857,7 @@ class Supervisor:
             run.status = "failed"
             run.exit_code = -2
             run.finished_at = time.time()
-            run.last_message = "需要管理员权限：请使用 Game-AFK-OneDragon-Admin.exe 或 Game-AFK-OneDragon-Admin.bat 以管理员身份启动"
+            run.last_message = "需要管理员权限：请在「设置 → 常规」开启「以管理员权限运行」后重启，或使用 Game-AFK-OneDragon-Admin.bat 启动"
             run.finished_event.set()
             self._emit(key, "error", run.last_message, level="error")
             self._persist()
