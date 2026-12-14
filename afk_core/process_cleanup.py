@@ -111,9 +111,12 @@ class ProcessCleaner:
                     proj_dir = Path(raw_proj).resolve()
             except OSError:
                 proj_dir = None
-            run_started = getattr(run, "started_at", None)
-            if not isinstance(run_started, (int, float)):
-                run_started = getattr(run, "started", None)
+            run_started = None
+            for attr in ("started_at", "pid_create_time", "created_at", "wall_started", "started"):
+                val = getattr(run, attr, None)
+                if isinstance(val, (int, float)) and val > 0:
+                    run_started = float(val)
+                    break
 
             for name in cleanup_names:
                 target = str(name).lower()
@@ -140,9 +143,12 @@ class ProcessCleaner:
                         if is_generic and not in_project:
                             log.debug("skip generic cleanup process %s (pid=%s) outside project dir", target, pid)
                             continue
-                        if not in_project and isinstance(run_started, (int, float)):
+                        if not in_project:
+                            if run_started is None:
+                                log.debug("skip external cleanup process %s (pid=%s): no run start baseline", target, pid)
+                                continue
                             p_ct = proc.info.get("create_time")
-                            if isinstance(p_ct, (int, float)) and p_ct < float(run_started) - 5.0:
+                            if not isinstance(p_ct, (int, float)) or p_ct < run_started - 5.0:
                                 log.debug("skip pre-existing process %s (pid=%s) started before run", target, pid)
                                 continue
                         proc.kill()

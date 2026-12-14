@@ -11,6 +11,7 @@ import time
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import config
@@ -18,6 +19,7 @@ from . import config
 _MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
 _MAX_PROJECT_INDEX = 64
 _MAX_PROJECT_FHS = 32
+_MAX_IMPORTED_SPOOLS = 5
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
@@ -26,15 +28,27 @@ def _is_safe_project_name(project):
     return config.is_safe_project_name(project)
 
 
+def _is_valid_event_project(project):
+    """统一校验事件所属项目键：与 registry 准入规则一致，支持合法中文/含空格/括号项目名与 script: 键。"""
+    if not isinstance(project, str):
+        return False
+    if config.is_safe_project_key(project):
+        return True
+    # 兼容自定义脚本任务键（如 script:send_notification）
+    if project.startswith("script:") and config.is_safe_project_key(project[len("script:"):]):
+        return True
+    return False
+
+
 def _safe_project_log_path(project):
-    """校验 project 名称合法性并返回受限在 PROJECT_LOGS 内的日志路径；非法返回 None。"""
-    if not _is_safe_project_name(project):
+    """校验 project 名称合法性并返回受限在 PROJECT_LOGS 内的防碰撞日志路径；非法返回 None。"""
+    if not _is_valid_event_project(project):
         return None
-    name = str(project).strip()
+    slug = config.safe_fs_slug(project)
     try:
         base = config.PROJECT_LOGS.resolve()
-        candidate = (base / "{0}.log".format(name)).resolve()
-        if not candidate.is_relative_to(base):
+        candidate = (base / "{0}.log".format(slug)).resolve()
+        if not candidate.is_relative_to(base) or candidate == base:
             return None
         return candidate
     except (OSError, ValueError):
@@ -88,7 +102,7 @@ class EventBus:
             event.setdefault("ts", time.time())
             self._events.append(event)
             project = event.get("project")
-            if project and _is_safe_project_name(project):
+            if project and _is_valid_event_project(project):
                 bucket = self._project_index.get(project)
                 if bucket is None:
                     while len(self._project_index) >= _MAX_PROJECT_INDEX:
@@ -221,27 +235,82 @@ class EventBus:
             return [e for e in items if e.get("run_id") == run_id]
         return items
 
-    def drain_spool(self, path, expected_project=None):
+    def _rotate_imported_spools(self, spool_path):
+        """保留同类 spool 最近 _MAX_IMPORTED_SPOOLS 个 .imported 归档，防止无限堆积。"""
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            sp = Path(spool_path)
+            parent = sp.parent
+            if not parent.is_dir():
+                return
+            prefix = sp.name + "."
+            matches = sorted(
+                (p for p in parent.iterdir() if p.is_file() and (p.name == sp.name + ".imported" or (p.name.startswith(prefix) and p.name.endswith(".imported")))),
+                key=lambda p: p.stat().st_mtime_ns,
+                reverse=True,
+            )
+            for old in matches[_MAX_IMPORTED_SPOOLS:]:
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def drain_spool(self, path, expected_project=None, verify_hmac=False):
+        expected = str(expected_project or "").strip()
+        if not expected:
+            logging.getLogger("afk.events").warning(
+                "refused to drain spool %s without expected_project ownership constraint", path
+            )
+            return 0
+        sp = Path(path)
+        imported = sp.with_name("{0}.{1}.imported".format(sp.name, int(time.time())))
+        try:
+            with open(sp, "r", encoding="utf-8") as f:
                 lines = f.readlines()
-            os.replace(path, str(path) + ".imported")
+            os.replace(sp, imported)
         except FileNotFoundError:
             return 0
         except OSError as exc:
-            logging.getLogger("afk.events").debug("drain spool %s failed: %s", path, exc)
+            logging.getLogger("afk.events").debug("drain spool %s failed: %s", sp, exc)
             return 0
-        expected = str(expected_project or "").strip()
+        config.restrict_file_permissions(imported)
+        self._rotate_imported_spools(sp)
+        proj_token = self.issue_project_token(expected) if self._token else ""
         count = 0
         for line in lines:
             line = line.strip()
             if not line:
                 continue
             try:
-                ev = json.loads(line)
+                parsed = json.loads(line)
+                if not isinstance(parsed, dict):
+                    continue
+                if "t" in parsed and "raw" in parsed and isinstance(parsed.get("raw"), str):
+                    tag = str(parsed.get("t") or "")
+                    raw_payload = parsed["raw"]
+                    if verify_hmac and proj_token:
+                        expect_tag = hmac.new(
+                            proj_token.encode("utf-8"),
+                            raw_payload.encode("utf-8"),
+                            hashlib.sha256,
+                        ).hexdigest()[:16]
+                        if not hmac.compare_digest(tag, expect_tag):
+                            logging.getLogger("afk.events").warning(
+                                "dropped tampered spool event (HMAC mismatch) in %s spool", expected
+                            )
+                            continue
+                    ev = json.loads(raw_payload)
+                else:
+                    if verify_hmac and proj_token:
+                        logging.getLogger("afk.events").warning(
+                            "dropped unsigned spool event in %s spool", expected
+                        )
+                        continue
+                    ev = parsed
                 if not isinstance(ev, dict):
                     continue
-                if expected and str(ev.get("project") or "").strip() != expected:
+                if str(ev.get("project") or "").strip() != expected:
                     logging.getLogger("afk.events").warning(
                         "dropped forged spool event for %r inside %s spool",
                         ev.get("project"),

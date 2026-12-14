@@ -432,17 +432,47 @@ class Supervisor:
                 return False
         return self.run_chain(group_ids=group_ids, on_finish=on_finish, profile_id=profile_id)
 
+    def _known_spool_project_map(self):
+        """建立 spool 文件前缀（含新防碰撞 slug 与旧纯名）到真实项目/任务键的映射。"""
+        mapping = {}
+        known_keys = set(str(k) for k in (self._projects() or {}).keys())
+        known_keys.update(str(k) for k in (self._task_map or {}).keys())
+        try:
+            for task in normalize_chain_tasks(self.settings, self.registry):
+                if task.get("id"):
+                    known_keys.add(str(task["id"]))
+                if task.get("project"):
+                    known_keys.add(str(task["project"]))
+        except Exception:
+            pass
+        for k in known_keys:
+            mapping[config.safe_fs_slug(k)] = k
+            mapping.setdefault(k, k)
+        return mapping
+
     def _drain_spools(self, keys=None):
         try:
             if keys is None:
-                candidates = [(p, None) for p in sorted(config.PROJECT_LOGS.glob("*_spool.jsonl"))]
+                # 启动兜底：跨进程 token 已轮换，按文件名反查并强制校验事件归属（绝不传 expected_project=None）
+                slug_map = self._known_spool_project_map()
+                suffix = "_spool.jsonl"
+                for path in sorted(config.PROJECT_LOGS.glob("*" + suffix)):
+                    stem = path.name[: -len(suffix)]
+                    expected = slug_map.get(stem)
+                    if not expected and config.is_safe_project_key(stem):
+                        expected = stem
+                    if not expected:
+                        logging.getLogger("afk.supervisor").warning(
+                            "skipped orphan spool with unrecognized owner: %s", path.name
+                        )
+                        continue
+                    self.bus.drain_spool(path, expected_project=expected, verify_hmac=False)
             else:
-                candidates = [
-                    (config.PROJECT_LOGS / "{0}_spool.jsonl".format(config.safe_fs_slug(key)), str(key))
-                    for key in keys
-                ]
-            for path, expected_project in candidates:
-                self.bus.drain_spool(path, expected_project=expected_project)
+                # 同进程任务结束：强制校验归属 + 每行 HMAC 标签
+                for key in keys:
+                    skey = str(key)
+                    slug_path = config.PROJECT_LOGS / "{0}_spool.jsonl".format(config.safe_fs_slug(skey))
+                    self.bus.drain_spool(slug_path, expected_project=skey, verify_hmac=True)
         except Exception as exc:
             logging.getLogger("afk.supervisor").warning("spool drain failed: %s", exc)
 
@@ -750,6 +780,11 @@ class Supervisor:
         else:
             env.pop("AFK_EVENT_SPOOL", None)
         env["AFK_HEARTBEAT_SEC"] = str(self.settings.get("heartbeat_sec", 20))
+        mon_cfg = self.settings.get("monitor") or {}
+        env["AFK_INPUT_GUARD"] = "1" if bool(mon_cfg.get("input_guard", True)) else "0"
+        env["AFK_INPUT_TIMEOUT_SEC"] = str(
+            as_float(mon_cfg.get("input_timeout_sec", 0), 0.0, low=0, what="monitor.input_timeout_sec")
+        )
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env.pop("PYTHONUTF8", None)

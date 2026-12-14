@@ -71,7 +71,14 @@ function Ensure-BaahAdb {
         Write-Host "[BAAH] platform-tools SHA-256: $hash"
         Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
         $pt = Join-Path $tmpDir 'platform-tools'
-        if (Test-Path -LiteralPath (Join-Path $pt 'adb.exe')) {
+        $candAdb = Join-Path $pt 'adb.exe'
+        if (Test-Path -LiteralPath $candAdb) {
+            $sig = Get-AuthenticodeSignature -FilePath $candAdb
+            $subj = if ($sig -and $sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }
+            if ($sig.Status -ne 'Valid' -or $subj -notmatch 'Google') {
+                throw "adb.exe Authenticode signature check failed (Status=$($sig.Status), Subject=$subj)"
+            }
+            Write-Host "[BAAH] adb.exe signature verified: $subj"
             Copy-Item -Path (Join-Path $pt '*') -Destination $adbDir -Recurse -Force
             return (Test-Path -LiteralPath $adbExe)
         }
@@ -124,20 +131,50 @@ function Ensure-BaahAria2 {
         $zipLen = (Get-Item -LiteralPath $tmpZip).Length
         if ($zipLen -le 0 -or $zipLen -gt (256MB)) { throw "unexpected aria2 archive size: $zipLen" }
         $gotHash = (Get-FileHash -LiteralPath $tmpZip -Algorithm SHA256).Hash.ToLower()
+        $wantHash = ''
         $expectedDigest = [string]($asset.digest)
         if ($expectedDigest -match '^sha256:([0-9a-fA-F]{64})$') {
             $wantHash = $Matches[1].ToLower()
+        } else {
+            $sumAsset = $rel.assets | Where-Object {
+                $_.name -ieq ($asset.name + '.sha256') -or $_.name -imatch '^(sha256sums|checksums)(\.txt)?$'
+            } | Select-Object -First 1
+            if ($sumAsset -and ([string]$sumAsset.browser_download_url).StartsWith('https://', [System.StringComparison]::OrdinalIgnoreCase)) {
+                try {
+                    $sumText = Invoke-RestMethod -Uri $sumAsset.browser_download_url -Headers $headers -TimeoutSec 30
+                    foreach ($line in ([string]$sumText -split "`r?`n")) {
+                        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                            $h = $Matches[1].ToLower()
+                            $fn = [System.IO.Path]::GetFileName($Matches[2].Trim())
+                            if ($fn -ieq $asset.name) { $wantHash = $h; break }
+                        }
+                    }
+                } catch {
+                    Write-Warning "[BAAH] failed to fetch aria2 checksum file: $_"
+                }
+            }
+        }
+        $shaFile = Join-Path $ariaDir '.afk_sha256'
+        $tagName = [string]$rel.tag_name
+        if ($wantHash) {
             if ($gotHash -ne $wantHash) {
                 throw "aria2 SHA-256 mismatch: expected $wantHash, got $gotHash"
             }
             Write-Host "[BAAH] aria2 SHA-256 verified: $gotHash"
         } else {
-            Write-Host "[BAAH] aria2 SHA-256: $gotHash"
+            if (Test-Path -LiteralPath $shaFile) {
+                $prevLine = (Get-Content -LiteralPath $shaFile -Raw -ErrorAction SilentlyContinue).Trim()
+                if ($prevLine -match '^(\S+)\s+([0-9a-fA-F]{64})$' -and $Matches[1] -eq $tagName -and $Matches[2].ToLower() -ne $gotHash) {
+                    throw "aria2 TOFU SHA-256 changed for same tag $tagName (prev=$($Matches[2]), got=$gotHash)"
+                }
+            }
+            Write-Warning "[BAAH] upstream aria2 release has no sha256; recording TOFU hash: $gotHash"
         }
         Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
         $found = Get-ChildItem -LiteralPath $tmpDir -Recurse -File -Filter 'aria2c.exe' | Select-Object -First 1
         if ($found) {
             Copy-Item -LiteralPath $found.FullName -Destination $ariaExe -Force
+            Set-Content -LiteralPath $shaFile -Value "$tagName $gotHash" -Encoding utf8 -ErrorAction SilentlyContinue
             return (Test-Path -LiteralPath $ariaExe)
         }
     } catch {

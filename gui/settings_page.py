@@ -581,6 +581,28 @@ class SettingsPage(QWidget):
         chain_row.addWidget(self.hang_timeout_spin)
         chain_row.addStretch(1)
         self.chain_card.body.addLayout(chain_row)
+
+        r_input_guard, self.input_guard_check = _toggle_row(
+            "拦截子项目阻塞式 input() 提示",
+            "挂机期间防止第三方脚本因等待回车而卡死（对应 monitor.input_guard，关闭后保留原交互）",
+            checked=True,
+        )
+        self.input_guard_check.toggled.connect(self._save_chain_policy)
+        self.chain_card.body.addWidget(r_input_guard)
+
+        input_to_row = QHBoxLayout()
+        input_to_row.setSpacing(10)
+        self.input_timeout_spin = QSpinBox()
+        self.input_timeout_spin.setRange(0, 600)
+        self.input_timeout_spin.setPrefix("input() 等待超时 ")
+        self.input_timeout_spin.setSuffix(" 秒（0 = 立即返回）")
+        self.input_timeout_spin.setToolTip("设为 0 时无人值守立即跳过阻塞输入；设为正数可等待人工输入后再超时放行")
+        self.input_timeout_spin.valueChanged.connect(
+            lambda _v: self._queue_save("chain_policy", self._save_chain_policy)
+        )
+        input_to_row.addWidget(self.input_timeout_spin)
+        input_to_row.addStretch(1)
+        self.chain_card.body.addLayout(input_to_row)
         auto_tab.addWidget(self.chain_card)
 
         self.post_card = _SectionCard(
@@ -1278,6 +1300,11 @@ class SettingsPage(QWidget):
         self.hang_timeout_spin.setValue(
             _as_int(settings.get("hang_timeout_sec", 1800), 1800, 60, 14400, what="hang_timeout_sec")
         )
+        mon_cfg = settings.get("monitor") or {}
+        self.input_guard_check.setChecked(bool(mon_cfg.get("input_guard", True)))
+        self.input_timeout_spin.setValue(
+            _as_int(mon_cfg.get("input_timeout_sec", 0), 0, 0, 600, what="monitor.input_timeout_sec")
+        )
 
         post_cfg = settings.get("post_actions") or {}
         p_idx = self.post_combo.findData(str(post_cfg.get("after_all", "none")))
@@ -1540,6 +1567,8 @@ class SettingsPage(QWidget):
         retry_end = bool(self.chain_retry_end_check.isChecked())
         max_att = int(self.chain_max_attempts.value())
         hang_sec = int(self.hang_timeout_spin.value())
+        input_guard = bool(self.input_guard_check.isChecked())
+        input_timeout = int(self.input_timeout_spin.value())
 
         def mutate(settings):
             chain = settings.setdefault("chain", {})
@@ -1547,6 +1576,9 @@ class SettingsPage(QWidget):
             chain["retry_failed_at_end"] = retry_end
             chain["max_attempts_per_project"] = max_att
             settings["hang_timeout_sec"] = hang_sec
+            mon = settings.setdefault("monitor", {})
+            mon["input_guard"] = input_guard
+            mon["input_timeout_sec"] = input_timeout
 
         self._mutate_settings(mutate)
 

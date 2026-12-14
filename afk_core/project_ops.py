@@ -1432,6 +1432,32 @@ def _safe_extract_zip(
                     dst.write(chunk)
 
 
+_RELEASE_SHA256_FILE = ".afk_release_sha256"
+
+
+def _load_recorded_release_sha256(target_dir):
+    """读取目标目录中记录的上次安装 Release 哈希（JSON: tag / asset_name / sha256）。"""
+    path = Path(target_dir) / _RELEASE_SHA256_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and _parse_sha256_digest(data.get("sha256")):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _save_recorded_release_sha256(target_dir, tag, asset_name, sha256_hex):
+    try:
+        path = Path(target_dir) / _RELEASE_SHA256_FILE
+        payload = {"tag": str(tag), "asset_name": str(asset_name), "sha256": str(sha256_hex).lower()}
+        config.write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2))
+    except OSError as exc:
+        log.debug("save release sha256 record failed: %s", exc)
+
+
 def download_and_extract_github_release(
     repo,
     asset_pattern,
@@ -1441,6 +1467,7 @@ def download_and_extract_github_release(
     release_info=None,
     expected_sha256=None,
     max_download_bytes=MAX_RELEASE_DOWNLOAD_BYTES,
+    require_checksum=False,
 ):
     """下载并解压 GitHub 最新 Release 压缩包，升级时自动保留用户配置/日志目录。"""
     log_cb = log_cb or (lambda _text: None)
@@ -1519,12 +1546,32 @@ def download_and_extract_github_release(
                 )
             log_cb("SHA-256 完整性校验通过：{0}".format(got_sha256[:16] + "…"))
         else:
+            strict_cfg = bool(
+                require_checksum
+                or ((config.settings().get("security") or {}).get("require_release_checksum", False))
+            )
+            if strict_cfg:
+                raise RuntimeError(
+                    "严格校验模式已开启，但上游发布资产 {0} ({1}) 未提供 SHA-256 摘要，已拒绝安装".format(
+                        asset_name, tag
+                    )
+                )
+            prev_rec = _load_recorded_release_sha256(target_dir)
+            if prev_rec and str(prev_rec.get("tag") or "") == str(tag):
+                prev_hash = _parse_sha256_digest(prev_rec.get("sha256"))
+                if prev_hash and not hmac.compare_digest(got_sha256, prev_hash):
+                    raise RuntimeError(
+                        "检测到同版本 {0} 发布资产 SHA-256 与历史记录不一致（历史 {1}，本次 {2}），疑似上游资产被静默替换，已中止".format(
+                            tag, prev_hash, got_sha256
+                        )
+                    )
             log.warning("release asset %s (%s) has no upstream sha256; computed=%s", asset_name, tag, got_sha256)
-            log_cb("提示：上游未提供 SHA-256 摘要，实测 SHA-256={0}".format(got_sha256))
+            log_cb("提示：上游未提供 SHA-256 摘要，已记录本地 TOFU 摘要 SHA-256={0}".format(got_sha256))
         log_cb("正在解压到 {0} ...".format(target_dir))
         _safe_extract_zip(tmp_path, target_dir, preserve_dirs=preserve_dirs)
         marker = Path(target_dir) / _RELEASE_VERSION_FILE
         marker.write_text(tag + "\n", encoding="utf-8")
+        _save_recorded_release_sha256(target_dir, tag, asset_name, got_sha256)
         log_cb("已安装版本 {0}".format(tag))
         return tag
     finally:

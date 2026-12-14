@@ -53,7 +53,14 @@ PATCHES = {
                 "id": "baah-error-exit",
                 "file": "main.py",
                 "anchor": 'input("Error, Enter to exit/错误，回车退出:")',
-                "insert": "        sys.exit(1)\n",
+                "insert": (
+                    "        try:\n"
+                    "            import afk_hook as _afk_hook\n"
+                    '            _afk_hook.mark_error("BAAH exited at error prompt")\n'
+                    "        except Exception:\n"
+                    "            pass\n"
+                    "        sys.exit(1)\n"
+                ),
             },
         ],
     },

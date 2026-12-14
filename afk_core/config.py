@@ -1,7 +1,9 @@
 import copy
+import hashlib
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -81,7 +83,7 @@ def is_safe_project_key(name):
     text = name.strip()
     if not text or text != name:
         return False
-    if text in (".", "..") or text.endswith("."):
+    if text in (".", "..") or text.startswith(".") or text.endswith("."):
         return False
     if any(ch in INVALID_FILENAME_CHARS or ord(ch) < 32 for ch in text):
         return False
@@ -105,22 +107,54 @@ def is_safe_project_name(project):
 
 
 def safe_fs_slug(name, default="unknown"):
-    """将任意任务/项目标识符规整为安全单段文件名（用于报告目录与 spool 文件，防止路径逃逸与保留名）。"""
+    """将任意任务/项目标识符规整为防碰撞的安全单段文件名（附原名 SHA-256 前 8 位摘要）。"""
     raw = str(name or "").strip()
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")
     if not cleaned or cleaned in (".", "..") or is_reserved_win_name(cleaned):
         cleaned = "_{0}".format(cleaned) if cleaned and cleaned not in (".", "..") else default
-    return cleaned[:96]
+    if not raw:
+        return default
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    base = cleaned[: 96 - 9]
+    return "{0}-{1}".format(base, digest)
 
 
 def restrict_file_permissions(path):
-    """尽量收紧敏感文件权限为仅当前用户读写（POSIX 0o600；Windows 静默忽略）。"""
+    """收紧敏感文件权限为仅当前用户读写（Windows 用 icacls ACL；POSIX 用 0o600）。"""
+    target_path = Path(path)
+    if not target_path.exists():
+        return False
     if os.name == "nt":
-        return
+        try:
+            user = (os.environ.get("USERNAME") or "").strip()
+            if not user:
+                return False
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                [
+                    "icacls",
+                    str(target_path),
+                    "/inheritance:r",
+                    "/grant:r",
+                    "{0}:(F)".format(user),
+                    "/remove:g",
+                    "*S-1-5-32-545",  # BUILTIN\Users
+                    "*S-1-5-11",      # NT AUTHORITY\Authenticated Users
+                    "*S-1-1-0",       # Everyone
+                ],
+                capture_output=True,
+                timeout=10,
+                creationflags=creationflags,
+            )
+            return proc.returncode == 0
+        except (OSError, subprocess.SubprocessError) as exc:
+            logging.getLogger("afk.config").debug("restrict windows ACL on %s failed: %s", target_path, exc)
+            return False
     try:
-        os.chmod(Path(path), 0o600)
+        os.chmod(target_path, 0o600)
+        return True
     except OSError:
-        pass
+        return False
 
 
 def load_yaml(path, default=None):
@@ -220,10 +254,16 @@ def _write_atomic(path, text):
 
 
 def save_yaml(path, data):
+    target = Path(path)
     _write_atomic(
-        path,
+        target,
         yaml.dump(data, Dumper=_YAML_DUMPER, allow_unicode=True, sort_keys=False),
     )
+    try:
+        if target.resolve(strict=False) == Path(SETTINGS_YAML).resolve(strict=False):
+            restrict_file_permissions(target)
+    except OSError:
+        pass
 
 
 def write_text_atomic(path, text):
@@ -330,6 +370,8 @@ _SETTINGS_SECTIONS = (
     "gui",
     "schedule",
     "pre_run",
+    "monitor",
+    "security",
 )
 
 

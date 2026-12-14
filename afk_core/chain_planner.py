@@ -63,6 +63,7 @@ class ProjectRun:
         self.pid_create_time = None
         self.status = "pending"
         self.exit_code = None
+        self.created_at = time.time()
         self.started_at = None
         self.finished_at = None
         self.hanging = False
@@ -75,8 +76,9 @@ class ProjectRun:
         self.finished_by_pattern = False
         self.window_seen = False
         self.finished_event = threading.Event()
-        self.out_log = config.PROJECT_LOGS / "{0}_{1}.out.log".format(key, self.run_id)
-        self.err_log = config.PROJECT_LOGS / "{0}_{1}.err.log".format(key, self.run_id)
+        safe_slug = config.safe_fs_slug(key)
+        self.out_log = config.PROJECT_LOGS / "{0}_{1}.out.log".format(safe_slug, self.run_id)
+        self.err_log = config.PROJECT_LOGS / "{0}_{1}.err.log".format(safe_slug, self.run_id)
 
     @property
     def alive(self):

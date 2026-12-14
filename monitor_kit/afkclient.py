@@ -1,4 +1,6 @@
 import atexit
+import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -226,13 +228,19 @@ class AfkClient:
     def _spool_write(self, payload):
         if not self.spool:
             return
+        tok = self.project_token or self.token
+        if tok:
+            tag = hmac.new(tok.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+            line = json.dumps({"t": tag, "raw": payload}, ensure_ascii=False)
+        else:
+            line = payload
         with self._spool_lock:
             try:
                 parent = os.path.dirname(self.spool)
                 if parent:
                     os.makedirs(parent, exist_ok=True)
                 with open(self.spool, "a", encoding="utf-8") as f:
-                    f.write(payload + "\n")
+                    f.write(line + "\n")
             except OSError:
                 pass
 
