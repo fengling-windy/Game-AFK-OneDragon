@@ -1,5 +1,6 @@
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -65,7 +66,7 @@ from afk_core.events import EventBus
 from afk_core.idle import IdleWatcher
 from afk_core.repair import RepairEngine
 from afk_core.scheduler import Scheduler
-from afk_core.supervisor import Supervisor
+from afk_core.supervisor import Supervisor, is_admin
 
 from gui.modern import (
     AnimatedButton,
@@ -307,8 +308,9 @@ class MainWindow(QMainWindow):
     COMPACT_NAV_WIDTH = 820
     MOBILE_BREAKPOINT = 640
 
-    def __init__(self):
+    def __init__(self, elevate_declined=False):
         super().__init__()
+        self._elevate_declined = bool(elevate_declined)
         self.settings = config.settings()
         self.auto_run_requested = "--autorun" in sys.argv
         self.start_in_tray = "--tray" in sys.argv
@@ -427,6 +429,12 @@ class MainWindow(QMainWindow):
             self._append_log("core", "warn", "启动更新没能开始：{0}".format(exc))
             logging.getLogger("afk.gui").warning("startup updates failed: %s", exc)
 
+        if self._elevate_declined:
+            self._append_log(
+                "core",
+                "warn",
+                "管理员权限请求已取消或失败，当前以普通权限运行（可在「设置 → 常规」关闭「以管理员权限运行」）",
+            )
         if self.auto_run_requested:
             self._append_log("core", "info", "--autorun 已启用，2 秒后自动开始一键挂机")
             QTimer.singleShot(2000, self.start_chain)
@@ -603,11 +611,14 @@ class MainWindow(QMainWindow):
         )
         page.order_changed.connect(self._on_order_changed)
         page.scripts_changed.connect(self._on_scripts_changed)
+        page.chain_start_requested.connect(self.start_chain)
+        page.chain_stop_requested.connect(self.stop_all)
         page.start_requested.connect(self.start_project)
         page.stop_requested.connect(self.stop_project)
         page.logs_requested.connect(self.show_project_logs)
         page.gui_requested.connect(self.open_project_page)
         self._order_page_inst = page
+        self._sync_order_page_chain_state()
         if self._order_slot is not None:
             idx = self.stack.indexOf(self._order_slot)
             if idx >= 0:
@@ -690,6 +701,7 @@ class MainWindow(QMainWindow):
         page.run_updates_requested.connect(self.run_updates)
         page.run_mumu_updater_requested.connect(self.run_mumu_updater)
         page.verify_patches_requested.connect(self.verify_patches)
+        page.relaunch_admin_requested.connect(self.relaunch_as_admin)
         self._settings_page_inst = page
         if self._settings_slot is not None:
             idx = self.stack.indexOf(self._settings_slot)
@@ -1048,6 +1060,7 @@ class MainWindow(QMainWindow):
         runs = (snapshot or {}).get("runs") or {}
         queue = (snapshot or {}).get("chain_queue") or []
         chain_status = (snapshot or {}).get("chain_status") or "idle"
+        last_round = (snapshot or {}).get("last_round")
         stage.update_stage(
             tasks=tasks,
             runs=runs,
@@ -1057,6 +1070,7 @@ class MainWindow(QMainWindow):
             config_of=lambda k: self._task_display_info(k)[1],
             color_of=self._project_color,
             status_of=self._status_pair,
+            last_round=last_round,
         )
 
     def visible_card_keys(self):
@@ -1496,6 +1510,23 @@ class MainWindow(QMainWindow):
     def stop_project(self, key):
         threading.Thread(target=self.supervisor.stop_project, args=(key,), daemon=True, name="afk-stop-" + key).start()
 
+    def relaunch_as_admin(self):
+        """以管理员权限重新启动当前程序并退出当前普通权限实例。"""
+        if os.name != "nt":
+            self._append_log("core", "info", "当前系统不支持 Windows 管理员提权重启")
+            return
+        if is_admin():
+            self._append_log("core", "info", "当前已处于管理员权限运行")
+            return
+        busy = self._busy_project_keys()
+        if not self._confirm_quit_with_busy(busy):
+            return
+        if _relaunch_as_admin():
+            self._append_log("core", "info", "已请求以管理员权限重启，即将关闭当前窗口…")
+            self._quit()
+        else:
+            self._append_log("core", "warn", "管理员提权重启已取消或失败，继续以当前权限运行")
+
     def stop_all(self, _checked=False):
         """在后台线程执行全部停止（kill_tree / psutil 扫描 / 落盘），避免阻塞 GUI 主线程。"""
         if getattr(self, "_stopping_all", False):
@@ -1503,6 +1534,7 @@ class MainWindow(QMainWindow):
         self._stopping_all = True
         if hasattr(self, "stop_all_btn"):
             self.stop_all_btn.setEnabled(False)
+        self._sync_order_page_chain_state()
 
         def _worker():
             try:
@@ -1815,6 +1847,28 @@ class MainWindow(QMainWindow):
         self.pause_btn.setEnabled(True)
         self._sync_chain_controls()
 
+    def _sync_order_page_chain_state(self, snapshot=None):
+        """把当前任务链 / 单项目运行态同步到「运行」页的开始/停止按钮。"""
+        page = getattr(self, "_order_page_inst", None)
+        if page is None or not hasattr(page, "set_chain_state"):
+            return
+        if snapshot is None:
+            try:
+                snapshot = self.supervisor.status_snapshot()
+            except Exception:
+                snapshot = {}
+        chain = str((snapshot or {}).get("chain_status") or "idle")
+        runs = (snapshot or {}).get("runs") or {}
+        has_running = any(
+            isinstance(r, dict) and r.get("status") in ("running", "hang")
+            for r in runs.values()
+        )
+        page.set_chain_state(
+            chain_status=chain,
+            has_running=has_running,
+            stopping=bool(getattr(self, "_stopping_all", False)),
+        )
+
     def _sync_chain_controls(self, snapshot=None):
         """按链状态同步「开始 / 暂停·继续」按钮；状态未变时直接短路跳过属性写入。"""
         if snapshot is None:
@@ -1823,6 +1877,7 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 logging.getLogger("afk.gui").debug("status snapshot failed: %s", exc)
                 snapshot = {}
+        self._sync_order_page_chain_state(snapshot)
         chain = str((snapshot or {}).get("chain_status") or "idle")
         state = chain if chain in ("running", "paused") else "idle"
         combo = getattr(self, "overview_profile_combo", None)
@@ -2515,7 +2570,72 @@ def _force_show(window):
         QTimer.singleShot(delay, window, _attempt)
 
 
+def _relaunch_as_admin(extra_args=None):
+    """通过 Windows ShellExecuteW('runas') 以管理员权限重新拉起自身。"""
+    if os.name != "nt":
+        return False
+    raw_args = list(sys.argv[1:] if extra_args is None else extra_args)
+    filtered = [str(a) for a in raw_args if str(a) not in ("--elevated-retry", "--no-elevate")]
+    filtered.append("--elevated-retry")
+
+    if getattr(sys, "frozen", False):
+        target_exe = Path(sys.executable).resolve()
+        cmd_args = filtered
+    else:
+        py_exe = Path(sys.executable).resolve()
+        pyw_candidate = py_exe.with_name("pythonw.exe")
+        target_exe = pyw_candidate if pyw_candidate.is_file() else py_exe
+        cmd_args = [str(Path(__file__).resolve())] + filtered
+
+    params = subprocess.list2cmdline(cmd_args)
+    try:
+        import ctypes
+
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            None,
+            "runas",
+            str(target_exe),
+            params,
+            str(ROOT),
+            1,  # SW_SHOWNORMAL
+        )
+        return int(ret) > 32
+    except Exception as exc:
+        logging.getLogger("afk.gui").warning("UAC elevation failed: %s", exc)
+        return False
+
+
+def _maybe_auto_elevate():
+    """根据设置 `gui.run_as_admin`（默认 True）在启动 GUI 前自动提权。
+
+    返回状态字符串：
+      - "elevated"      : 已成功拉起提权进程，调用方应直接退出当前进程；
+      - "declined"      : 用户取消或提权失败，继续以普通权限打开；
+      - "already_admin" / "disabled" / "skip": 无需提权。
+    """
+    if os.name != "nt":
+        return "skip"
+    argv_set = set(sys.argv[1:])
+    if "--cli" in argv_set or "--no-elevate" in argv_set or "--elevated-retry" in argv_set:
+        return "skip"
+    if (
+        os.environ.get("AFK_NO_ELEVATE") == "1"
+        or os.environ.get("AFK_DRY_RUN") == "1"
+        or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
+    ):
+        return "skip"
+    gui_cfg = config.settings().get("gui") or {}
+    if not bool(gui_cfg.get("run_as_admin", True)):
+        return "disabled"
+    if is_admin():
+        return "already_admin"
+    return "elevated" if _relaunch_as_admin() else "declined"
+
+
 def main():
+    elev_state = _maybe_auto_elevate()
+    if elev_state == "elevated":
+        return 0
     app = QApplication(sys.argv)
     # 主题在开窗前就要生效：MainWindow 的卡片、按钮、背景底板都是按当前主题
     # 取色构造的，先建窗口再换肤会有一帧旧配色（且 AnimatedButton 的快照已定）。
@@ -2524,7 +2644,7 @@ def main():
     _startup_scale = normalize_ui_scale(_startup_gui.get("ui_scale", 1.0))
     apply_theme(app, _startup_theme, ui_scale=_startup_scale)
     app.setQuitOnLastWindowClosed(False)
-    window = MainWindow()
+    window = MainWindow(elevate_declined=(elev_state == "declined"))
     if window.start_in_tray:
         window.tray.showMessage("Game-AFK-OneDragon", "已在托盘启动，自动挂机进行中", QSystemTrayIcon.Information, 3000)
     else:

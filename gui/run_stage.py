@@ -260,6 +260,42 @@ def _fmt_elapsed(seconds):
     return "{0}:{1:02d}:{2:02d}".format(h, m, s) if h else "{0:02d}:{1:02d}".format(m, s)
 
 
+def _fmt_duration_short(seconds):
+    if seconds is None:
+        return ""
+    try:
+        sec = max(0, int(round(float(seconds))))
+    except (TypeError, ValueError):
+        return ""
+    if sec < 60:
+        return "{0}秒".format(sec)
+    m, s = divmod(sec, 60)
+    if m < 60:
+        return "{0}分{1:02d}秒".format(m, s) if s else "{0}分钟".format(m)
+    h, m = divmod(m, 60)
+    return "{0}时{1:02d}分".format(h, m)
+
+
+def _fmt_round_time(ts):
+    if not isinstance(ts, (int, float)) or ts <= 0:
+        return ""
+    try:
+        lt = time.localtime(ts)
+        now = time.localtime()
+        today_ymd = (now.tm_year, now.tm_mon, now.tm_mday)
+        item_ymd = (lt.tm_year, lt.tm_mon, lt.tm_mday)
+        if item_ymd == today_ymd:
+            return time.strftime("今天 %H:%M", lt)
+        yest = time.localtime(time.time() - 86400)
+        if item_ymd == (yest.tm_year, yest.tm_mon, yest.tm_mday):
+            return time.strftime("昨天 %H:%M", lt)
+        if lt.tm_year == now.tm_year:
+            return time.strftime("%m-%d %H:%M", lt)
+        return time.strftime("%Y-%m-%d %H:%M", lt)
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
 class _SideCard(QFrame):
     """上一个 / 下一个：弱化的信息卡。"""
 
@@ -267,6 +303,7 @@ class _SideCard(QFrame):
         super().__init__(parent)
         self.setObjectName("stageSideCard")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self._default_badge = badge
         self._empty_text = empty_text
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 11, 14, 11)
@@ -292,10 +329,11 @@ class _SideCard(QFrame):
         self.title.setObjectName("stageSideTitle")
         self.config = QLabel("")
         self.config.setObjectName("configPill")
+        self.config.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         title_row.addWidget(self.bar)
         title_row.addWidget(self.empty_icon)
         title_row.addWidget(self.title, 1)
-        title_row.addWidget(self.config)
+        title_row.addWidget(self.config, 0, Qt.AlignVCenter)
         layout.addLayout(title_row)
         self.detail = ElidedLabel("", min_width=40, max_hint_width=300)
         self.detail.setObjectName("cardDetail")
@@ -313,17 +351,31 @@ class _SideCard(QFrame):
         col = themes.resolve(current_theme())["text_dim"]
         self.empty_icon.setPixmap(icons.make("inbox", col, sz).pixmap(sz, sz))
 
-    def set_info(self, info, empty_override=None, empty_status=None, empty_status_color=None):
+    def set_info(
+        self,
+        info,
+        empty_override=None,
+        empty_status=None,
+        empty_status_color=None,
+        badge_override=None,
+        tooltip="",
+    ):
         """info=None 表示空状态；empty_override 可按上下文（如重启后今日已完成）定制提示文案。"""
+        badge_text = badge_override or self._default_badge
+        tip_text = str(tooltip or "")
         sig = (
             tuple(sorted(info.items())) if info else None,
             empty_override,
             empty_status,
             empty_status_color,
+            badge_text,
+            tip_text,
         )
         if sig == self._sig:
             return
         self._sig = sig
+        self.badge.setText(badge_text)
+        self.setToolTip(tip_text)
         if not info:
             self.bar.hide()
             self.empty_icon.show()
@@ -505,12 +557,24 @@ class RunStageWidget(QWidget):
         self.rows_layout.addWidget(row)
         return row
 
-    def update_stage(self, tasks, runs, queue, chain_status, name_of, config_of, color_of, status_of):
+    def update_stage(
+        self,
+        tasks,
+        runs,
+        queue,
+        chain_status,
+        name_of,
+        config_of,
+        color_of,
+        status_of,
+        last_round=None,
+    ):
         """
         tasks: 任务 id 列表（运行顺序里启用的，按顺序）
         runs: 快照里的 runs
         queue: 链队列（id 列表）；链没在跑时为空
         name_of/config_of/color_of(key) 取显示名 / 配置 / 颜色；status_of(status)->(文字, 颜色)
+        last_round: 上一轮运行摘要（未开始时在「上一个任务」处展示）
         """
         runs = runs or {}
         running = [k for k, r in runs.items() if isinstance(r, dict) and r.get("status") in LIVE]
@@ -527,11 +591,38 @@ class RunStageWidget(QWidget):
             if k not in running and (k not in runs or runs[k].get("status") == "pending")
         ]
         next_key = upcoming[0] if upcoming else None
+        not_started = (not running) and (chain_status not in ("running", "paused"))
 
         def _snap(key):
             r = runs.get(key) or {}
             return (key, r.get("status"), r.get("pid"), r.get("last_message"),
                     r.get("attempt"), r.get("started_at"), r.get("exit_code"))
+
+        def _round_sig(rd):
+            if not isinstance(rd, dict):
+                return None
+            t_list = rd.get("tasks") if isinstance(rd.get("tasks"), list) else []
+            return (
+                rd.get("status"),
+                rd.get("finished_at"),
+                rd.get("duration_sec"),
+                rd.get("profile_name"),
+                rd.get("total"),
+                rd.get("ok_count"),
+                rd.get("failed_count"),
+                rd.get("stopped_count"),
+                tuple(
+                    (
+                        t.get("id"),
+                        name_of(t.get("id")) if t.get("id") else "",
+                        t.get("status"),
+                        t.get("duration_sec"),
+                        t.get("last_message"),
+                    )
+                    for t in t_list
+                    if isinstance(t, dict)
+                ),
+            )
 
         sig = (
             tuple(_snap(k) for k in running),
@@ -540,6 +631,7 @@ class RunStageWidget(QWidget):
             len(upcoming),
             tuple(base).__len__(),
             chain_status,
+            _round_sig(last_round) if not_started else None,
             tuple((k, (runs.get(k) or {}).get("status"), name_of(k)) for k in tasks),
             tuple((k, name_of(k), config_of(k)) for k in ([prev_key, next_key] + running) if k),
             tuple(color_of(k) for k in ([prev_key, next_key] + running) if k),
@@ -562,16 +654,148 @@ class RunStageWidget(QWidget):
                 "status_text": text, "status_color": color, "detail": detail,
             }
 
-        prev_info = _side(prev_key, True)
-        if prev_info is None and chain_status == "success":
-            ok_text, ok_col = status_of("success")
-            self.prev_card.set_info(
-                None,
-                empty_override="今日任务链已全部完成",
-                empty_status=ok_text,
-                empty_status_color=ok_col,
+        def _build_last_round_card(rd):
+            if not isinstance(rd, dict):
+                return None, ""
+            t_list = [t for t in (rd.get("tasks") or []) if isinstance(t, dict) and t.get("id")]
+            if not t_list:
+                return None, ""
+            total = int(rd.get("total") or len(t_list))
+            ok_cnt = int(
+                rd.get("ok_count")
+                if rd.get("ok_count") is not None
+                else sum(1 for t in t_list if t.get("status") in ("success", "success_unverified"))
             )
+            fail_cnt = int(
+                rd.get("failed_count")
+                if rd.get("failed_count") is not None
+                else sum(1 for t in t_list if t.get("status") in ("failed", "hang"))
+            )
+            r_status = str(rd.get("status") or "")
+            if r_status not in ("success", "failed", "stopped"):
+                r_status = "failed" if fail_cnt > 0 else ("success" if ok_cnt == total else "stopped")
+            if r_status == "success":
+                st_text, st_col = "全部完成", status_of("success")[1]
+            elif r_status == "failed":
+                st_text, st_col = "有失败", status_of("failed")[1]
+            else:
+                st_text, st_col = "已停止", status_of("stopped")[1]
+
+            dur_txt = _fmt_duration_short(rd.get("duration_sec"))
+            if r_status == "success":
+                title_txt = (
+                    "完成 {0}/{1} · {2}".format(ok_cnt, total, dur_txt)
+                    if dur_txt
+                    else "完成 {0}/{1} 个任务".format(ok_cnt, total)
+                )
+            elif r_status == "failed":
+                if ok_cnt == 0:
+                    title_txt = "失败 {0}/{1} 个任务".format(fail_cnt, total)
+                else:
+                    title_txt = "完成 {0}/{1} · 失败 {2}".format(ok_cnt, total, fail_cnt)
+            else:
+                title_txt = "已停止 · 完成 {0}/{1}".format(ok_cnt, total)
+
+            time_txt = _fmt_round_time(rd.get("finished_at") or rd.get("started_at"))
+            prof_name = str(rd.get("profile_name") or "").strip()
+
+            sym_map = {
+                "success": "✓",
+                "success_unverified": "✓",
+                "failed": "✗",
+                "hang": "✗",
+                "stopped": "■",
+            }
+            item_parts = []
+            tip_head = "上一轮运行：{0}".format(st_text)
+            if time_txt:
+                tip_head += "（{0}）".format(time_txt)
+            if prof_name:
+                tip_head += " · 配置：{0}".format(prof_name)
+            if dur_txt:
+                tip_head += " · 耗时 {0}".format(dur_txt)
+            tip_lines = [tip_head]
+            for idx, item in enumerate(t_list, 1):
+                tid = str(item.get("id"))
+                t_name = name_of(tid)
+                t_st = str(item.get("status") or "pending")
+                sym = sym_map.get(t_st, "·")
+                item_parts.append("{0} {1}".format(t_name, sym))
+                t_label = status_of(t_st)[0]
+                t_dur = _fmt_duration_short(item.get("duration_sec"))
+                t_msg = str(item.get("last_message") or "").strip()
+                line = "{0}. {1}：{2}".format(idx, t_name, t_label)
+                if t_dur:
+                    line += "（{0}）".format(t_dur)
+                if t_msg:
+                    line += " - {0}".format(t_msg)
+                tip_lines.append(line)
+
+            if len(t_list) == 1 and t_list[0].get("status") in ("failed", "hang") and t_list[0].get("last_message"):
+                detail_txt = "{0} · {1}".format(item_parts[0], str(t_list[0]["last_message"]).strip())
+            else:
+                detail_txt = " · ".join(item_parts)
+
+            status_display = "{0} · {1}".format(st_text, time_txt) if time_txt else st_text
+            return (
+                {
+                    "title": title_txt,
+                    "config": "",
+                    "color": st_col,
+                    "status_text": status_display,
+                    "status_color": st_col,
+                    "detail": detail_txt,
+                },
+                "\n".join(tip_lines),
+            )
+
+        if not_started:
+            effective_round = last_round
+            if not (isinstance(effective_round, dict) and effective_round.get("tasks")) and finished:
+                t_items = []
+                for k in finished:
+                    r = runs.get(k) or {}
+                    t_start = r.get("started_at")
+                    t_end = r.get("finished_at")
+                    t_dur = (
+                        round(float(t_end - t_start), 1)
+                        if isinstance(t_start, (int, float)) and isinstance(t_end, (int, float)) and t_end >= t_start
+                        else None
+                    )
+                    t_items.append(
+                        {
+                            "id": k,
+                            "status": r.get("status") or "stopped",
+                            "started_at": t_start,
+                            "finished_at": t_end,
+                            "duration_sec": t_dur,
+                            "last_message": r.get("last_message") or "",
+                        }
+                    )
+                effective_round = {
+                    "status": chain_status if chain_status in ("success", "failed", "stopped") else "",
+                    "finished_at": max((x.get("finished_at") or 0 for x in t_items), default=None),
+                    "tasks": t_items,
+                }
+            round_info, round_tip = _build_last_round_card(effective_round)
+            if round_info is not None:
+                self.prev_card.set_info(
+                    round_info,
+                    badge_override="上一轮运行",
+                    tooltip=round_tip,
+                )
+            elif chain_status == "success":
+                ok_text, ok_col = status_of("success")
+                self.prev_card.set_info(
+                    None,
+                    empty_override="今日任务链已全部完成",
+                    empty_status=ok_text,
+                    empty_status_color=ok_col,
+                )
+            else:
+                self.prev_card.set_info(None)
         else:
+            prev_info = _side(prev_key, True)
             self.prev_card.set_info(prev_info)
         nxt = _side(next_key, False)
         if nxt is not None:

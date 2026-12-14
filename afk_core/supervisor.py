@@ -76,6 +76,7 @@ class Supervisor:
         self._chain_queue = []
         self._active_step_members = []
         self._active_chain_profile = ""
+        self._last_round = None
         self._lock = threading.RLock()
         self.bus.status_provider = self.status_snapshot
         self.bus.command_handler = self._handle_command
@@ -208,11 +209,185 @@ class Supervisor:
                 if dropped:
                     logging.getLogger("afk.supervisor").warning(
                         "state.json 里有 %d 条残留进程记录格式不对，已忽略", dropped)
+                raw_last = data.get("last_round")
+                if isinstance(raw_last, dict) and isinstance(raw_last.get("tasks"), list):
+                    self._last_round = copy.deepcopy(raw_last)
+                elif self._orphan_runs:
+                    synthesized = self._synthesize_last_round_from_runs(
+                        chain_status=self.chain_status,
+                        runs_map=self._orphan_runs,
+                        finished_at=data.get("updated"),
+                    )
+                    if synthesized is not None:
+                        self._last_round = synthesized
         except Exception as exc:
             logging.getLogger("afk.supervisor").warning(
                 "state.json 读取失败，按全新状态启动：%s", exc)
             self.chain_status = "idle"
             self._orphan_runs = {}
+        if self._last_round is None:
+            self._last_round = self._fallback_last_round_from_marker()
+
+    @staticmethod
+    def _synthesize_last_round_from_runs(
+        chain_status,
+        runs_map,
+        finished_at=None,
+        started_at=None,
+        profile_id="",
+        profile_name="",
+        ordered_keys=None,
+        skipped_today=None,
+    ):
+        """把一轮任务执行记录汇总为结构化的上一轮运行摘要，供总览未开始时展示。"""
+        runs_map = runs_map or {}
+        skipped_set = {str(k) for k in (skipped_today or ()) if str(k)}
+        keys = []
+        seen = set()
+        for k in (ordered_keys or ()):
+            sk = str(k)
+            if sk and sk not in seen:
+                seen.add(sk)
+                keys.append(sk)
+        for k in runs_map.keys():
+            sk = str(k)
+            if sk and sk not in seen:
+                seen.add(sk)
+                keys.append(sk)
+        for k in sorted(skipped_set):
+            if k not in seen:
+                seen.add(k)
+                keys.append(k)
+
+        tasks_summary = []
+        earliest_start = started_at
+        latest_finish = finished_at
+        for k in keys:
+            raw = runs_map.get(k)
+            if isinstance(raw, ProjectRun):
+                item = raw.to_dict()
+            elif isinstance(raw, dict):
+                item = raw
+            else:
+                item = None
+
+            if item is not None:
+                st = str(item.get("status") or "pending")
+                if st in ("pending", "running"):
+                    if k in skipped_set:
+                        st = "success"
+                    else:
+                        continue
+                t_start = item.get("started_at")
+                t_end = item.get("finished_at")
+                dur = None
+                if isinstance(t_start, (int, float)) and isinstance(t_end, (int, float)) and t_end >= t_start:
+                    dur = round(float(t_end - t_start), 1)
+                if isinstance(t_start, (int, float)):
+                    earliest_start = t_start if earliest_start is None else min(earliest_start, t_start)
+                if isinstance(t_end, (int, float)):
+                    latest_finish = t_end if latest_finish is None else max(latest_finish, t_end)
+                tasks_summary.append(
+                    {
+                        "id": k,
+                        "status": st,
+                        "started_at": t_start,
+                        "finished_at": t_end,
+                        "duration_sec": dur,
+                        "exit_code": item.get("exit_code"),
+                        "last_message": str(item.get("last_message") or "")[:160],
+                    }
+                )
+            elif k in skipped_set:
+                tasks_summary.append(
+                    {
+                        "id": k,
+                        "status": "success",
+                        "started_at": None,
+                        "finished_at": finished_at,
+                        "duration_sec": None,
+                        "exit_code": 0,
+                        "last_message": "今日已完成（跳过）",
+                    }
+                )
+
+        if not tasks_summary:
+            return None
+
+        ok_cnt = sum(1 for t in tasks_summary if t["status"] in ("success", "success_unverified"))
+        fail_cnt = sum(1 for t in tasks_summary if t["status"] in ("failed", "hang"))
+        stop_cnt = sum(1 for t in tasks_summary if t["status"] == "stopped")
+        total = len(tasks_summary)
+
+        norm_status = str(chain_status or "").strip()
+        if norm_status not in ("success", "failed", "stopped"):
+            if fail_cnt > 0:
+                norm_status = "failed"
+            elif stop_cnt > 0:
+                norm_status = "stopped"
+            elif ok_cnt == total:
+                norm_status = "success"
+            else:
+                norm_status = "stopped"
+
+        duration_sec = None
+        if isinstance(earliest_start, (int, float)) and isinstance(latest_finish, (int, float)) and latest_finish >= earliest_start:
+            duration_sec = round(float(latest_finish - earliest_start), 1)
+
+        return {
+            "status": norm_status,
+            "started_at": earliest_start,
+            "finished_at": latest_finish,
+            "duration_sec": duration_sec,
+            "profile_id": str(profile_id or ""),
+            "profile_name": str(profile_name or ""),
+            "tasks": tasks_summary,
+            "total": total,
+            "ok_count": ok_cnt,
+            "failed_count": fail_cnt,
+            "stopped_count": stop_cnt,
+        }
+
+    @staticmethod
+    def _fallback_last_round_from_marker():
+        """当 state.json 不存在或为空时，尝试从 last_chain_success.json 恢复上一轮成功记录。"""
+        try:
+            from . import completion
+
+            marker = completion.load_marker()
+            if not marker:
+                return None
+            projects = [str(p) for p in (marker.get("projects") or []) if str(p).strip()]
+            ts = marker.get("ts")
+            if not projects:
+                return None
+            tasks_summary = [
+                {
+                    "id": p,
+                    "status": "success",
+                    "started_at": None,
+                    "finished_at": ts,
+                    "duration_sec": None,
+                    "exit_code": 0,
+                    "last_message": "",
+                }
+                for p in projects
+            ]
+            return {
+                "status": "success",
+                "started_at": None,
+                "finished_at": ts,
+                "duration_sec": None,
+                "profile_id": "",
+                "profile_name": "",
+                "tasks": tasks_summary,
+                "total": len(tasks_summary),
+                "ok_count": len(tasks_summary),
+                "failed_count": 0,
+                "stopped_count": 0,
+            }
+        except Exception:
+            return None
 
     def _handle_command(self, payload):
         action = (payload or {}).get("action")
@@ -350,6 +525,8 @@ class Supervisor:
                 "runs": {k: v.to_dict() for k, v in self.runs.items()},
                 "project_status": {k: v.status for k, v in self.runs.items()},
             }
+            if isinstance(self._last_round, dict):
+                data["last_round"] = self._last_round
             config.STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
             # 不能直接用 write_text：这会先截断再写，而 CLI 的 status 与 GUI 的
             # 面板随时可能在读这个文件，实测并发下读到空文件 / 半截 JSON
@@ -373,6 +550,7 @@ class Supervisor:
                 "chain_queue": list(self._chain_queue),
                 "active_step_members": list(self._active_step_members),
                 "chain_profile": self._active_chain_profile,
+                "last_round": copy.deepcopy(self._last_round) if isinstance(self._last_round, dict) else None,
             }
 
     def _build_command(self, key, spec):
@@ -1591,6 +1769,7 @@ class Supervisor:
         resolved_pid, profile_data = project_ops.resolve_chain_profile(
             self.settings, self.registry, profile_id=profile_id
         )
+        chain_started_at = time.time()
         self._active_chain_profile = resolved_pid
         profile_name = profile_data.get("name") or resolved_pid
         groups = self._groups()
@@ -1711,6 +1890,8 @@ class Supervisor:
         from . import completion
 
         done_today = completion.completed_tasks_today() if skip_completed_today else set()
+        skipped_today = []
+        round_planned_order = []
         overall_ok = True
         aborted = False
         failed_keys = []
@@ -1718,12 +1899,13 @@ class Supervisor:
             if self._chain_stop.is_set() or self._chain_soft.is_set():
                 break
             if round_index == 1:
+                all_planned = [
+                    m
+                    for step in self._chain_plan(groups, chain_order, None, parallel_blocks)
+                    for m in (step.get("members") or [])
+                ]
+                round_planned_order = list(all_planned)
                 if done_today:
-                    all_planned = [
-                        m
-                        for step in self._chain_plan(groups, chain_order, None, parallel_blocks)
-                        for m in (step.get("members") or [])
-                    ]
                     skipped_today = [m for m in all_planned if m in done_today]
                     if skipped_today:
                         self._emit(
@@ -1880,6 +2062,22 @@ class Supervisor:
                 )
             else:
                 self._emit("core", "idle", "today's chain completed; idle auto-run will skip")
+        round_runs = {k: self.runs[k] for k in round_planned_order if k in self.runs}
+        if not round_runs and self.runs:
+            round_runs = dict(self.runs)
+        round_summary = self._synthesize_last_round_from_runs(
+            chain_status=final_status,
+            runs_map=round_runs,
+            finished_at=time.time(),
+            started_at=chain_started_at,
+            profile_id=resolved_pid,
+            profile_name=profile_name,
+            ordered_keys=round_planned_order,
+            skipped_today=skipped_today,
+        )
+        if round_summary is not None:
+            with self._lock:
+                self._last_round = round_summary
         self.chain_status = final_status
         self._emit(
             "core",

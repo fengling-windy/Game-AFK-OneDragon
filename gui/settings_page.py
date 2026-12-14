@@ -5,6 +5,7 @@
 
 import json
 import logging
+import os
 import platform
 import re
 import sys
@@ -40,7 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import autostart, config, listval, numval, project_ops, report
+from afk_core import autostart, config, listval, numval, project_ops, report, supervisor
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
@@ -193,6 +194,7 @@ class SettingsPage(QWidget):
     run_updates_requested = Signal()
     run_mumu_updater_requested = Signal()
     verify_patches_requested = Signal()
+    relaunch_admin_requested = Signal()
     _notify_test_done = Signal(bool, str)
     _cleanup_done = Signal(str)
 
@@ -349,8 +351,22 @@ class SettingsPage(QWidget):
 
         self.window_card = _SectionCard(
             "窗口、托盘与小组件",
-            "控制窗口关闭行为、启动联动、实时日志列自动展开与桌面小组件。",
+            "控制管理员权限启动、窗口关闭行为、启动联动、实时日志列自动展开与桌面小组件。",
         )
+        r_admin, self.run_as_admin_check = _toggle_row(
+            "以管理员权限运行",
+            "启动程序时自动请求管理员权限，确保星铁/蔚蓝档案等游戏挂机正常运行",
+            checked=True,
+        )
+        self.relaunch_admin_btn = AnimatedButton("立即以管理员重启", variant="mini")
+        self.relaunch_admin_btn.clicked.connect(self.relaunch_admin_requested.emit)
+        self._admin_status_row = _setting_row(
+            "当前权限状态",
+            "当前以普通权限运行；开启上方开关后下次启动将自动提权，也可直接重启",
+            self.relaunch_admin_btn,
+        )
+        self._admin_status_row.setVisible(os.name == "nt" and not supervisor.is_admin())
+
         r_tray, self.minimize_to_tray_check = _toggle_row(
             "关闭窗口时最小化到系统托盘",
             "点击右上角关闭按钮时不退出后台挂机任务",
@@ -367,6 +383,9 @@ class SettingsPage(QWidget):
             "项目运行时自动打开日志列",
             "总览页自动为运行中的项目分栏展示实时输出",
         )
+        self.run_as_admin_check.toggled.connect(self._save_window_gui)
+        self.window_card.body.addWidget(r_admin)
+        self.window_card.body.addWidget(self._admin_status_row)
         for row_w, sw in (
             (r_tray, self.minimize_to_tray_check),
             (r_auto, self.autostart_chain_check),
@@ -1217,6 +1236,7 @@ class SettingsPage(QWidget):
     def _populate_from_settings(self, settings):
         self._load_appearance(settings)
         gui_cfg = settings.get("gui") or {}
+        self.run_as_admin_check.setChecked(bool(gui_cfg.get("run_as_admin", True)))
         self.minimize_to_tray_check.setChecked(bool(gui_cfg.get("minimize_to_tray", False)))
         self.autostart_chain_check.setChecked(bool(gui_cfg.get("autostart_chain_on_launch", False)))
         self.widget_check.setChecked(bool(gui_cfg.get("widget_enabled", False)))
@@ -1423,6 +1443,7 @@ class SettingsPage(QWidget):
     def _save_window_gui(self, *_):
         if self._loading:
             return
+        run_admin = bool(self.run_as_admin_check.isChecked())
         m2t = bool(self.minimize_to_tray_check.isChecked())
         chain_launch = bool(self.autostart_chain_check.isChecked())
         widget_on = bool(self.widget_check.isChecked())
@@ -1430,6 +1451,7 @@ class SettingsPage(QWidget):
 
         def mutate(settings):
             gui_cfg = settings.setdefault("gui", {})
+            gui_cfg["run_as_admin"] = run_admin
             gui_cfg["minimize_to_tray"] = m2t
             gui_cfg["autostart_chain_on_launch"] = chain_launch
             gui_cfg["widget_enabled"] = widget_on

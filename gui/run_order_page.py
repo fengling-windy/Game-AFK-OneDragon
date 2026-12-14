@@ -286,6 +286,8 @@ class RunOrderPage(QWidget):
 
     order_changed = Signal()
     scripts_changed = Signal()
+    chain_start_requested = Signal()
+    chain_stop_requested = Signal()
     start_requested = Signal(str)
     stop_requested = Signal(str)
     logs_requested = Signal(str)
@@ -320,6 +322,9 @@ class RunOrderPage(QWidget):
         self._drag_grab = None
         self._drag_group_keys = []
         self._drag_rel_offsets = {}
+        self._chain_busy = False
+        self._chain_stopping = False
+        self._chain_btn_sig = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 12, 14, 10)
@@ -339,7 +344,7 @@ class RunOrderPage(QWidget):
         self.help_btn.setToolTip(
             "操作说明：\n"
             "• 顶部可新建并切换多套运行配置（可在总览、定时启动、空闲挂机里分别指定）\n"
-            "• 点击「+ 添加」可添加游戏项目或本地自定义脚本\n"
+            "• 点击「+ 添加」可添加游戏项目或本地自定义脚本，点击「开始 / 停止」可直接控制整条任务链\n"
             "• 按住卡片空白区域拖动即可调整执行顺序（已并行的卡片会作为整体一起拖动，不会被拆开）\n"
             "• 点击卡片右下角「并行」可让相邻任务同时运行（支持 3 个及以上任务并行，再次点击可继续合并或取消）\n"
             "• 箭头指示先后步骤顺序"
@@ -365,10 +370,16 @@ class RunOrderPage(QWidget):
         bar_layout.addWidget(self.profile_more_btn)
         bar_layout.addSpacing(4)
 
-        self.add_task_btn = AnimatedButton("+ 添加", variant="primary")
-        self.add_task_btn.setObjectName("primary")
+        self.add_task_btn = AnimatedButton("+ 添加", variant="default")
         self.add_task_btn.clicked.connect(self._on_add_task)
         bar_layout.addWidget(self.add_task_btn)
+
+        self.chain_toggle_btn = AnimatedButton("开始", variant="primary")
+        self.chain_toggle_btn.setObjectName("primary")
+        self.chain_toggle_btn.setToolTip("按当前运行配置开始一键挂机")
+        add_shadow(self.chain_toggle_btn, alpha=95, blur=14, dy=2)
+        self.chain_toggle_btn.clicked.connect(self._on_chain_toggle_clicked)
+        bar_layout.addWidget(self.chain_toggle_btn)
         outer.addWidget(bar)
 
         self.cards_host = FlowHost(h_spacing=58, v_spacing=22, vertical_center=True)
@@ -1066,6 +1077,9 @@ class RunOrderPage(QWidget):
         self._drag_key = None
         self._drag_group_keys = []
         self._drag_rel_offsets = {}
+        self._chain_busy = False
+        self._chain_stopping = False
+        self._chain_btn_sig = None
 
         keys = self.visible_card_keys()
         by_id = {t["id"]: t for t in self._tasks}
@@ -1082,6 +1096,47 @@ class RunOrderPage(QWidget):
         self.order_changed.emit()
 
     # -- 运行态 / 换肤 / 高度同步 ---------------------------------------------
+    def _on_chain_toggle_clicked(self):
+        if self._chain_stopping:
+            return
+        if self._chain_busy:
+            self.chain_stop_requested.emit()
+        else:
+            self.chain_start_requested.emit()
+
+    def set_chain_state(self, chain_status="idle", has_running=False, stopping=False):
+        """同步顶栏「开始 / 停止」主按钮及配置选择框状态。"""
+        busy = str(chain_status or "idle") in ("running", "paused") or bool(has_running)
+        stopping = bool(stopping)
+        self._chain_busy = busy
+        self._chain_stopping = stopping
+        sig = (busy, stopping)
+        if sig == self._chain_btn_sig:
+            return
+        self._chain_btn_sig = sig
+        if hasattr(self, "profile_combo"):
+            self.profile_combo.setEnabled(not busy and not stopping)
+        btn = getattr(self, "chain_toggle_btn", None)
+        if btn is None:
+            return
+        if stopping:
+            want_text, want_variant, want_enabled = "停止中…", "danger", False
+            tip = "正在停止当前运行的任务…"
+        elif busy:
+            want_text, want_variant, want_enabled = "停止", "danger", True
+            tip = "停止当前正在运行的任务链与任务"
+        else:
+            want_text, want_variant, want_enabled = "开始", "primary", True
+            tip = "按当前运行配置开始一键挂机"
+        btn.setEnabled(want_enabled)
+        btn.setText(want_text)
+        btn.setToolTip(tip)
+        if btn.objectName() != want_variant:
+            btn.setObjectName(want_variant)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        btn.set_variant(want_variant)
+
     def update_runs(self, runs):
         runs = runs or {}
         for tid, card in self.cards.items():
@@ -1093,6 +1148,8 @@ class RunOrderPage(QWidget):
         self._refresh_help_icon()
         self.links.set_color(links_color())
         self.add_task_btn.set_variant(self.add_task_btn.variant_name)
+        if hasattr(self, "chain_toggle_btn"):
+            self.chain_toggle_btn.set_variant(self.chain_toggle_btn.variant_name)
         if hasattr(self, "new_profile_btn"):
             self.new_profile_btn.set_variant(self.new_profile_btn.variant_name)
         runs = runs if runs is not None else (self._runs_getter() or {})
