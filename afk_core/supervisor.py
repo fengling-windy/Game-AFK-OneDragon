@@ -983,6 +983,19 @@ class Supervisor:
                 self._emit(key, "error", run.last_message or "emulator setup failed: {0}".format(exc), level="error")
                 self._persist()
                 return run
+        if run.stopped:
+            run.status = "stopped"
+            run.exit_code = -5
+            run.finished_at = time.time()
+            run.last_message = "启动前已取消"
+            run.finished_event.set()
+            self._emit(key, "status", "cancelled before process launch", level="warn")
+            if run.managed_emulator:
+                from .emulator import MuMuController
+
+                self._abandon_emulator(MuMuController(self.bus, self.settings), run, key)
+            self._persist()
+            return run
         env = self._build_env(key, run, project)
         flags = 0
         if os.name == "nt":
@@ -1177,7 +1190,7 @@ class Supervisor:
             if seconds > 0:
                 self._emit(key, "status", message, level=level)
                 deadline = time.monotonic() + seconds
-                while run.alive and time.monotonic() < deadline:
+                while run.alive and not run.stopped and time.monotonic() < deadline:
                     time.sleep(0.5)
                     drain()
             if run.alive:
@@ -1257,16 +1270,25 @@ class Supervisor:
                         ),
                         level="warn",
                     )
-                    report.take_screenshot(config.PROJECT_LOGS / "{0}_{1}_hangwarn.png".format(key, run.run_id))
+                    report.take_screenshot(
+                        config.PROJECT_LOGS / "{0}_{1}_hangwarn.png".format(config.safe_fs_slug(key), run.run_id)
+                    )
                 if hang_timeout > 0 and hang_seconds > hang_timeout:
                     run.hanging = True
                     self._emit(key, "hang", "no activity for {0}s, killing process tree".format(int(hang_seconds)), level="error")
-                    report.take_screenshot(config.PROJECT_LOGS / "{0}_{1}_hang.png".format(key, run.run_id))
+                    report.take_screenshot(
+                        config.PROJECT_LOGS / "{0}_{1}_hang.png".format(config.safe_fs_slug(key), run.run_id)
+                    )
                     self.kill_tree(run.process)
+                    if run.children:
+                        self.cleaner.kill_pids(run.children)
                     break
             try:
                 run.exit_code = run.process.wait(timeout=30)
             except Exception:
+                self.kill_tree(run.process)
+                if run.children:
+                    self.cleaner.kill_pids(run.children)
                 try:
                     run.exit_code = run.process.poll()
                 except Exception:
@@ -1298,6 +1320,9 @@ class Supervisor:
             )
             absent_since = None
             while time.monotonic() < wait_deadline:
+                if run.stopped or self._chain_stop.is_set():
+                    self._emit(key, "status", "stop requested while waiting for game window to close", level="warn")
+                    break
                 time.sleep(1.0)
                 drain(count_activity=False)
                 if window_seen_now():
@@ -1405,14 +1430,22 @@ class Supervisor:
                     self._chain_attempts[key] = self._chain_attempts.get(key, 0) + 1
                 self._emit(key, "repair", "repair reported success, retrying ({0}/{1})".format(run.attempt, max_retry))
                 self._persist()
-                time.sleep(
-                    as_float(
-                        (self.settings.get("repair") or {}).get("retry_delay_sec", 5),
-                        5.0,
-                        low=0,
-                        what="repair.retry_delay_sec",
-                    )
+                retry_delay = as_float(
+                    (self.settings.get("repair") or {}).get("retry_delay_sec", 5),
+                    5.0,
+                    low=0,
+                    what="repair.retry_delay_sec",
                 )
+                delay_end = time.monotonic() + retry_delay
+                while time.monotonic() < delay_end:
+                    if run.stopped or self._chain_stop.is_set() or self._chain_paused.is_set():
+                        break
+                    time.sleep(min(0.2, max(0.0, delay_end - time.monotonic())))
+                if run.stopped or self._chain_stop.is_set() or self._chain_paused.is_set():
+                    self._emit(key, "repair", "retry cancelled by stop/pause request", level="warn")
+                    run.finished_event.set()
+                    self._persist()
+                    return
                 try:
                     self.start_project(key, attempt=run.attempt + 1)
                 finally:
@@ -1546,11 +1579,16 @@ class Supervisor:
     def stop_project(self, key):
         with self._lock:
             run = self.runs.get(key)
-        if run is None or not run.alive:
+        if run is None:
+            return False
+        if not run.alive and run.finished_event.is_set():
             return False
         run.stopped = True
         self._emit(key, "status", "stop requested", level="warn")
-        self.kill_tree(run.process)
+        if run.process is not None:
+            self.kill_tree(run.process)
+        if run.children:
+            self.cleaner.kill_pids(run.children)
         return True
 
     def pause_chain(self):
@@ -1607,7 +1645,11 @@ class Supervisor:
         chain_work = self.chain_status in ("running", "paused") or (
             self._chain_thread is not None and self._chain_thread.is_alive()
         )
-        alive = [key for key, run in self.runs.items() if run.alive]
+        alive = [
+            key
+            for key, run in self.runs.items()
+            if run.alive or not run.finished_event.is_set()
+        ]
         pending_action = self._post_action_timer is not None
         if not chain_work and not alive and not pending_action:
             # 什么都不用做，但也别让这次点击彻底无声（否则用户会连点）。
@@ -1790,9 +1832,8 @@ class Supervisor:
                 if self._chain_stop.is_set():
                     return
                 runs = [self.runs.get(m) for m in members]
-                # a member that never started (unknown key) counts as done so
-                # the wait loop cannot spin forever on None
-                if all(r is None or r.terminal for r in runs):
+                # 等待当前成员彻底结束（含进程内自动修复重试与错误报告生成，避免与链重试轮竞态）
+                if all(r is None or (r.terminal and r.finished_event.is_set()) for r in runs):
                     return
                 time.sleep(1.0)
         else:
@@ -1805,7 +1846,7 @@ class Supervisor:
                     if self._chain_stop.is_set():
                         return
                     current = self.runs.get(member)
-                    if current is None or current.terminal:
+                    if current is None or (current.terminal and current.finished_event.is_set()):
                         break
                     time.sleep(1.0)
 
@@ -2000,6 +2041,7 @@ class Supervisor:
                 runnable = [m for m in members if self._chain_attempts.get(m, 0) < cap]
                 capped = [m for m in members if m not in runnable]
                 if capped:
+                    round_failed.extend(capped)
                     self._emit(
                         "core",
                         "chain",
@@ -2068,6 +2110,14 @@ class Supervisor:
             if self._chain_stop.is_set() or self._chain_soft.is_set() or aborted:
                 break
             if not failed_keys:
+                break
+            if all(self._chain_attempts.get(m, 0) >= cap for m in failed_keys):
+                self._emit(
+                    "core",
+                    "chain",
+                    "giving up on {0}: attempt cap of {1} run(s) each was reached".format(failed_keys, cap),
+                    level="error",
+                )
                 break
         else:
             if failed_keys:

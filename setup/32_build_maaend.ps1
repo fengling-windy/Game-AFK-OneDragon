@@ -25,8 +25,8 @@ if ($token) {
 
 Push-Location $proj
 try {
-    Write-Host '[MaaEnd] uv run setup-workspace...'
-    $code = Invoke-Logged -FilePath 'uv' -Arguments @('run', 'setup-workspace') -LogFile (Join-Path $LogDir 'maaend_workspace.log')
+    Write-Host '[MaaEnd] uv run setup-workspace --update...'
+    $code = Invoke-Logged -FilePath 'uv' -Arguments @('run', 'setup-workspace', '--update') -LogFile (Join-Path $LogDir 'maaend_workspace.log')
     if ($code -ne 0) { throw "setup-workspace failed ($code)" }
 
     Write-Host '[MaaEnd] pnpm install...'

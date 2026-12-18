@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from afk_core import project_ops
+from afk_core.chain_planner import is_run_busy, is_run_live
 from gui import icons, themes
 from gui.modern import (
     AccentBar,
@@ -520,6 +521,9 @@ class ProjectCard(HoverGlowCard):
                 theme,
                 enabled,
                 status,
+                run.get("alive"),
+                run.get("finished_at"),
+                run.get("hanging"),
                 run.get("pid"),
                 run.get("exit_code"),
                 run.get("last_message"),
@@ -529,11 +533,12 @@ class ProjectCard(HoverGlowCard):
             return
         self._state_sig = sig
 
-        if not enabled and (run is None or status not in ("running", "hang")):
-            self._apply_enabled(busy=bool(run) and status in ("running", "hang"))
+        live = is_run_live(run)
+        if not enabled and (run is None or not live):
+            self._apply_enabled(busy=live)
             self._state_sig = sig
             return
-        self._apply_buttons(busy=bool(run) and status in BUSY_STATUSES)
+        self._apply_buttons(busy=is_run_busy(run))
         palette = _theme_status_colors()
         color = palette.get(status, palette["pending"])
         self._set_status_text(STATUS_TEXT.get(status, status), color)

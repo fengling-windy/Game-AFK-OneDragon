@@ -66,6 +66,15 @@ rules:
         safe: true
     max_attempts: 1
 
+  - id: maaend-maafw-mismatch
+    description: MaaEnd 的 MaaFramework.dll 版本过旧导致符号缺失，重新同步工作区依赖并构建
+    match: "(failed to initialize MAA framework|failed to find symbol[^\\n]*MaaFramework)"
+    actions:
+      - type: run_script
+        value: "{root}\\setup\\32_build_maaend.ps1"
+        safe: false
+    max_attempts: 1
+
   - id: maaend-agent-panic
     description: MaaEnd go-service 崩溃，重建 agent
     match: "(go-service panicked|agent crashed)"

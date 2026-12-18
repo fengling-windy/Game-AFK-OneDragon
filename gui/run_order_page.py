@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from afk_core import config, project_ops, scripts
+from afk_core.chain_planner import is_run_busy
 from gui import icons, themes
 from gui.cards import CARDS_MIN_HEIGHT, CardsScrollArea, ProjectCard
 from gui.scripts_page import SCRIPT_FILE_FILTER, ScriptMetaDialog
@@ -685,8 +686,7 @@ class RunOrderPage(QWidget):
         self._sync_cards_height()
 
         run = (self._runs_getter() or {}).get(task_id)
-        status = (run or {}).get("status") if isinstance(run, dict) else getattr(run, "status", None)
-        if status in ("pending", "running", "hang"):
+        if is_run_busy(run):
             self._log("core", "warn", "任务 {0} 仍在运行中，已从运行顺序列表移除".format(task_id))
         else:
             self._log("core", "info", "已从运行顺序移除任务 {0}".format(task_id))

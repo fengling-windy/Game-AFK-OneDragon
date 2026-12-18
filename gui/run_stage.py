@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from afk_core.chain_planner import is_run_live
 from gui import icons, themes
 from gui.modern import (
     AccentBar,
@@ -577,10 +578,10 @@ class RunStageWidget(QWidget):
         last_round: 上一轮运行摘要（未开始时在「上一个任务」处展示）
         """
         runs = runs or {}
-        running = [k for k, r in runs.items() if isinstance(r, dict) and r.get("status") in LIVE]
+        running = [k for k, r in runs.items() if isinstance(r, dict) and is_run_live(r)]
         finished = sorted(
             (k for k, r in runs.items()
-             if isinstance(r, dict) and r.get("status") in TERMINAL and r.get("status") not in LIVE
+             if isinstance(r, dict) and r.get("status") in TERMINAL and not is_run_live(r)
              and r.get("finished_at")),
             key=lambda k: runs[k].get("finished_at") or 0,
         )
@@ -595,8 +596,18 @@ class RunStageWidget(QWidget):
 
         def _snap(key):
             r = runs.get(key) or {}
-            return (key, r.get("status"), r.get("pid"), r.get("last_message"),
-                    r.get("attempt"), r.get("started_at"), r.get("exit_code"))
+            return (
+                key,
+                r.get("status"),
+                r.get("alive"),
+                r.get("hanging"),
+                r.get("finished_at"),
+                r.get("pid"),
+                r.get("last_message"),
+                r.get("attempt"),
+                r.get("started_at"),
+                r.get("exit_code"),
+            )
 
         def _round_sig(rd):
             if not isinstance(rd, dict):
@@ -632,7 +643,16 @@ class RunStageWidget(QWidget):
             tuple(base).__len__(),
             chain_status,
             _round_sig(last_round) if not_started else None,
-            tuple((k, (runs.get(k) or {}).get("status"), name_of(k)) for k in tasks),
+            tuple(
+                (
+                    k,
+                    (runs.get(k) or {}).get("status"),
+                    is_run_live(runs.get(k)),
+                    bool((runs.get(k) or {}).get("hanging")),
+                    name_of(k),
+                )
+                for k in tasks
+            ),
             tuple((k, name_of(k), config_of(k)) for k in ([prev_key, next_key] + running) if k),
             tuple(color_of(k) for k in ([prev_key, next_key] + running) if k),
         )
@@ -817,14 +837,15 @@ class RunStageWidget(QWidget):
                 row = self._make_row(key)
                 self._rows[key] = row
             r = runs[key]
-            text, color = status_of(r.get("status", "running"))
+            display_st = "hang" if (r.get("status") == "hang" or r.get("hanging")) else r.get("status", "running")
+            text, color = status_of(display_st)
             row.title.setText(name_of(key))
             cfg = config_of(key)
             row.config.setText(cfg)
             row.config.setVisible(bool(cfg))
             row.status.setText(text)
             set_label_color(row.status, color)
-            row.dot.set_state(color, pulse=True, period=1.1 if r.get("status") == "hang" else 1.6)
+            row.dot.set_state(color, pulse=True, period=1.1 if display_st == "hang" else 1.6)
             parts = []
             if r.get("pid"):
                 parts.append("pid={0}".format(r["pid"]))
@@ -876,11 +897,12 @@ class RunStageWidget(QWidget):
                     seg_state = "error"
                     st_label = status_of("failed")[0]
                 elif raw_st == "hang":
-                    seg_state = "hang"
+                    seg_state = "hang" if is_run_live(r) else "error"
                     st_label = status_of("hang")[0]
                 elif raw_st == "running":
-                    seg_state = "running"
-                    st_label = status_of("running")[0]
+                    is_hanging_live = bool(r and r.get("hanging"))
+                    seg_state = "hang" if is_hanging_live else "running"
+                    st_label = status_of("hang" if is_hanging_live else "running")[0]
                 elif raw_st == "stopped":
                     seg_state = "stopped"
                     st_label = status_of("stopped")[0]

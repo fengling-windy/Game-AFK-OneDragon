@@ -94,6 +94,7 @@ class ProjectRun:
             "run_id": self.run_id,
             "attempt": self.attempt,
             "status": self.status,
+            "alive": self.alive,
             "exit_code": self.exit_code,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -109,6 +110,43 @@ class ProjectRun:
             "out_log": str(self.out_log),
             "err_log": str(self.err_log),
         }
+
+
+def is_run_live(run):
+    """判断运行记录是否仍处于活跃执行态（排除已结束的 hang 等终态）。"""
+    if run is None:
+        return False
+    if isinstance(run, dict):
+        if run.get("alive") is True:
+            return True
+        if run.get("finished_at"):
+            return False
+        return run.get("status") in ("running", "hang")
+    if getattr(run, "alive", False):
+        return True
+    if getattr(run, "finished_at", None):
+        return False
+    return getattr(run, "status", None) in ("running", "hang")
+
+
+def is_run_busy(run):
+    """判断运行记录是否尚未收尾（含启动中的 pending，排除已结束的 hang 等终态）。"""
+    if run is None:
+        return False
+    if isinstance(run, dict):
+        if run.get("alive") is True:
+            return True
+        if run.get("finished_at"):
+            return False
+        return run.get("status") in ("pending", "running", "hang")
+    if getattr(run, "alive", False):
+        return True
+    fe = getattr(run, "finished_event", None)
+    if fe is not None and fe.is_set():
+        return False
+    if getattr(run, "finished_at", None):
+        return False
+    return getattr(run, "status", None) in ("pending", "running", "hang")
 
 
 def apply_chain_order(members, order):

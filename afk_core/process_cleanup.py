@@ -162,12 +162,68 @@ class ProcessCleaner:
         return killed
 
     @staticmethod
-    def kill_tree(process):
-        """递归强杀指定 Popen 进程及其全部子进程。"""
-        if process is None:
+    def kill_pids(pids):
+        """尽力强杀指定 PID 集合（含其子进程），用于清理已脱离父进程的残留子进程。"""
+        self_pid = os.getpid()
+        for raw_pid in list(pids or ()):
+            try:
+                pid = int(raw_pid)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0 or pid == self_pid:
+                continue
+            still_running = False
+            try:
+                proc = psutil.Process(pid)
+                if not proc.is_running():
+                    continue
+                for child in proc.children(recursive=True):
+                    try:
+                        if child.pid != self_pid:
+                            child.kill()
+                    except Exception as exc:
+                        log.debug("kill child %s failed: %s", child.pid, exc)
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    still_running = proc.is_running()
+            except psutil.NoSuchProcess:
+                continue
+            except Exception as exc:
+                log.debug("kill pid %s failed: %s", pid, exc)
+                still_running = True
+            if still_running and os.name == "nt":
+                ProcessCleaner._taskkill_pid(pid)
+
+    @staticmethod
+    def _taskkill_pid(pid):
+        """Windows 兜底：psutil 强杀失败或权限受限时调用 taskkill /T /F。"""
+        if os.name != "nt":
             return
         try:
-            parent = psutil.Process(process.pid)
+            import subprocess
+
+            kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "timeout": 10,
+            }
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"], **kwargs)
+        except Exception as exc:
+            log.debug("taskkill %s failed: %s", pid, exc)
+
+    @staticmethod
+    def kill_tree(process):
+        """递归强杀指定 Popen 进程及其全部子进程；Windows 下 psutil 未彻底结束时用 taskkill 兜底。"""
+        if process is None:
+            return
+        pid = getattr(process, "pid", None)
+        need_fallback = False
+        try:
+            parent = psutil.Process(pid)
             if not parent.is_running():
                 return
             children = parent.children(recursive=True)
@@ -179,12 +235,23 @@ class ProcessCleaner:
             try:
                 parent.kill()
             except Exception as exc:
-                log.debug("kill parent %s failed: %s", process.pid, exc)
+                log.debug("kill parent %s failed: %s", pid, exc)
+                need_fallback = True
+            try:
+                parent.wait(timeout=2.0)
+            except Exception:
+                if parent.is_running():
+                    need_fallback = True
+        except psutil.NoSuchProcess:
+            return
         except Exception:
             try:
                 process.kill()
             except Exception as exc:
-                log.debug("kill tree %s failed: %s", getattr(process, "pid", "?"), exc)
+                log.debug("kill tree %s failed: %s", pid or "?", exc)
+                need_fallback = True
+        if need_fallback and pid and os.name == "nt":
+            ProcessCleaner._taskkill_pid(pid)
 
     @staticmethod
     def window_titles_contain(keywords):

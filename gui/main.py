@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
 )
 
 from afk_core import config, doctor, idle, listval, numval, project_ops, scripts
+from afk_core.chain_planner import is_run_busy, is_run_live
 from afk_core.events import EventBus
 from afk_core.idle import IdleWatcher
 from afk_core.repair import RepairEngine
@@ -1908,7 +1909,7 @@ class MainWindow(QMainWindow):
         chain = str((snapshot or {}).get("chain_status") or "idle")
         runs = (snapshot or {}).get("runs") or {}
         has_running = any(
-            isinstance(r, dict) and r.get("status") in ("running", "hang")
+            isinstance(r, dict) and is_run_live(r)
             for r in runs.values()
         )
         page.set_chain_state(
@@ -2534,7 +2535,7 @@ class MainWindow(QMainWindow):
         for key, run in runs.items():
             if run is None or getattr(run, "terminal", False):
                 continue
-            if getattr(run, "alive", False) or getattr(run, "status", "") in ("pending", "running", "hang"):
+            if is_run_busy(run):
                 busy.append(str(key))
         return sorted(busy)
 

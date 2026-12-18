@@ -56,6 +56,16 @@ class Updater:
             env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
+        if not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN"):
+            try:
+                from . import project_ops
+
+                token = project_ops._read_github_token()
+                if token:
+                    env["GH_TOKEN"] = token
+                    env["GITHUB_TOKEN"] = token
+            except Exception:
+                pass
         return env
 
     def _run(self, cmd, cwd=None, timeout=900):
@@ -141,7 +151,19 @@ class Updater:
             alt = shutil.which("pnpm", path=self._env().get("PATH")) or shutil.which("pnpm.exe", path=self._env().get("PATH"))
             if alt:
                 cmd[0] = alt
-        is_uv_sync = Path(cmd[0]).name.lower() in ("uv", "uv.exe") and len(cmd) >= 2 and cmd[1] == "sync"
+        is_uv = Path(cmd[0]).name.lower() in ("uv", "uv.exe")
+        # MaaEnd 的 setup-workspace 默认在 deps/ 非空时跳过更新 MaaFramework/MXU，
+        # 自动补上 --update 以免 Go/Agent 升级后因 MaaFramework.dll 过旧启动失败。
+        if (
+            is_uv
+            and len(cmd) >= 3
+            and cmd[1] == "run"
+            and cmd[2] == "setup-workspace"
+            and "--update" not in cmd
+            and "--clean-cache" not in cmd
+        ):
+            cmd = list(cmd) + ["--update"]
+        is_uv_sync = is_uv and len(cmd) >= 2 and cmd[1] == "sync"
         if is_uv_sync:
             from .project_ops import _rewrite_uv_args
 
@@ -328,7 +350,13 @@ class Updater:
             when = hook.get("when", "changed")
             if when == "changed" and not result["updated"]:
                 continue
-            if when == "changed" and hook.get("match_files") and not self._matches(changed, hook["match_files"]):
+            match_files = list(hook.get("match_files") or [])
+            hook_cmd = [str(x) for x in (hook.get("cmd") or [])]
+            if match_files and "setup-workspace" in hook_cmd:
+                for extra_pat in ("agent/go-service/go.mod", "agent/go-service/go.sum"):
+                    if extra_pat not in match_files:
+                        match_files.append(extra_pat)
+            if when == "changed" and match_files and not self._matches(changed, match_files):
                 continue
             hook_type = hook.get("type", "command")
             if hook_type == "command":

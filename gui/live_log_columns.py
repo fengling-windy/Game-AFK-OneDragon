@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from afk_core.chain_planner import is_run_live
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
@@ -639,7 +640,7 @@ class MultiColumnLogBoard(QFrame):
             if not isinstance(run, dict):
                 continue
             status = run.get("status")
-            is_active = (status in LIVE_STATUSES) or (
+            is_active = is_run_live(run) or (
                 status == "pending" and bool(run.get("started_at")) and not run.get("finished_at")
             )
             if is_active:
