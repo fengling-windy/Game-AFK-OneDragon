@@ -118,17 +118,17 @@ class ProcessCleaner:
                     run_started = float(val)
                     break
 
-            for name in cleanup_names:
-                target = str(name).lower()
-                is_generic = target in _GENERIC_PROCESS_NAMES
+            target_set = {str(name).lower() for name in cleanup_names if str(name).strip()}
+            if target_set:
                 for proc in psutil.process_iter(["name", "pid", "exe", "username", "create_time"]):
                     try:
                         pid = proc.info.get("pid")
                         if pid in protected_pids:
                             continue
                         pname = (proc.info.get("name") or "").lower()
-                        if pname != target:
+                        if pname not in target_set:
                             continue
+                        is_generic = pname in _GENERIC_PROCESS_NAMES
                         if current_user:
                             p_user = (proc.info.get("username") or "").lower()
                             if p_user and p_user != current_user:
@@ -141,31 +141,36 @@ class ProcessCleaner:
                             except (OSError, ValueError):
                                 in_project = False
                         if is_generic and not in_project:
-                            log.debug("skip generic cleanup process %s (pid=%s) outside project dir", target, pid)
+                            log.debug("skip generic cleanup process %s (pid=%s) outside project dir", pname, pid)
                             continue
                         if not in_project:
                             if run_started is None:
-                                log.debug("skip external cleanup process %s (pid=%s): no run start baseline", target, pid)
+                                log.debug("skip external cleanup process %s (pid=%s): no run start baseline", pname, pid)
                                 continue
                             p_ct = proc.info.get("create_time")
                             if not isinstance(p_ct, (int, float)) or p_ct < run_started - 5.0:
-                                log.debug("skip pre-existing process %s (pid=%s) started before run", target, pid)
+                                log.debug("skip pre-existing process %s (pid=%s) started before run", pname, pid)
                                 continue
                         proc.kill()
                         killed.append(pid)
                     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as exc:
-                        log.debug("kill process %s failed: %s", target, exc)
+                        log.debug("kill process failed: %s", exc)
                         continue
 
         if killed and emit_fn is not None:
             emit_fn(run.key, "cleanup", "cleaned leftover processes: {0}".format(sorted(set(killed))))
         return killed
 
-    @staticmethod
-    def kill_pids(pids):
-        """尽力强杀指定 PID 集合（含其子进程），用于清理已脱离父进程的残留子进程。"""
+    @classmethod
+    def kill_tracked_children(cls, entries):
+        """按 (pid, expected_ct) 校验创建时间后强杀残留子进程（防止 PID 复用误杀），Windows 兜底 taskkill。"""
         self_pid = os.getpid()
-        for raw_pid in list(pids or ()):
+        killed = []
+        for entry in list(entries or ()):
+            if isinstance(entry, tuple) and len(entry) == 2:
+                raw_pid, expected_ct = entry
+            else:
+                raw_pid, expected_ct = entry, None
             try:
                 pid = int(raw_pid)
             except (TypeError, ValueError):
@@ -175,7 +180,15 @@ class ProcessCleaner:
             still_running = False
             try:
                 proc = psutil.Process(pid)
-                if not proc.is_running():
+                if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                    continue
+                if expected_ct is not None and abs(proc.create_time() - expected_ct) > 1.0:
+                    log.debug(
+                        "skip reused pid %s (expected ct=%s, actual=%s)",
+                        pid,
+                        expected_ct,
+                        proc.create_time(),
+                    )
                     continue
                 for child in proc.children(recursive=True):
                     try:
@@ -184,6 +197,7 @@ class ProcessCleaner:
                     except Exception as exc:
                         log.debug("kill child %s failed: %s", child.pid, exc)
                 proc.kill()
+                killed.append(pid)
                 try:
                     proc.wait(timeout=1.0)
                 except Exception:
@@ -191,10 +205,16 @@ class ProcessCleaner:
             except psutil.NoSuchProcess:
                 continue
             except Exception as exc:
-                log.debug("kill pid %s failed: %s", pid, exc)
+                log.debug("kill tracked pid %s failed: %s", pid, exc)
                 still_running = True
             if still_running and os.name == "nt":
-                ProcessCleaner._taskkill_pid(pid)
+                cls._taskkill_pid(pid)
+        return killed
+
+    @classmethod
+    def kill_pids(cls, pids):
+        """兼容纯 PID 或 (pid, create_time) 元组集合的强杀入口。"""
+        return cls.kill_tracked_children(pids)
 
     @staticmethod
     def _taskkill_pid(pid):
@@ -268,6 +288,14 @@ class ProcessCleaner:
             return False
         user32 = ctypes.windll.user32
         enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.restype = wintypes.BOOL
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
         hits = []
 
         def _callback(hwnd, lparam):

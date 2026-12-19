@@ -40,9 +40,8 @@ class AfkClient:
     def __init__(self, project=None, run_id=None, max_queue=2048):
         self.project = project or os.environ.get("AFK_PROJECT", "unknown")
         self.run_id = run_id or os.environ.get("AFK_RUN_ID", "")
-        self.host = (os.environ.get("AFK_EVENT_HOST") or "").strip() or "127.0.0.1"
-        if self.host in ("0.0.0.0", "::"):
-            self.host = "127.0.0.1"
+        raw_host = (os.environ.get("AFK_EVENT_HOST") or "").strip().lower()
+        self.host = raw_host if raw_host in ("127.0.0.1", "::1", "localhost") else "127.0.0.1"
         self.port = _parse_int(os.environ.get("AFK_EVENT_PORT", "0"), 0)
         self.project_token = os.environ.get("AFK_EVENT_PROJECT_TOKEN", "")
         self.token = os.environ.get("AFK_EVENT_TOKEN", "")

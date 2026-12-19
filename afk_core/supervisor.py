@@ -14,6 +14,7 @@ from . import config, configsync, monitor, notify, report, scripts
 from .numval import as_float, as_int
 from .listval import as_str_groups, as_str_list
 from .proc import host_env, popen as proc_popen, run as proc_run
+from .process_cleanup import ProcessCleaner
 
 
 def is_admin():
@@ -49,6 +50,7 @@ class Supervisor:
         self.settings = settings or config.settings()
         self.repair = repair
         self.notifier = notify.Notifier(bus, self.settings)
+        self.cleaner = ProcessCleaner
         self.on_change = on_change
         self.registry = config.registry()
         self.runs = {}
@@ -1036,6 +1038,15 @@ class Supervisor:
             run.pid_create_time = psutil.Process(run.process.pid).create_time()
         except Exception:
             run.pid_create_time = None
+        if run.stopped:
+            self.kill_tree(run.process)
+            run.status = "stopped"
+            run.finished_at = time.time()
+            run.last_message = "启动过程中已停止"
+            run.finished_event.set()
+            self._emit(key, "status", "stopped during process launch", level="warn")
+            self._persist()
+            return run
         run.status = "running"
         self._emit(key, "status", "started pid={0} attempt={1}".format(run.process.pid, attempt), data={"cmd": cmd})
         self._persist()
@@ -1068,6 +1079,36 @@ class Supervisor:
         return path if path.exists() else None
 
     def _supervise(self, run, watcher):
+        """顶层异常兜底，确保任何未预期异常都不会导致 finished_event 永不置位。"""
+        try:
+            self._supervise_impl(run, watcher)
+        except Exception as exc:
+            logging.getLogger("afk.supervisor").exception("supervise crashed for %s: %s", run.key, exc)
+            if not run.terminal:
+                run.status = "stopped" if run.stopped else "failed"
+            if not run.finished_at:
+                run.finished_at = time.time()
+            if not run.last_message:
+                run.last_message = "监控线程异常：{0}".format(exc)
+            try:
+                if run.alive:
+                    self.kill_tree(run.process)
+                if run.children:
+                    ProcessCleaner.kill_tracked_children(run.children)
+            except Exception:
+                pass
+            try:
+                self._emit(run.key, "error", "supervise crashed: {0}".format(exc), level="error")
+            except Exception:
+                pass
+            try:
+                self._persist()
+            except Exception:
+                pass
+        finally:
+            run.finished_event.set()
+
+    def _supervise_impl(self, run, watcher):
         key = run.key
         spec = run.spec
         hang_timeout = as_float(
@@ -1213,6 +1254,11 @@ class Supervisor:
                         break
                 iterations += 1
                 drain()
+                if run.stopped:
+                    self.kill_tree(run.process)
+                    if run.children:
+                        ProcessCleaner.kill_tracked_children(run.children)
+                    break
                 if iterations <= 30 or iterations % 5 == 0:
                     self._track_children(run)
 
@@ -1224,14 +1270,15 @@ class Supervisor:
                         "status",
                         "game window gone for {0:.0f}s, treating run as finished".format(window_absent_sec),
                     )
+                    win_delay = as_float(
+                        spec.get("stop_on_finish_delay_sec", 5),
+                        5.0,
+                        low=0,
+                        what="{0}.stop_on_finish_delay_sec".format(key),
+                    )
                     grace_then_kill(
-                        as_float(
-                            spec.get("stop_on_finish_delay_sec", 5),
-                            5.0,
-                            low=0,
-                            what="{0}.stop_on_finish_delay_sec".format(key),
-                        ),
-                        "waiting {0:.0f}s before stopping (window finished)",
+                        win_delay,
+                        "waiting {0:.0f}s before stopping (window finished)".format(win_delay),
                     )
                     break
                 if spec.get("stop_on_error") and watcher.error_messages and run.alive:
@@ -1281,14 +1328,14 @@ class Supervisor:
                     )
                     self.kill_tree(run.process)
                     if run.children:
-                        self.cleaner.kill_pids(run.children)
+                        ProcessCleaner.kill_tracked_children(run.children)
                     break
             try:
                 run.exit_code = run.process.wait(timeout=30)
             except Exception:
                 self.kill_tree(run.process)
                 if run.children:
-                    self.cleaner.kill_pids(run.children)
+                    ProcessCleaner.kill_tracked_children(run.children)
                 try:
                     run.exit_code = run.process.poll()
                 except Exception:
@@ -1588,7 +1635,7 @@ class Supervisor:
         if run.process is not None:
             self.kill_tree(run.process)
         if run.children:
-            self.cleaner.kill_pids(run.children)
+            ProcessCleaner.kill_tracked_children(run.children)
         return True
 
     def pause_chain(self):
@@ -1838,12 +1885,12 @@ class Supervisor:
                 time.sleep(1.0)
         else:
             for member in members:
-                if self._chain_stop.is_set() or self._chain_soft.is_set():
+                if self._chain_stop.is_set() or self._chain_soft.is_set() or self._chain_paused.is_set():
                     return
                 self.start_project(member, attempt=self._chain_attempts.get(member, 1),
                                    task_entry=self._task_map.get(member))
                 while True:
-                    if self._chain_stop.is_set():
+                    if self._chain_stop.is_set() or self._chain_paused.is_set():
                         return
                     current = self.runs.get(member)
                     if current is None or (current.terminal and current.finished_event.is_set()):
@@ -1851,6 +1898,29 @@ class Supervisor:
                     time.sleep(1.0)
 
     def _chain_worker(self, group_ids, on_finish, profile_id=None):
+        """顶层异常兜底，确保任务链线程异常退出时不会永久滞留在 running 状态。"""
+        try:
+            self._chain_worker_impl(group_ids, on_finish, profile_id=profile_id)
+        except Exception as exc:
+            logging.getLogger("afk.supervisor").exception("chain worker crashed: %s", exc)
+            self._active_step_members = []
+            if self.chain_status in ("running", "paused"):
+                self.chain_status = "failed"
+            try:
+                self._emit("core", "chain", "chain worker crashed: {0}".format(exc), level="error")
+            except Exception:
+                pass
+            try:
+                self._persist()
+            except Exception:
+                pass
+            if on_finish:
+                try:
+                    on_finish(self.chain_status)
+                except Exception as cb_exc:
+                    logging.getLogger("afk.supervisor").warning("on_finish callback failed: %s", cb_exc)
+
+    def _chain_worker_impl(self, group_ids, on_finish, profile_id=None):
         from . import project_ops
 
         resolved_pid, profile_data = project_ops.resolve_chain_profile(

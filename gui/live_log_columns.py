@@ -593,10 +593,11 @@ class MultiColumnLogBoard(QFrame):
             self._columns[key].append_html_lines(lines, follow=follow)
 
     def rerender_all(self, events, html_for_event, limit=2000):
-        """按各列自己的来源 + 关键字重画（倒序早停收集 + 分片异步写入，不阻塞主线程）。"""
+        """按各列自己的来源 + 级别 + 关键字重画（倒序早停收集 + 分片异步写入，不阻塞主线程）。"""
         if not self._columns:
             return
         limit = max(1, int(limit or 2000))
+        lvl_filter = self.level_filter()
         word = self.keyword()
         per_col = {key: [] for key in self._columns}
         remaining = set(per_col.keys())
@@ -607,6 +608,12 @@ class MultiColumnLogBoard(QFrame):
             key = self.route_key(event.get("project"))
             if key is None or key not in remaining:
                 continue
+            if lvl_filter != "all":
+                lvl = str(event.get("level", "info") or "info").lower()
+                if lvl_filter == "error" and lvl != "error":
+                    continue
+                if lvl_filter == "warn" and lvl not in ("warn", "warning", "error"):
+                    continue
             if word:
                 hay = "{0} {1} {2}".format(
                     event.get("project", ""), event.get("level", ""), event.get("message", "")

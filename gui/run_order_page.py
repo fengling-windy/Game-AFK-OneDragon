@@ -1077,9 +1077,6 @@ class RunOrderPage(QWidget):
         self._drag_key = None
         self._drag_group_keys = []
         self._drag_rel_offsets = {}
-        self._chain_busy = False
-        self._chain_stopping = False
-        self._chain_btn_sig = None
 
         keys = self.visible_card_keys()
         by_id = {t["id"]: t for t in self._tasks}

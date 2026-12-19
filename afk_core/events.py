@@ -2,12 +2,13 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import queue
-import re
 import secrets
 import threading
 import time
+import uuid
 from collections import OrderedDict, deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,11 +86,27 @@ class EventBus:
             with open(self._jsonl, "rb") as f:
                 if size > 65536:
                     f.seek(-65536, os.SEEK_END)
-                tail = f.read().decode("utf-8", errors="ignore")
-            match = None
-            for match in re.finditer(r'"id":\s*(\d+)', tail):
-                pass
-            return int(match.group(1)) if match else 0
+                    raw = f.read()
+                    # 丢弃从中间截断的首行残片
+                    nl = raw.find(b"\n")
+                    if nl >= 0:
+                        raw = raw[nl + 1:]
+                else:
+                    raw = f.read()
+            max_id = 0
+            for line in raw.decode("utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if isinstance(item, dict):
+                    ev_id = item.get("id")
+                    if isinstance(ev_id, int) and not isinstance(ev_id, bool) and ev_id > max_id:
+                        max_id = ev_id
+            return max_id
         except OSError as exc:
             logging.getLogger("afk.events").debug("restore event counter failed: %s", exc)
             return 0
@@ -98,8 +115,15 @@ class EventBus:
         with self._lock:
             self._counter += 1
             event = dict(event)
-            event.setdefault("id", self._counter)
-            event.setdefault("ts", time.time())
+            # 强制由总线分配单调 id，禁止外部/子进程注入伪造 id 污染 RunWatcher._max_event_id
+            event["id"] = self._counter
+            raw_ts = event.get("ts")
+            if (
+                not isinstance(raw_ts, (int, float))
+                or isinstance(raw_ts, bool)
+                or not math.isfinite(raw_ts)
+            ):
+                event["ts"] = time.time()
             self._events.append(event)
             project = event.get("project")
             if project and _is_valid_event_project(project):
@@ -112,17 +136,17 @@ class EventBus:
                 else:
                     self._project_index.move_to_end(project)
                 bucket.append(event)
-            subs = list(self._subs)
+            # 在锁内有序投递到非阻塞内存队列，避免多线程并发导致订阅者乱序丢事件
+            for q in self._subs:
+                try:
+                    q.put_nowait(event)
+                except queue.Full:
+                    logging.getLogger("afk.events").debug(
+                        "subscriber queue full, dropped event id=%s", event.get("id")
+                    )
         # 释放主锁后再做磁盘 I/O，避免高频落盘阻塞 history() / HTTP 查询
         with self._io_lock:
             self._persist_event(event)
-        for q in subs:
-            try:
-                q.put_nowait(event)
-            except queue.Full:
-                logging.getLogger("afk.events").debug(
-                    "subscriber queue full, dropped event id=%s", event.get("id")
-                )
         return event
 
     def _persist_event(self, event):
@@ -192,11 +216,15 @@ class EventBus:
         with self._io_lock:
             yield
 
+    def close_handles_locked(self):
+        """在已持有 _io_lock 的前提下关闭所有已打开的日志文件句柄。"""
+        self._close_jsonl()
+        for project in list(self._project_fhs):
+            self._close_project_log(project)
+
     def close_handles(self):
         with self._io_lock:
-            self._close_jsonl()
-            for project in list(self._project_fhs):
-                self._close_project_log(project)
+            self.close_handles_locked()
 
     def subscribe(self):
         q = queue.Queue(maxsize=5000)
@@ -263,11 +291,19 @@ class EventBus:
                 "refused to drain spool %s without expected_project ownership constraint", path
             )
             return 0
+        proj_token = self.issue_project_token(expected) if self._token else ""
+        if verify_hmac and not proj_token:
+            logging.getLogger("afk.events").warning(
+                "refused to drain spool %s with verify_hmac=True when bus token is unavailable",
+                path,
+            )
+            return 0
         sp = Path(path)
-        imported = sp.with_name("{0}.{1}.imported".format(sp.name, int(time.time())))
+        imported = sp.with_name(
+            "{0}.{1}_{2}.imported".format(sp.name, time.time_ns(), uuid.uuid4().hex[:6])
+        )
+        # 先原子改名再读取，避免先读后改名窗口丢弃并发追加行
         try:
-            with open(sp, "r", encoding="utf-8") as f:
-                lines = f.readlines()
             os.replace(sp, imported)
         except FileNotFoundError:
             return 0
@@ -276,52 +312,65 @@ class EventBus:
             return 0
         config.restrict_file_permissions(imported)
         self._rotate_imported_spools(sp)
-        proj_token = self.issue_project_token(expected) if self._token else ""
+        max_spool_bytes = 32 * 1024 * 1024
         count = 0
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-                if not isinstance(parsed, dict):
+        read_bytes = 0
+        try:
+            f = open(imported, "r", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            logging.getLogger("afk.events").debug("open imported spool %s failed: %s", imported, exc)
+            return 0
+        with f:
+            for line in f:
+                read_bytes += len(line.encode("utf-8", errors="ignore"))
+                if read_bytes > max_spool_bytes:
+                    logging.getLogger("afk.events").warning(
+                        "stopped draining oversized spool %s (>32 MiB)", imported
+                    )
+                    break
+                line = line.strip()
+                if not line:
                     continue
-                if "t" in parsed and "raw" in parsed and isinstance(parsed.get("raw"), str):
-                    tag = str(parsed.get("t") or "")
-                    raw_payload = parsed["raw"]
-                    if verify_hmac and proj_token:
-                        expect_tag = hmac.new(
-                            proj_token.encode("utf-8"),
-                            raw_payload.encode("utf-8"),
-                            hashlib.sha256,
-                        ).hexdigest()[:16]
-                        if not hmac.compare_digest(tag, expect_tag):
+                try:
+                    parsed = json.loads(line)
+                    if not isinstance(parsed, dict):
+                        continue
+                    if "t" in parsed and "raw" in parsed and isinstance(parsed.get("raw"), str):
+                        tag = str(parsed.get("t") or "")
+                        raw_payload = parsed["raw"]
+                        if verify_hmac:
+                            expect_tag = hmac.new(
+                                proj_token.encode("utf-8"),
+                                raw_payload.encode("utf-8"),
+                                hashlib.sha256,
+                            ).hexdigest()[:16]
+                            if not hmac.compare_digest(tag, expect_tag):
+                                logging.getLogger("afk.events").warning(
+                                    "dropped tampered spool event (HMAC mismatch) in %s spool", expected
+                                )
+                                continue
+                        ev = json.loads(raw_payload)
+                    else:
+                        if verify_hmac:
                             logging.getLogger("afk.events").warning(
-                                "dropped tampered spool event (HMAC mismatch) in %s spool", expected
+                                "dropped unsigned spool event in %s spool", expected
                             )
                             continue
-                    ev = json.loads(raw_payload)
-                else:
-                    if verify_hmac and proj_token:
+                        ev = parsed
+                    if not isinstance(ev, dict):
+                        continue
+                    if str(ev.get("project") or "").strip() != expected:
                         logging.getLogger("afk.events").warning(
-                            "dropped unsigned spool event in %s spool", expected
+                            "dropped forged spool event for %r inside %s spool",
+                            ev.get("project"),
+                            expected,
                         )
                         continue
-                    ev = parsed
-                if not isinstance(ev, dict):
+                    self.emit(ev)
+                    count += 1
+                except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                    logging.getLogger("afk.events").debug("skip malformed spool line: %s", exc)
                     continue
-                if str(ev.get("project") or "").strip() != expected:
-                    logging.getLogger("afk.events").warning(
-                        "dropped forged spool event for %r inside %s spool",
-                        ev.get("project"),
-                        expected,
-                    )
-                    continue
-                self.emit(ev)
-                count += 1
-            except (json.JSONDecodeError, TypeError, ValueError) as exc:
-                logging.getLogger("afk.events").debug("skip malformed spool line: %s", exc)
-                continue
         return count
 
     @property
@@ -378,6 +427,8 @@ class EventBus:
         bus = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 10
+
             def log_message(self, *args):
                 pass
 
@@ -468,7 +519,13 @@ class EventBus:
                     if not master_ok:
                         self._send(403, {"error": "forbidden"})
                         return
-                elif path != "/event":
+                elif path == "/event":
+                    if not master_ok and not (
+                        self.headers.get("X-AFK-Project-Token") or self.headers.get("X-AFK-Token")
+                    ):
+                        self._send(403, {"error": "forbidden"})
+                        return
+                else:
                     self._send(404, {"error": "not found"})
                     return
 
@@ -503,11 +560,15 @@ class EventBus:
                     self._send(200, {"ok": True})
 
         server = ThreadingHTTPServer((host, 0), Handler)
+        server.daemon_threads = True
         self._host = host
         self._port = server.server_address[1]
         self._server = server
         self._token = secrets.token_hex(16)
-        threading.Thread(target=server.serve_forever, daemon=True, name="afk-event-server").start()
+        self._server_thread = threading.Thread(
+            target=server.serve_forever, daemon=True, name="afk-event-server"
+        )
+        self._server_thread.start()
         self._write_server_info(host)
         return self._port
 
@@ -525,7 +586,9 @@ class EventBus:
 
     def stop_server(self):
         server = self._server
+        thread = getattr(self, "_server_thread", None)
         self._server = None
+        self._server_thread = None
         if server is not None:
             try:
                 server.shutdown()
@@ -536,6 +599,11 @@ class EventBus:
                     server.server_close()
                 except Exception as exc:
                     logging.getLogger("afk.events").debug("event server close failed: %s", exc)
+        if thread is not None and thread.is_alive():
+            try:
+                thread.join(timeout=2.0)
+            except Exception:
+                pass
         self.close_handles()
         try:
             self._server_info_path().unlink(missing_ok=True)

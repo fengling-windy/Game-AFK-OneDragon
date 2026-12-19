@@ -1574,17 +1574,26 @@ class CardBackground(QWidget):
         self._fill = QColor(themes.DARK["window"])
 
     def set_image(self, path):
-        """设置背景图路径；空/不存在/解码失败都按「没有背景图」处理。"""
+        """设置背景图路径；空/UNC/不存在/解码失败都按「没有背景图」处理。"""
         self._pixmap = None
         self._scaled_pixmap = None
         self._scaled_key = None
         text = str(path or "").strip()
-        if text:
+        if text and not text.startswith("\\\\") and not text.startswith("//"):
             candidate = Path(text)
             if not candidate.is_absolute():
-                candidate = Path(__file__).resolve().parents[1] / text
-            if candidate.is_file():
-                pix = QPixmap(str(candidate))
+                from afk_core import config as _cfg
+
+                candidate = _cfg.ROOT / text
+            try:
+                resolved = candidate.resolve(strict=False)
+                resolved_str = str(resolved)
+                if resolved_str.startswith("\\\\") or resolved_str.startswith("//"):
+                    resolved = None
+            except OSError:
+                resolved = None
+            if resolved is not None and resolved.is_file():
+                pix = QPixmap(str(resolved))
                 if not pix.isNull():
                     self._pixmap = pix
         self.update()

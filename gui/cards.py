@@ -471,7 +471,7 @@ class ProjectCard(HoverGlowCard):
             self._press_pos = None
             self._dragging = False
             self.setCursor(Qt.OpenHandCursor)
-            self.drag_finished.emit(self.key)
+            # 切页隐藏卡片时仅重置本地拖拽态，不触发 drag_finished 避免误落盘
         super().hideEvent(ev)
 
     def apply_spec(self, spec, color=None, on_gui=_UNSET):

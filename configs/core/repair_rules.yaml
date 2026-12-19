@@ -60,7 +60,7 @@ rules:
 
   - id: config-parse-error
     description: 配置文件损坏，从配置中心还原
-    match: "(yaml.parser|yaml.scanner|JSONDecodeError|Expecting value|配置文件.*(错误|损坏))"
+    match: "(yaml\\.parser|yaml\\.scanner|JSONDecodeError|Expecting value|配置文件.*(错误|损坏))"
     actions:
       - type: restore_config
         safe: true

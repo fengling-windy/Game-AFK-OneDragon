@@ -11,9 +11,10 @@ from .repair import RepairEngine
 from .supervisor import Supervisor
 
 
-def build_runtime():
+def build_runtime(start_server=True):
     bus = EventBus()
-    bus.start_server()
+    if start_server:
+        bus.start_server()
     repair = RepairEngine(bus, config.settings())
     supervisor = Supervisor(bus, repair=repair)
     return bus, supervisor, repair
@@ -41,24 +42,33 @@ def _server_info():
     return info if info.get("port") else None
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _connect_host(info):
-    host = str(info.get("host") or "").strip()
+    host = str(info.get("host") or "").strip().lower()
     if not host or host in ("0.0.0.0", "::"):
         return "127.0.0.1"
-    return host
+    if host not in _LOOPBACK_HOSTS:
+        return None
+    return "[::1]" if host == "::1" else host
 
 
 def _remote_get(path, timeout=3):
     info = _server_info()
     if not info:
         return None
+    host = _connect_host(info)
+    if not host:
+        return None
     req = urllib.request.Request(
-        "http://{0}:{1}{2}".format(_connect_host(info), info["port"], path),
+        "http://{0}:{1}{2}".format(host, info["port"], path),
         headers={"X-AFK-Token": str(info.get("token", ""))},
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -68,14 +78,17 @@ def _remote_post(path, payload, timeout=5):
     info = _server_info()
     if not info:
         return None
+    host = _connect_host(info)
+    if not host:
+        return None
     req = urllib.request.Request(
-        "http://{0}:{1}{2}".format(_connect_host(info), info["port"], path),
+        "http://{0}:{1}{2}".format(host, info["port"], path),
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "X-AFK-Token": str(info.get("token", ""))},
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
@@ -132,8 +145,11 @@ def cmd_stop(args):
         ok = bool(remote.get("ok"))
         print("stopped" if ok else "not running ({0})".format(remote.get("error", "remote")))
         return 0 if ok else 1
-    bus, supervisor, _ = build_runtime()
-    ok = supervisor.stop_project(args.project)
+    bus, supervisor, _ = build_runtime(start_server=False)
+    try:
+        ok = supervisor.stop_project(args.project)
+    finally:
+        bus.stop_server()
     print("stopped" if ok else "not running")
     return 0
 
@@ -170,8 +186,11 @@ def cmd_gui(args):
         ok = bool(remote.get("ok"))
         print("GUI opened" if ok else "failed ({0})".format(remote.get("error", "remote")))
         return 0 if ok else 1
-    bus, supervisor, _ = build_runtime()
-    ok = supervisor.open_project_gui(args.project)
+    bus, supervisor, _ = build_runtime(start_server=False)
+    try:
+        ok = supervisor.open_project_gui(args.project)
+    finally:
+        bus.stop_server()
     print("GUI opened" if ok else "failed")
     return 0 if ok else 1
 
@@ -183,8 +202,11 @@ def cmd_status(args):
         snapshot.setdefault("pending", [])
         snapshot.setdefault("event_port", (_server_info() or {}).get("port"))
     else:
-        bus, supervisor, _ = build_runtime()
-        snapshot = supervisor.status_snapshot()
+        bus, supervisor, _ = build_runtime(start_server=False)
+        try:
+            snapshot = supervisor.status_snapshot()
+        finally:
+            bus.stop_server()
     if args.json:
         print(json.dumps(snapshot, ensure_ascii=False, indent=2))
     else:
@@ -219,22 +241,25 @@ def cmd_update(args):
     from .emulator import MuMuController
     from .updater import Updater
 
-    bus, _, _ = build_runtime()
-    if args.emulator:
-        settings = config.settings()
-        emu_cfg = settings.setdefault("pre_run", {}).setdefault("emulator", {})
-        if getattr(args, "emulator_gui", False):
-            emu_cfg["updater_mode"] = "gui"
-        elif getattr(args, "emulator_silent", False):
-            emu_cfg["updater_mode"] = "silence"
-        print(json.dumps(MuMuController(bus, settings).update_check(), ensure_ascii=False))
-    if args.projects:
-        updater = Updater(bus, config.settings())
-        for result in updater.update_all_projects():
-            print(json.dumps(result, ensure_ascii=False))
-    for event in bus.history(project=None)[-80:]:
-        if event.get("kind") in ("update", "emulator"):
-            _print_event(event)
+    bus, _, _ = build_runtime(start_server=False)
+    try:
+        if args.emulator:
+            settings = config.settings()
+            emu_cfg = settings.setdefault("pre_run", {}).setdefault("emulator", {})
+            if getattr(args, "emulator_gui", False):
+                emu_cfg["updater_mode"] = "gui"
+            elif getattr(args, "emulator_silent", False):
+                emu_cfg["updater_mode"] = "silence"
+            print(json.dumps(MuMuController(bus, settings).update_check(), ensure_ascii=False))
+        if args.projects:
+            updater = Updater(bus, config.settings())
+            for result in updater.update_all_projects():
+                print(json.dumps(result, ensure_ascii=False))
+        for event in bus.history(project=None)[-80:]:
+            if event.get("kind") in ("update", "emulator"):
+                _print_event(event)
+    finally:
+        bus.stop_server()
     return 0
 
 
@@ -312,11 +337,7 @@ def cmd_autostart(args):
 
 
 def cmd_patch(args):
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = config.load_patcher()
     argv = [args.action]
     for project in args.projects or []:
         argv += ["--project", project]
@@ -421,7 +442,7 @@ def main(argv=None):
     p_auto.set_defaults(func=cmd_autostart)
 
     args = parser.parse_args(argv)
-    _housekeeping_once()
+    _housekeeping_once(getattr(args, "command", ""))
     return args.func(args)
 
 
@@ -429,16 +450,12 @@ def main(argv=None):
 _HOUSEKEEPING_COMMANDS = {"run", "start", "update"}
 
 
-def _housekeeping_once():
+def _housekeeping_once(command=""):
     """CLI 启动时做一次日志维护（截断过大的 events.jsonl / durations.jsonl 等）。
 
     背景：过去只有 GUI 启动时才调用 cleanup_logs，导致长期只用 CLI 时
     events.jsonl 会无限增长（实测已达 25 MB，且 events_max_mb=50 的截断永不生效）。
     """
-    import sys as _sys
-
-    argv = _sys.argv[1:]
-    command = argv[0] if argv and not argv[0].startswith("-") else ""
     if command not in _HOUSEKEEPING_COMMANDS:
         return
     try:

@@ -17,12 +17,13 @@
 """
 
 import logging
+import math
 
 log = logging.getLogger("afk.numval")
 
 
 def as_float(value, default, low=None, high=None, what=""):
-    """把 ``value`` 转成 float；布尔值与坏值告警后回退 ``default``，再按 low/high 夹取。"""
+    """把 ``value`` 转成 float；布尔值、NaN/Inf 与坏值告警后回退 ``default``，再按 low/high 夹取。"""
     if isinstance(value, bool):
         if what:
             log.warning("%s 不是数字（读到布尔值 %r），已按 %s 处理", what, value, default)
@@ -30,6 +31,8 @@ def as_float(value, default, low=None, high=None, what=""):
     else:
         try:
             number = float(value)
+            if not math.isfinite(number):
+                raise ValueError("non-finite float")
         except (TypeError, ValueError):
             if what and value is not None:
                 log.warning("%s 不是数字（读到 %r），已按 %s 处理", what, value, default)

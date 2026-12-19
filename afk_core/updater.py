@@ -1,4 +1,3 @@
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -41,14 +40,18 @@ class Updater:
             }
         )
 
-    def _env(self):
+    def _env(self, include_github_token=False):
         # 更新钩子会跑子项目自己的脚本（其中也有 Qt 程序）；父进程带的
         # QT_QPA_PLATFORM=offscreen 会让它们 qFatal → 0xC0000409，先摘掉。
         env = host_env()
         extra = []
-        for candidate in (Path(r"C:\Program Files\Go\bin"), Path(os.environ.get("APPDATA", "")) / "npm"):
+        candidates = [Path(r"C:\Program Files\Go\bin")]
+        appdata = (os.environ.get("APPDATA") or "").strip()
+        if appdata:
+            candidates.append(Path(appdata) / "npm")
+        for candidate in candidates:
             try:
-                if candidate.exists():
+                if candidate.is_dir():
                     extra.append(str(candidate))
             except OSError:
                 continue
@@ -56,7 +59,9 @@ class Updater:
             env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
-        if not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN"):
+        # 仅在明确需要访问 GitHub Release API 的步骤（如 MaaEnd setup-workspace）才注入 Token，
+        # 避免把用户 GH_TOKEN 暴露给任意第三方包管理器脚本（npm/pnpm/pip 等）。
+        if include_github_token and not env.get("GH_TOKEN") and not env.get("GITHUB_TOKEN"):
             try:
                 from . import project_ops
 
@@ -68,7 +73,7 @@ class Updater:
                 pass
         return env
 
-    def _run(self, cmd, cwd=None, timeout=900):
+    def _run(self, cmd, cwd=None, timeout=900, include_github_token=False):
         try:
             proc = proc_run(
                 [str(item) for item in cmd],
@@ -78,7 +83,7 @@ class Updater:
                 encoding="utf-8",
                 errors="ignore",
                 timeout=timeout,
-                env=self._env(),
+                env=self._env(include_github_token=include_github_token),
             )
             return proc.returncode, ((proc.stdout or "") + (proc.stderr or ""))[-4000:]
         except subprocess.TimeoutExpired:
@@ -87,10 +92,7 @@ class Updater:
             return -1, str(exc)
 
     def _patcher(self):
-        spec = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        return config.load_patcher()
 
     def _git(self, project, args, timeout=900):
         return self._run(
@@ -152,16 +154,10 @@ class Updater:
             if alt:
                 cmd[0] = alt
         is_uv = Path(cmd[0]).name.lower() in ("uv", "uv.exe")
+        is_setup_workspace = is_uv and len(cmd) >= 3 and cmd[1] == "run" and cmd[2] == "setup-workspace"
         # MaaEnd 的 setup-workspace 默认在 deps/ 非空时跳过更新 MaaFramework/MXU，
         # 自动补上 --update 以免 Go/Agent 升级后因 MaaFramework.dll 过旧启动失败。
-        if (
-            is_uv
-            and len(cmd) >= 3
-            and cmd[1] == "run"
-            and cmd[2] == "setup-workspace"
-            and "--update" not in cmd
-            and "--clean-cache" not in cmd
-        ):
+        if is_setup_workspace and "--update" not in cmd and "--clean-cache" not in cmd:
             cmd = list(cmd) + ["--update"]
         is_uv_sync = is_uv and len(cmd) >= 2 and cmd[1] == "sync"
         if is_uv_sync:
@@ -181,7 +177,9 @@ class Updater:
                 if code == 0 and has_lock:
                     self._restore_dirty_lockfiles(key, project)
         else:
-            code, out = self._run(cmd, cwd=cwd, timeout=timeout)
+            code, out = self._run(
+                cmd, cwd=cwd, timeout=timeout, include_github_token=is_setup_workspace
+            )
         if code == 0:
             self._emit(key, "update hook ok: {0}".format(label))
         else:
@@ -324,7 +322,12 @@ class Updater:
             result["error"] = summary
             self._emit(key, "git pull failed (kept local state): {0}".format(out[-300:]), level="error")
         if spec.get("update_submodules", True):
-            self._git(project, ["submodule", "update", "--init", "--recursive"], timeout=1800)
+            sub_code, sub_out = self._git(project, ["submodule", "update", "--init", "--recursive"], timeout=1800)
+            if sub_code != 0:
+                self._emit(key, "submodule update failed: {0}".format(sub_out[-300:]), level="error")
+                if result["ok"]:
+                    result["ok"] = False
+                    result["error"] = "子模块更新失败：{0}".format(_summarize_git_error(sub_out))
         after = self._head(project)
         result["updated"] = bool(before and after and before != after)
         changed = self._changed_files(project, before, after) if result["updated"] else []
@@ -343,8 +346,14 @@ class Updater:
                      or s in ("anchor-missing", "file-missing", "syntax-broken")]
             if fatal:
                 self._emit(key, "patch re-apply has issues: {0}".format(states), level="error")
+                if result["ok"]:
+                    result["ok"] = False
+                    result["error"] = "监控补丁重打失败：{0}".format(", ".join(str(s) for s in fatal))
         except Exception as exc:
             self._emit(key, "patch re-apply failed: {0}".format(exc), level="error")
+            if result["ok"]:
+                result["ok"] = False
+                result["error"] = "监控补丁重打异常：{0}".format(exc)
 
         for hook in spec.get("update_hooks", []) or []:
             when = hook.get("when", "changed")
@@ -427,7 +436,7 @@ class Updater:
                 return key, self.update_project(key, spec)
             except Exception as exc:
                 self._emit(key, "update crashed: {0}".format(exc), level="error")
-                return key, {"project": key, "updated": False, "steps": [str(exc)]}
+                return key, {"project": key, "ok": False, "updated": False, "error": str(exc), "steps": [str(exc)]}
 
         # 先全部提交，再收集：这样即使某个项目很慢，其它项目也已经在同时跑
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="afk-update") as pool:

@@ -1,4 +1,3 @@
-import importlib.util
 import logging
 import os
 import re
@@ -19,14 +18,13 @@ TOOLS = [
     ("adb", ["adb", "version"]),
 ]
 
+_APPDATA = (os.environ.get("APPDATA") or "").strip()
 FALLBACK_PATHS = {
     "go": [
         Path(r"C:\Program Files\Go\bin\go.exe"),
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Go" / "bin" / "go.exe",
     ],
-    "pnpm": [
-        Path(os.environ.get("APPDATA", "")) / "npm" / "pnpm.cmd",
-    ],
+    "pnpm": ([Path(_APPDATA) / "npm" / "pnpm.cmd"] if _APPDATA else []),
     "dotnet": [
         Path(r"C:\Program Files\dotnet\dotnet.exe"),
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet" / "dotnet.exe",
@@ -214,9 +212,7 @@ def _patch_check(project, patcher=None, root=None, base_key=None, project_dir=No
     try:
         module = patcher
         if module is None:
-            spec = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            module = config.load_patcher()
         patches_map = getattr(module, "PATCHES", {}) or {}
         patch_key = project if project in patches_map else (base_key if base_key in patches_map else None)
         patch_def = patches_map.get(patch_key) if patch_key else None
@@ -402,14 +398,15 @@ def run_checks():
             item = _venv_check(project_dir, spec.get("python", ".venv\\Scripts\\python.exe"))
             item.update({"group": "project", "name": key + ":venv"})
             results.append(item)
-        exe = project_dir / spec.get("exe", "")
         if spec.get("launch_type") == "exe":
+            raw_exe = str(spec.get("exe") or "").strip()
+            exe = (project_dir / raw_exe) if raw_exe else None
             results.append(
                 {
                     "group": "project",
                     "name": key + ":exe",
-                    "status": "ok" if exe.exists() else "fail",
-                    "detail": str(exe),
+                    "status": "ok" if (exe is not None and exe.is_file()) else "fail",
+                    "detail": str(exe) if exe is not None else "exe path not configured",
                 }
             )
         item = _patch_check(key, base_key=base, project_dir=project_dir)

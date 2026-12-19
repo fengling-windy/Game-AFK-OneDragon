@@ -363,11 +363,47 @@ def _resolve_project_dir(root, name, spec):
     return direct
 
 
+def _registry_projects(root):
+    """按需读取 afk_projects.yaml 的 projects 映射，用于解析多开实例（如 BAAH(2)）的模板与目录。"""
+    try:
+        import yaml
+
+        cfg_path = Path(root) / "configs" / "core" / "afk_projects.yaml"
+        if not cfg_path.is_file():
+            return {}
+        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("projects"), dict):
+            return data["projects"]
+    except Exception:
+        pass
+    return {}
+
+
 def _targets(root, only=None):
+    yielded = set()
     for name, spec in PATCHES.items():
         if only and name not in only:
             continue
+        yielded.add(name)
         yield name, spec, _resolve_project_dir(root, name, spec)
+    if not only:
+        return
+    missing = [name for name in only if name not in yielded]
+    if not missing:
+        return
+    reg_projects = _registry_projects(root)
+    for name in missing:
+        pspec = reg_projects.get(name)
+        if not isinstance(pspec, dict):
+            continue
+        base_key = str(pspec.get("template") or pspec.get("base") or "").strip()
+        if not base_key or base_key not in PATCHES:
+            continue
+        patch_spec = dict(PATCHES[base_key])
+        raw_path = str(pspec.get("path") or "").strip()
+        if raw_path:
+            patch_spec["path"] = raw_path
+        yield name, patch_spec, _resolve_project_dir(root, name, patch_spec)
 
 
 def _syntax_error(path, text):

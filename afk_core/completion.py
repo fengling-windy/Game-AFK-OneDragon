@@ -143,12 +143,13 @@ def load_marker():
 def clear():
     """清除标记（GUI/CLI 提供「今天还没完成，恢复自动挂机」时用）。"""
     ok = True
-    for target in (marker_path(), daily_tasks_path()):
-        try:
-            target.unlink(missing_ok=True)
-        except Exception as exc:
-            log.warning("clear completion marker %s failed: %s: %s", target.name, type(exc).__name__, exc)
-            ok = False
+    with _LOCK:
+        for target in (marker_path(), daily_tasks_path()):
+            try:
+                target.unlink(missing_ok=True)
+            except Exception as exc:
+                log.warning("clear completion marker %s failed: %s: %s", target.name, type(exc).__name__, exc)
+                ok = False
     with _CACHE_LOCK:
         _CACHE["key"] = None
         _CACHE["value"] = False

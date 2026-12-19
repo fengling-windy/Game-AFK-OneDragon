@@ -31,10 +31,25 @@ def _older_than(path, cutoff):
 
 def _known_project_names():
     names = {"core", "update", "emulator"}
+    for base in list(names):
+        names.add(config.safe_fs_slug(base))
     try:
         reg = config.registry() or {}
         for k in (reg.get("projects") or {}).keys():
-            names.add(str(k))
+            key_str = str(k)
+            names.add(key_str)
+            names.add(config.safe_fs_slug(key_str))
+    except Exception:
+        pass
+    try:
+        from . import scripts as _scripts
+
+        for item in _scripts.list_scripts() or []:
+            sid = str(item.get("id") or "").strip()
+            if sid:
+                task_key = "script:" + sid
+                names.add(task_key)
+                names.add(config.safe_fs_slug(task_key))
     except Exception:
         pass
     return names
@@ -120,6 +135,8 @@ def cleanup_logs(bus=None, settings=None):
             try:
                 if path.stat().st_size > PROJECT_LOG_MAX_BYTES:
                     with bus_io_lock():
+                        if bus is not None and hasattr(bus, "close_handles_locked"):
+                            bus.close_handles_locked()
                         truncated = _keep_tail(path, PROJECT_LOG_KEEP_BYTES)
                     if truncated:
                         _emit(bus, "project log truncated: {0}".format(path.name))
@@ -138,6 +155,8 @@ def cleanup_logs(bus=None, settings=None):
         events = config.EVENTS_FILE
         if events.exists() and events.stat().st_size > max_bytes:
             with bus_io_lock():
+                if bus is not None and hasattr(bus, "close_handles_locked"):
+                    bus.close_handles_locked()
                 truncated = _keep_tail(events, max_bytes // 2)
             if truncated:
                 _emit(bus, "events.jsonl truncated to last {0} MB".format(max_bytes // 2 // 1024 // 1024))
@@ -178,7 +197,8 @@ def cleanup_logs(bus=None, settings=None):
         for path in config.REPORTS_DIR.iterdir():
             if path.is_dir() and _older_than(path, report_cutoff):
                 shutil.rmtree(path, ignore_errors=True)
-                removed += 1
+                if not path.exists():
+                    removed += 1
 
     if removed:
         _emit(bus, "housekeeping removed {0} old item(s)".format(removed))

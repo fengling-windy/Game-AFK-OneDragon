@@ -547,15 +547,16 @@ class ScriptsPage(QWidget):
     def _on_save_code(self):
         script = self._current_script()
         if script is None or self.code_edit.isReadOnly():
-            return
+            return False
         try:
             scripts.write_script_content(script, self.code_edit.toPlainText())
         except Exception as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
-            return
+            return False
         self._dirty = False
         self.save_code_btn.setEnabled(False)
         self._log("core", "info", "已保存本地脚本内容：{0}".format(script["name"]))
+        return True
 
     def _on_open_scripts_dir(self):
         folder = scripts.ensure_scripts_dir()
@@ -648,7 +649,8 @@ class ScriptsPage(QWidget):
         if script is None:
             return
         if self._dirty and not self.code_edit.isReadOnly():
-            self._on_save_code()
+            if not self._on_save_code():
+                return
         self.run_requested.emit(script["task_key"])
 
     def _on_add_to_run(self):

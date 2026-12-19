@@ -171,6 +171,11 @@ def load_yaml(path, default=None):
                 data = yaml.load(f, Loader=_YAML_LOADER)
         except FileNotFoundError:
             return fallback
+        except (yaml.YAMLError, UnicodeDecodeError) as exc:
+            logging.getLogger("afk.config").warning(
+                "failed to parse %s: %s (falling back to defaults)", path, exc
+            )
+            return fallback
         except OSError as exc:
             last_error = exc
             time.sleep(0.01 * (attempt + 1))
@@ -680,6 +685,27 @@ def _load_registry():
 
 def registry():
     return _cached(PROJECTS_YAML, _REGISTRY_CACHE, _load_registry)
+
+
+_PATCHER_LOCK = threading.Lock()
+_PATCHER_CACHE = {}
+
+
+def load_patcher():
+    """线程安全单例加载 monitor_kit/patcher.py，确保所有调用方共享同一份模块对象与 _WRITE_LOCK。"""
+    import importlib.util
+
+    path = (MONITOR_KIT / "patcher.py").resolve(strict=False)
+    cache_key = str(path)
+    with _PATCHER_LOCK:
+        mod = _PATCHER_CACHE.get(cache_key)
+        if mod is not None:
+            return mod
+        spec = importlib.util.spec_from_file_location("afk_patcher", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _PATCHER_CACHE[cache_key] = module
+        return module
 
 
 def repair_rules():

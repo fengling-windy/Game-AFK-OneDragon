@@ -173,7 +173,9 @@ class AdvancedPanel(QWidget):
     # -- 按需获取内部控件（保持外部属性契约 100% 兼容） -----------------------
     @property
     def report_list(self):
-        self.sections["reports"].ensure_built()
+        sec = self.sections.get("reports")
+        if sec is not None:
+            sec.ensure_built()
         return self._report_list
 
     @property
@@ -361,7 +363,7 @@ class AdvancedPanel(QWidget):
         target = self.sections.get(name)
         if target is not None:
             target.setVisible(True)
-        if name == "reports":
+        if name == "reports" and "reports" in self.sections:
             # 展开就该看到当前磁盘状态：报告列表原本只在点「刷新」时填，
             # 用户展开后看到的是空列表（磁盘上其实有几十份）。
             self.maybe_refresh_reports()
@@ -514,7 +516,15 @@ class AdvancedPanel(QWidget):
             QMessageBox.warning(self, "已阻止", "不允许直接打开 UNC 网络路径：\n{0}".format(raw))
             return
         target = Path(raw)
-        if not target.exists():
+        try:
+            resolved = target.resolve(strict=False)
+        except OSError:
+            resolved = target
+        res_str = str(resolved)
+        if res_str.startswith("\\\\") or res_str.startswith("//"):
+            QMessageBox.warning(self, "已阻止", "不允许打开指向 UNC 网络路径的链接：\n{0}".format(raw))
+            return
+        if not resolved.exists():
             QMessageBox.warning(self, "打开失败", "路径不存在：\n{0}".format(target))
             return
         safe_suffixes = {
@@ -522,18 +532,18 @@ class AdvancedPanel(QWidget):
             ".png", ".jpg", ".jpeg", ".bmp", ".webp",
             ".yaml", ".yml", ".ini", ".toml", ".cfg", ".conf", ".csv",
         }
-        if target.is_file() and target.suffix.lower() not in safe_suffixes:
+        if resolved.is_file() and resolved.suffix.lower() not in safe_suffixes:
             choice = QMessageBox.question(
                 self,
                 "确认打开文件",
-                "该文件类型可能被系统直接执行，确定要打开吗？\n\n{0}".format(target),
+                "该文件类型可能被系统直接执行，确定要打开吗？\n\n{0}".format(resolved),
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
             if choice != QMessageBox.Yes:
                 return
         try:
-            os.startfile(str(target))
+            os.startfile(str(resolved))
         except OSError as exc:
             QMessageBox.warning(self, "打开失败", "{0}\n{1}".format(target, exc))
 

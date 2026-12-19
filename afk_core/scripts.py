@@ -673,6 +673,9 @@ def build_script_command(script, extra_args=""):
             str(script_path),
         ] + combined_args
     elif ext in (".bat", ".cmd"):
+        for part in [str(script_path)] + list(combined_args):
+            if any(ch in part for ch in '&|<>^%!\r\n'):
+                raise ValueError("批处理脚本路径或参数包含不安全的 cmd 元字符：{0!r}".format(part))
         cmd = ["cmd.exe", "/c", str(script_path)] + combined_args
     elif ext == ".sh":
         cmd = ["bash", str(script_path)] + combined_args

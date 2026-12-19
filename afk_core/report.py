@@ -25,6 +25,7 @@ _TEXT_SECRET_RE = re.compile(
     r"|sctapi\.ftqq\.com/SCT[A-Za-z0-9]+"
     r"|(?:access_token|webhook_key|bot_token|sendkey|sckey|key)=[^\s&'\"#]+"
     r"|(?:password|passwd|secret|token|api_?key|sendkey)\s*[:=]\s*['\"]?[^\s'\",;]{4,}['\"]?"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
     r"|gh[pousr]_[A-Za-z0-9]{16,}"
     r"|SCT[0-9A-Za-z]{16,})",
     re.IGNORECASE,
@@ -41,6 +42,11 @@ def _sanitize_text(text):
     if not text:
         return ""
     return _TEXT_SECRET_RE.sub("***", _redact_url_credentials(text))
+
+
+def sanitize_text(text):
+    """公开文本脱敏入口：清理 URL 凭据、各类 Token、Webhook 与 SendKey。"""
+    return _sanitize_text(str(text or ""))
 
 
 def _mask_value(value):
@@ -182,9 +188,11 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
     config.restrict_file_permissions(snap_path)
 
     if repair_log:
-        (report_dir / "repair_attempts.json").write_text(
-            json.dumps(repair_log, ensure_ascii=False, indent=2), encoding="utf-8"
+        rep_path = report_dir / "repair_attempts.json"
+        rep_path.write_text(
+            json.dumps(_mask(repair_log), ensure_ascii=False, indent=2), encoding="utf-8"
         )
+        config.restrict_file_permissions(rep_path)
 
     take_screenshot(report_dir / "screenshot.png")
 
@@ -193,7 +201,7 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
         "# Game-AFK-OneDragon error report",
         "",
         "- project: {0}".format(project),
-        "- reason: {0}".format(reason),
+        "- reason: {0}".format(_sanitize_text(reason)),
         "- signature: {0}".format(signature),
         "- time: {0}".format(time.strftime("%Y-%m-%d %H:%M:%S")),
         "- run_id: {0}".format(getattr(run, "run_id", "")),
@@ -202,16 +210,18 @@ def create_report(project, reason, run, watcher, bus, repair_log=None, extra=Non
         "## last events",
         "",
         "```",
-        "\n".join(e.get("message", "")[:500] for e in display_events[-30:]),
+        "\n".join(_sanitize_text(e.get("message", "")[:500]) for e in display_events[-30:]),
         "```",
         "",
         "## error tail",
         "",
         "```",
-        error_text[-4000:],
+        _sanitize_text(error_text[-4000:]),
         "```",
     ]
-    (report_dir / "report.md").write_text("\n".join(summary_lines), encoding="utf-8")
+    md_path = report_dir / "report.md"
+    md_path.write_text("\n".join(summary_lines), encoding="utf-8")
+    config.restrict_file_permissions(md_path)
 
     index_entry = {
         "ts": time.time(),

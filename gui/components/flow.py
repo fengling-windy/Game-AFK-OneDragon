@@ -790,10 +790,8 @@ class ParallelLinks(QWidget):
     FLOW_SPEED = 0.012      # 每 tick 前进的相位（1.0 = 跑完整条线）
 
     def _sync_flow_timer(self):
-        wanted = bool(self._groups) and self.isVisible()
-        if wanted and not self._timer.isActive():
-            self._timer.start(self.FLOW_INTERVAL_MS)
-        elif not wanted and self._timer.isActive():
+        # 并行外框当前为静态绘制，不再每 40ms 驱动 25fps 空转重绘
+        if self._timer.isActive():
             self._timer.stop()
 
     def showEvent(self, ev):

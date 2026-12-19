@@ -59,12 +59,14 @@ class Notifier:
                 resp = onepush_notify(provider, title=title, content=content, **params)
                 sent = resp is not None
             except Exception as exc:
+                from . import report as _report
+
                 self.bus.emit(
                     {
                         "project": "core",
                         "kind": "notify",
                         "level": "warn",
-                        "message": "onepush failed: {0}".format(exc),
+                        "message": "onepush failed: {0}".format(_report.sanitize_text(str(exc))),
                     }
                 )
         if cfg.get("toast", True):

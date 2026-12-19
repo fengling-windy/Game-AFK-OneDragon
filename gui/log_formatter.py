@@ -5,37 +5,42 @@
 - 为 error / warn 级别日志行渲染左侧 2px 语义边线标记，提升扫描效率。
 """
 
+import html
+import re
 import time
+
+_SAFE_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def _safe_color(color, fallback="#94a3b8"):
+    text = str(color or "").strip()
+    return text if _SAFE_COLOR_RE.match(text) else fallback
 
 
 def escape_html(text):
-    return (
-        str(text)
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return html.escape(str(text), quote=True)
 
 
 def format_log_html(project, level, message, project_color, level_colors, ts_str):
     """生成单行日志 HTML，对 error / warn 行添加左侧语义边线。"""
+    p_col = _safe_color(project_color)
     lvl = str(level or "info").lower()
     if lvl == "error":
-        message_color = level_colors["error"]
+        message_color = _safe_color(level_colors.get("error"), "#ef4444")
         accent_prefix = '<span style="color:{0};font-weight:700">▏</span>'.format(message_color)
     elif lvl == "warn":
-        message_color = level_colors["warn"]
+        message_color = _safe_color(level_colors.get("warn"), "#f59e0b")
         accent_prefix = '<span style="color:{0};font-weight:700">▏</span>'.format(message_color)
     else:
-        message_color = project_color
+        message_color = p_col
         accent_prefix = ""
     return (
         '{0}<span style="color:{1}">[{2}] [{3}]</span> '
         '<span style="color:{4}">{5}</span>'
     ).format(
         accent_prefix,
-        project_color,
-        ts_str,
+        p_col,
+        escape_html(ts_str),
         escape_html(project),
         message_color,
         escape_html(message),

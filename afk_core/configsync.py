@@ -210,9 +210,23 @@ def ensure_links(key, spec):
     project = config.project_dir(spec)
     results = []
     results.extend(_migrate_m7a_userdata(key, spec, store, project))
+    proj_res = project.resolve(strict=False)
+    store_res = store.resolve(strict=False)
     for link in spec.get("links", []) or []:
         link_path = project / link["link"]
         target = store / link["store"]
+        try:
+            lp_res = link_path.resolve(strict=False)
+            tg_res = target.resolve(strict=False)
+            if not lp_res.is_relative_to(proj_res) or lp_res == proj_res:
+                results.append("{0}: refused out-of-bounds link path".format(link["link"]))
+                continue
+            if not tg_res.is_relative_to(store_res):
+                results.append("{0}: refused out-of-bounds store path".format(link["store"]))
+                continue
+        except (OSError, ValueError):
+            results.append("{0}: invalid link/store path".format(link["link"]))
+            continue
         if link_path.exists():
             if _is_link(link_path):
                 results.append("{0}: already linked".format(link["link"]))

@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
-var afkHTTPClient = &http.Client{Timeout: 3 * time.Second}
+var afkHTTPClient = &http.Client{
+	Timeout:   3 * time.Second,
+	Transport: &http.Transport{Proxy: nil},
+}
 
 func afkEventPort() int {
 	raw := os.Getenv("AFK_EVENT_PORT")
@@ -49,8 +53,12 @@ func afkEmit(kind string, level string, message string, data map[string]interfac
 	if err != nil {
 		return
 	}
-	host := os.Getenv("AFK_EVENT_HOST")
-	if host == "" || host == "0.0.0.0" || host == "::" {
+	host := strings.ToLower(strings.TrimSpace(os.Getenv("AFK_EVENT_HOST")))
+	switch host {
+	case "127.0.0.1", "localhost":
+	case "::1":
+		host = "[::1]"
+	default:
 		host = "127.0.0.1"
 	}
 	url := "http://" + host + ":" + strconv.Itoa(port) + "/event"

@@ -160,7 +160,11 @@ def install(project=None):
         root.setLevel(logging.INFO)
     _install_input_guard()
     try:
+        import math as _math
+
         interval = float(os.environ.get("AFK_HEARTBEAT_SEC", "20"))
+        if not _math.isfinite(interval) or interval < 1.0:
+            interval = 20.0
     except ValueError:
         interval = 20.0
     stop_event = threading.Event()
@@ -176,7 +180,7 @@ def _on_exit():
         if stop_event is not None:
             stop_event.set()
         client = get_client()
-        client.emit("exit", "process exiting", data={"pid": os.getpid(), "exitcode": getattr(sys, "exitcode", None)})
+        client.emit("exit", "process exiting", data={"pid": os.getpid()})
         client.close(timeout=1.5)
     except Exception as exc:
         _hook_debug("on_exit", exc)

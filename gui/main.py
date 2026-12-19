@@ -319,6 +319,8 @@ class MainWindow(QMainWindow):
     # Qt 的跨线程 signal/slot 会自动排队到接收者所在线程执行，而 QTimer.singleShot
     # 在「没有事件循环的线程」里创建的定时器永远不会触发（这正是空闲挂机空转的根因）。
     idle_triggered = Signal(float)
+    # Scheduler 在后台线程定时触发，必须经由 Signal 回到 GUI 主线程再读控件和启动任务链。
+    schedule_triggered = Signal(str)
     # 后台任务（更新/自检）结束时把按钮恢复可用。worker 在后台线程跑，
     # 不能直接碰控件，统一用 Signal 排队回 GUI 线程。
     task_finished = Signal(str)
@@ -393,6 +395,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll)
         self.timer.start(POLL_INTERVAL_ACTIVE_MS)
 
+        self.schedule_triggered.connect(self._start_scheduled_chain_gui)
         self.scheduler = Scheduler(config.settings, self._on_scheduled_chain, self.bus)
         self.scheduler.start()
 
@@ -1259,7 +1262,7 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(make_icon(), self)
         menu = QMenu()
         show_action = QAction("显示主窗口", self)
-        show_action.triggered.connect(self.showNormal)
+        show_action.triggered.connect(self._show_main_window)
         chain_action = QAction("一键挂机", self)
         chain_action.triggered.connect(self.start_chain)
         self.bg_chain_action = QAction("仅运行不占用鼠标任务", self)
@@ -1291,8 +1294,7 @@ class MainWindow(QMainWindow):
 
     def _tray_activated(self, reason):
         if reason == QSystemTrayIcon.DoubleClick:
-            self.showNormal()
-            self.activateWindow()
+            self._show_main_window()
 
     def _open_path(self, path):
         raw = str(path or "").strip()
@@ -1302,20 +1304,27 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "已阻止", "为防止网络凭据泄漏，不允许直接打开 UNC 网络路径：\n{0}".format(raw))
             return
         target = Path(raw)
-        if not target.exists():
+        try:
+            resolved = target.resolve(strict=False)
+        except OSError:
+            resolved = target
+        if _is_unc_path(str(resolved)):
+            QMessageBox.warning(self, "已阻止", "为防止网络凭据泄漏，不允许打开指向 UNC 的符号链接：\n{0}".format(raw))
+            return
+        if not resolved.exists():
             QMessageBox.warning(self, "不存在", "路径不存在: {0}".format(target))
             return
-        if target.is_file() and target.suffix.lower() not in _SAFE_OPEN_SUFFIXES:
+        if resolved.is_file() and resolved.suffix.lower() not in _SAFE_OPEN_SUFFIXES:
             choice = QMessageBox.question(
                 self,
                 "确认打开文件",
-                "该文件类型可能被系统直接执行，确定要打开吗？\n\n{0}".format(target),
+                "该文件类型可能被系统直接执行，确定要打开吗？\n\n{0}".format(resolved),
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
             if choice != QMessageBox.Yes:
                 return
-        os.startfile(str(target))
+        os.startfile(str(resolved))
 
     def _load_text(self, edit, path):
         """把文件内容读进编辑器（面板搬进 gui/advanced_panel.py，脏标记归它管）。"""
@@ -1528,6 +1537,10 @@ class MainWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True, name="afk-mumu-update").start()
 
     def _on_scheduled_chain(self, profile_id=None):
+        """由 Scheduler 后台线程回调：仅通过 Signal 切回 GUI 主线程，禁止直接读 Qt 控件。"""
+        self.schedule_triggered.emit(str(profile_id or "").strip())
+
+    def _start_scheduled_chain_gui(self, profile_id=""):
         pid = str(profile_id or "").strip() or str((config.settings().get("schedule") or {}).get("profile") or "").strip() or None
         self.start_chain(profile_id=pid)
 
@@ -2298,11 +2311,7 @@ class MainWindow(QMainWindow):
             view.setPlainText("\n".join(lines))
 
     def verify_patches(self):
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = config.load_patcher()
         report_data = module.cmd_verify(config.ROOT)
         lines = []
         for project, results in report_data.items():
@@ -2312,6 +2321,9 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "补丁状态", "\n".join(lines) or "无补丁定义")
 
     def _quit(self):
+        if getattr(self, "_quitting", False):
+            return
+        self._quitting = True
         self.timer.stop()
         # 退出前把还没落盘的小组件位置写掉（拖动后立刻关程序否则会丢）
         timer = getattr(self, "_widget_pos_timer", None)

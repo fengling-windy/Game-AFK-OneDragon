@@ -144,6 +144,9 @@ class IdlePromptDialog(QDialog):
         if key == Qt.Key_Escape:
             self._choose(DECISION_STOP)
             return
+        if event.modifiers() not in (Qt.NoModifier, Qt.ShiftModifier):
+            super().keyPressEvent(event)
+            return
         text = (event.text() or "").lower()
         if text == "s":
             self._choose(DECISION_STOP)

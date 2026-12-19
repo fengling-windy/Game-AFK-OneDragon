@@ -198,9 +198,10 @@ class MuMuController:
 
     def update_available(self):
         cfg = self._cfg()
-        path = Path(str(cfg.get("updater_config", "")))
+        raw_cfg = str(cfg.get("updater_config", "") or "").strip()
+        path = Path(raw_cfg) if raw_cfg else None
         versions = {}
-        if path.exists():
+        if path is not None and path.is_file():
             try:
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 versions = data.get("nxupdater", {}).get("version", {}) or {}
@@ -710,8 +711,12 @@ class MuMuController:
         cfg = self._cfg()
         if not cfg.get("suppress_prompt", True):
             return False
-        path = Path(str(cfg.get("updater_config", "")))
-        if not path.exists():
+        raw_cfg = str(cfg.get("updater_config", "") or "").strip()
+        if not raw_cfg:
+            self._emit("MuMu updater config path is empty, skip suppressing reminder", level="warn")
+            return False
+        path = Path(raw_cfg)
+        if not path.is_file():
             self._emit("MuMu updater config not found: {0}".format(path), level="warn")
             return False
         try:

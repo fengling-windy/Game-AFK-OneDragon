@@ -17,9 +17,11 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import urllib.request
 import zipfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import config, listval, scripts
 from .proc import host_env
@@ -1035,11 +1037,35 @@ def safe_remove_project_dir(project_dir, spec=None):
     所以先逐个摘链接（只摘链接本身，不碰目标）。
     """
     project_dir = Path(project_dir)
+    try:
+        root_res = config.ROOT.resolve()
+        configs_res = (config.ROOT / "configs").resolve(strict=False)
+        target_res = project_dir.resolve(strict=False)
+        protected = {
+            root_res,
+            configs_res,
+            config.LOGS_DIR.resolve(strict=False),
+            config.MONITOR_KIT.resolve(strict=False),
+        }
+        if (
+            not target_res.is_relative_to(root_res)
+            or target_res in protected
+            or target_res.is_relative_to(configs_res)
+        ):
+            log.error("refused to remove out-of-bounds or protected dir: %s", target_res)
+            return False
+    except (OSError, ValueError) as exc:
+        log.error("refused to remove dir %s (resolve failed): %s", project_dir, exc)
+        return False
     if not project_dir.exists():
         return True
     for link in (spec or {}).get("links", []) or []:
         link_path = project_dir / link["link"]
         try:
+            lp_parent = link_path.parent.resolve(strict=False)
+            if not lp_parent.is_relative_to(target_res):
+                log.warning("skip out-of-bounds link %s", link_path)
+                continue
             if link_path.exists() and _is_link(link_path):
                 try:
                     os.unlink(link_path)
@@ -1115,7 +1141,7 @@ def delete_project(key, delete_files=False, bus=None):
 
 
 def _stream(cmd, cwd, log_cb, timeout=3600):
-    """跑子进程并把每一行输出实时交给 log_cb；返回退出码。"""
+    """跑子进程并把每一行输出实时交给 log_cb；严格执行 timeout 截止时间，返回退出码。"""
     try:
         proc = subprocess.Popen(
             [str(c) for c in cmd],
@@ -1131,14 +1157,34 @@ def _stream(cmd, cwd, log_cb, timeout=3600):
     except Exception as exc:
         log_cb("无法启动 {0}: {1}".format(cmd[0], exc))
         return -1
+
+    def _reader():
+        try:
+            if proc.stdout is None:
+                return
+            for line in proc.stdout:
+                line = line.rstrip()
+                if line:
+                    log_cb(line)
+        except Exception:
+            pass
+
+    reader_thread = threading.Thread(target=_reader, daemon=True, name="afk-stream-reader")
+    reader_thread.start()
     try:
-        for line in proc.stdout:
-            line = line.rstrip()
-            if line:
-                log_cb(line)
-        return proc.wait(timeout=timeout)
+        code = proc.wait(timeout=timeout)
+        reader_thread.join(timeout=5.0)
+        return code
     except Exception as exc:
-        proc.kill()
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5.0)
+        except Exception:
+            pass
+        reader_thread.join(timeout=2.0)
         log_cb("执行超时或中断: {0}".format(exc))
         return -1
 
@@ -1327,13 +1373,57 @@ def _find_release_checksum_url(assets, asset_name):
     return generic_url
 
 
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_TRUSTED_RELEASE_HOSTS = frozenset({
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "codeload.github.com",
+})
+
+
+def _is_trusted_release_url(url):
+    try:
+        parsed = urlparse(str(url or "").strip())
+        if parsed.scheme.lower() != "https":
+            return False
+        host = (parsed.hostname or "").lower()
+        return host in _TRUSTED_RELEASE_HOSTS or host.endswith(".githubusercontent.com")
+    except Exception:
+        return False
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """防止跨站重定向泄漏 Authorization 头，并拒绝降级到非 HTTPS 链接。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_parsed = urlparse(str(newurl or ""))
+        if new_parsed.scheme.lower() != "https":
+            raise urllib.error.HTTPError(
+                newurl, code, "refused non-HTTPS redirect", headers, fp
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            old_host = (urlparse(req.full_url).hostname or "").lower()
+            new_host = (new_parsed.hostname or "").lower()
+            if old_host != new_host:
+                for hdr in ("Authorization", "authorization"):
+                    new_req.headers.pop(hdr, None)
+                    new_req.unredirected_hdrs.pop(hdr, None)
+        return new_req
+
+
+_GITHUB_OPENER = urllib.request.build_opener(_SafeHttpsRedirectHandler)
+
+
 def _fetch_expected_sha256_from_url(checksum_url, asset_name, headers, timeout=30):
     """从 Release 配套校验和文本中提取指定资产的 SHA-256；失败或未命中返回空串。"""
-    if not checksum_url or not str(checksum_url).lower().startswith("https://"):
+    if not _is_trusted_release_url(checksum_url):
         return ""
     try:
         req = urllib.request.Request(checksum_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _GITHUB_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read(_MAX_CHECKSUM_BYTES + 1)
         if len(raw) > _MAX_CHECKSUM_BYTES:
             return ""
@@ -1363,8 +1453,8 @@ def _fetch_expected_sha256_from_url(checksum_url, asset_name, headers, timeout=3
 def fetch_latest_github_release(repo, asset_pattern, timeout=30):
     """查询 GitHub 最新 Release 及匹配正则的资产下载地址。"""
     repo_clean = str(repo or "").strip().strip("/")
-    if not repo_clean:
-        raise ValueError("未配置 GitHub 仓库地址")
+    if not repo_clean or not _GITHUB_REPO_RE.match(repo_clean) or ".." in repo_clean:
+        raise ValueError("非法的 GitHub 仓库标识：{0!r}".format(repo))
     url = "https://api.github.com/repos/{0}/releases/latest".format(repo_clean)
     headers = {
         "User-Agent": "Game-AFK-OneDragon",
@@ -1374,7 +1464,7 @@ def fetch_latest_github_release(repo, asset_pattern, timeout=30):
     if tok:
         headers["Authorization"] = "Bearer " + tok
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _GITHUB_OPENER.open(req, timeout=timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     tag = str(payload.get("tag_name") or "").strip()
     if not tag:
@@ -1541,7 +1631,7 @@ def download_and_extract_github_release(
     try:
         req = urllib.request.Request(url, headers=headers)
         hasher = hashlib.sha256()
-        with urllib.request.urlopen(req, timeout=1800) as resp, open(tmp_path, "wb") as out_f:
+        with _GITHUB_OPENER.open(req, timeout=1800) as resp, open(tmp_path, "wb") as out_f:
             if total <= 0:
                 try:
                     total = int(resp.headers.get("Content-Length") or 0)
@@ -1728,11 +1818,7 @@ def install_project(key, bus=None, log_cb=None, target_folder=None, instance_key
             return False, "uv sync 失败（退出码 {0}）".format(code)
 
     try:
-        import importlib.util
-
-        s = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
-        module = importlib.util.module_from_spec(s)
-        s.loader.exec_module(module)
+        module = config.load_patcher()
         module.cmd_apply(config.ROOT, [reg_key])
         log_cb("监测补丁已应用")
     except Exception as exc:
@@ -1759,15 +1845,12 @@ def reinstall_project(key, spec=None, bus=None, log_cb=None):
     raw_path = spec.get("path")
     target_folder = None
     if raw_path:
-        ok_folder, clean_folder, _ = validate_folder_name(raw_path)
-        if ok_folder:
-            target_folder = clean_folder
+        ok_folder, clean_folder, folder_err = validate_folder_name(raw_path)
+        if not ok_folder:
+            return False, "项目路径不安全，拒绝重装：{0}".format(folder_err or raw_path)
+        target_folder = clean_folder
     try:
-        import importlib.util
-
-        s = importlib.util.spec_from_file_location("afk_patcher", config.MONITOR_KIT / "patcher.py")
-        module = importlib.util.module_from_spec(s)
-        s.loader.exec_module(module)
+        module = config.load_patcher()
         module.cmd_revert(config.ROOT, [key])
     except Exception as exc:
         log_cb("回滚监测补丁失败（忽略）：{0}".format(exc))

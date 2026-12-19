@@ -1,4 +1,3 @@
-import importlib.util
 import logging
 import re
 import shutil
@@ -241,11 +240,12 @@ class RepairEngine:
             for action in rule.get("actions", []):
                 safe = bool(action.get("safe", False))
                 # 日志动态捕获的 pip 包（含 $ 占位符）若不在可信白名单内，强制降级为需审批动作
+                raw_pip_spec = action.get("package") or action.get("value")
                 if (
                     safe
                     and action.get("type") == "pip_install"
-                    and isinstance(action.get("package"), str)
-                    and "$" in action.get("package")
+                    and isinstance(raw_pip_spec, str)
+                    and "$" in raw_pip_spec
                 ):
                     captured = _normalize_pip_package(self._capture_value(action, m, project=project))
                     if not captured or _base_package_name(captured) not in TRUSTED_DYNAMIC_PACKAGES:
@@ -409,10 +409,7 @@ class RepairEngine:
     def _patcher(self):
         if self.patcher is not None:
             return self.patcher
-        spec = importlib.util.spec_from_file_location("afk_patcher_repair", config.MONITOR_KIT / "patcher.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        return config.load_patcher()
 
     def _patch_root(self):
         return Path(self.patcher_root) if self.patcher_root is not None else config.ROOT
