@@ -2176,6 +2176,8 @@ class MainWindow(QMainWindow):
         改成 77 之后拖一下小组件，文件又变回 30）。
         """
         self._widget_pos_timer.stop()
+        if config.yaml_has_parse_error(config.SETTINGS_YAML):
+            return
         target = list((self.settings.get("gui") or {}).get("widget_pos") or [])
         if len(target) != 2:
             return
@@ -2479,6 +2481,8 @@ class MainWindow(QMainWindow):
         # 先重读磁盘再改：这份 settings 是开窗时读进内存的，期间 CLI / 另一进程 /
         # 用户手改文件都会写 settings.yaml，整份写回内存那份等于把它们一起抹掉。
         settings = config.settings()
+        if config.yaml_has_parse_error(config.SETTINGS_YAML):
+            return
         gui_cfg = settings.setdefault("gui", {})
         current = gui_cfg.get("window_size")
         if list(current or []) == [width, height]:

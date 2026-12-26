@@ -73,7 +73,7 @@ class Updater:
                 pass
         return env
 
-    def _run(self, cmd, cwd=None, timeout=900, include_github_token=False):
+    def _run(self, cmd, cwd=None, timeout=900, include_github_token=False, max_output=4000):
         try:
             proc = proc_run(
                 [str(item) for item in cmd],
@@ -85,7 +85,10 @@ class Updater:
                 timeout=timeout,
                 env=self._env(include_github_token=include_github_token),
             )
-            return proc.returncode, ((proc.stdout or "") + (proc.stderr or ""))[-4000:]
+            combined = (proc.stdout or "") + (proc.stderr or "")
+            if max_output is not None and len(combined) > max_output:
+                combined = combined[-max_output:]
+            return proc.returncode, combined
         except subprocess.TimeoutExpired:
             return -1, "timeout after {0}s".format(timeout)
         except Exception as exc:
@@ -94,11 +97,12 @@ class Updater:
     def _patcher(self):
         return config.load_patcher()
 
-    def _git(self, project, args, timeout=900):
+    def _git(self, project, args, timeout=900, max_output=4000):
         return self._run(
             ["git", "-c", "credential.helper=", "-c", "http.https://github.com/.extraheader="] + list(args),
             cwd=project,
             timeout=timeout,
+            max_output=max_output,
         )
 
     def _head(self, project):
@@ -108,7 +112,8 @@ class Updater:
     def _changed_files(self, project, before, after):
         if not before or not after or before == after:
             return []
-        code, out = self._git(project, ["diff", "--name-only", before, after], timeout=120)
+        # 完整保留 git diff --name-only 输出（不截断），避免大更新丢掉开头的关键依赖文件
+        code, out = self._git(project, ["diff", "--name-only", before, after], timeout=120, max_output=None)
         if code != 0:
             return []
         return [line.strip() for line in out.splitlines() if line.strip()]

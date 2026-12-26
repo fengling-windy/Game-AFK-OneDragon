@@ -45,9 +45,28 @@ def _load_daily_tasks_raw():
         return None
 
 
-def mark_task_success(task_id, when=None):
+def task_completion_key(task_id, spec=None, task_entry=None):
+    """生成稳定的任务完成键，按项目实例 + 账号/配置文件区分，避免多账号互相跳过。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return ""
+    entry = task_entry if isinstance(task_entry, dict) else {}
+    sp = spec if isinstance(spec, dict) else {}
+    base = str(sp.get("_base_project") or entry.get("project") or tid).strip()
+    cfg = str(
+        entry.get("config")
+        or sp.get("config_name")
+        or sp.get("instance")
+        or ""
+    ).strip()
+    if cfg:
+        return "{0}::{1}".format(base, cfg)
+    return tid
+
+
+def mark_task_success(task_id, when=None, spec=None, task_entry=None):
     """记录单个任务/项目今日已完成，避免同一天后续链重复执行已完成任务。"""
-    key = str(task_id or "").strip()
+    key = task_completion_key(task_id, spec=spec, task_entry=task_entry) if (spec is not None or task_entry is not None) else str(task_id or "").strip()
     if not key:
         return None
     ts = float(when if when is not None else time.time())
@@ -57,6 +76,9 @@ def mark_task_success(task_id, when=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         with _LOCK:
             data = _load_daily_tasks_raw()
+            if data is None and path.exists():
+                # 瞬时读失败时绝不把已有完成记录覆写成单条
+                return None
             if not data or str(data.get("date") or "") != day:
                 tasks = {}
             else:

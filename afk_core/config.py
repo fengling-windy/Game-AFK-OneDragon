@@ -157,8 +157,29 @@ def restrict_file_permissions(path):
         return False
 
 
+_YAML_PARSE_ERRORS = {}
+
+
+def _norm_yaml_key(path):
+    try:
+        return str(Path(path).resolve(strict=False))
+    except OSError:
+        return str(path)
+
+
+def yaml_has_parse_error(path):
+    """返回指定 YAML 文件最近一次加载是否因语法/编码损坏或非映射结构失败。"""
+    key = _norm_yaml_key(path)
+    return bool(_YAML_PARSE_ERRORS.get(key))
+
+
+def yaml_parse_error(path):
+    return _YAML_PARSE_ERRORS.get(_norm_yaml_key(path), "")
+
+
 def load_yaml(path, default=None):
     fallback = default if default is not None else {}
+    key = _norm_yaml_key(path)
     # 读盘也要能扛住「正好有别人在写这份文件」。GUI 里设置页保存与窗口尺寸保存
     # 会并发，os.replace 完成那一瞬目标文件被短暂占用，open() 会抛
     # PermissionError [Errno 13]。如果这里直接回落到默认值，调用方拿到空配置、
@@ -170,8 +191,10 @@ def load_yaml(path, default=None):
             with open(path, "r", encoding="utf-8") as f:
                 data = yaml.load(f, Loader=_YAML_LOADER)
         except FileNotFoundError:
+            _YAML_PARSE_ERRORS.pop(key, None)
             return fallback
         except (yaml.YAMLError, UnicodeDecodeError) as exc:
+            _YAML_PARSE_ERRORS[key] = str(exc)
             logging.getLogger("afk.config").warning(
                 "failed to parse %s: %s (falling back to defaults)", path, exc
             )
@@ -182,22 +205,27 @@ def load_yaml(path, default=None):
             continue
         break
     if data is None and last_error is not None:
+        _YAML_PARSE_ERRORS[key] = str(last_error)
         logging.getLogger("afk.config").warning("failed to parse %s: %s (falling back to defaults)", path, last_error)
         return fallback
     try:
         if data is None:
+            _YAML_PARSE_ERRORS.pop(key, None)
             return fallback
         # 配置文件都是映射（section: value）。有人手工把整份文件改成标量或列表
         # （比如误删了所有缩进，或编辑器自动补了个 "- "），yaml 仍能解析成功，
         # 但之后每一处 settings().get(...) 都会 AttributeError，程序整体不可用。
         # 这里兜回默认值并留一条 warning，让程序至少还能打开并改回来。
         if not isinstance(data, dict):
+            _YAML_PARSE_ERRORS[key] = "top-level YAML is {0}, expected mapping".format(type(data).__name__)
             logging.getLogger("afk.config").warning(
                 "%s 的顶层不是映射（读到 %s），已改用默认配置", path, type(data).__name__
             )
             return fallback
+        _YAML_PARSE_ERRORS.pop(key, None)
         return data
     except Exception as exc:
+        _YAML_PARSE_ERRORS[key] = str(exc)
         logging.getLogger("afk.config").warning("failed to parse %s: %s (falling back to defaults)", path, exc)
         return fallback
 
@@ -258,12 +286,21 @@ def _write_atomic(path, text):
             invalidate_cache()
 
 
-def save_yaml(path, data):
+def save_yaml(path, data, force=False):
     target = Path(path)
+    if not force and target.exists() and yaml_has_parse_error(target):
+        err = yaml_parse_error(target)
+        logging.getLogger("afk.config").warning(
+            "refused to overwrite corrupted YAML %s (parse error: %s); fix file manually first",
+            target,
+            err,
+        )
+        raise ValueError("配置文件解析失败，已暂停自动写回以保护原文：{0}".format(err))
     _write_atomic(
         target,
         yaml.dump(data, Dumper=_YAML_DUMPER, allow_unicode=True, sort_keys=False),
     )
+    _YAML_PARSE_ERRORS.pop(_norm_yaml_key(target), None)
     try:
         if target.resolve(strict=False) == Path(SETTINGS_YAML).resolve(strict=False):
             restrict_file_permissions(target)

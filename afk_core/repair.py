@@ -149,6 +149,7 @@ class RepairEngine:
         # config.MONITOR_KIT / config.ROOT 这种真实交付路径上的全局量。
         self.patcher = patcher
         self.patcher_root = patcher_root
+        self._local = threading.local()
         self.reload()
 
     def reset(self):
@@ -210,65 +211,79 @@ class RepairEngine:
         # 兼容外部测试直接给 engine.rules 赋值而未调用 reload() 的场景
         if self.rules and not compiled_rules:
             compiled_rules = self._compile_rules(self.rules)
-        for rule, regex in compiled_rules:
-            match = rule.get("match") or ""
-            if rule.get("project") and rule["project"] not in ("*", project):
-                continue
-            m = regex.search(text)
-            if not m:
-                continue
-            rule_id = rule.get("id", match[:40])
-            max_attempts = as_int(
-                rule.get("max_attempts", 1),
-                1,
-                low=1,
-                what="repair_rules.{0}.max_attempts".format(rule_id),
-            )
-            key = (project, rule_id)
-            with self._lock:
-                used = self.attempt_counts.get(key, 0)
-                if used >= max_attempts:
-                    exhausted = True
-                else:
-                    exhausted = False
-                    self.attempt_counts[key] = used + 1
-            if exhausted:
-                self._emit(project, "repair rule {0} exhausted ({1}/{2})".format(rule_id, used, max_attempts))
-                continue
-            self._emit(project, "repair rule matched: {0}".format(rule_id), data={"rule": rule_id, "groups": list(m.groups())})
-            rule_ok = True
-            for action in rule.get("actions", []):
-                safe = bool(action.get("safe", False))
-                # 日志动态捕获的 pip 包（含 $ 占位符）若不在可信白名单内，强制降级为需审批动作
-                raw_pip_spec = action.get("package") or action.get("value")
-                if (
-                    safe
-                    and action.get("type") == "pip_install"
-                    and isinstance(raw_pip_spec, str)
-                    and "$" in raw_pip_spec
-                ):
-                    captured = _normalize_pip_package(self._capture_value(action, m, project=project))
-                    if not captured or _base_package_name(captured) not in TRUSTED_DYNAMIC_PACKAGES:
-                        safe = False
-                if not safe and not auto_unsafe:
-                    if self.approve is None or not self.approve(project, rule_id, action):
-                        attempts.append({"rule": rule_id, "action": action.get("type"), "status": "skipped-unsafe"})
-                        self._emit(project, "unsafe action skipped (approval required): {0}".format(action.get("type")))
-                        rule_ok = False
-                        continue
-                result = self._run_action(project, action, m)
-                attempts.append({"rule": rule_id, "action": action.get("type"), "status": "ok" if result[0] else "failed", "detail": result[1]})
-                self._emit(
-                    project,
-                    "repair action {0}: {1}".format(action.get("type"), "ok" if result[0] else "failed"),
-                    level="warn" if result[0] else "error",
-                    data={"detail": result[1]},
+        run_spec = getattr(run, "spec", None)
+        base_project = (
+            str(run_spec.get("_base_project") or "").strip()
+            if isinstance(run_spec, dict)
+            else ""
+        ) or project
+        prev_spec = getattr(self._local, "spec", None)
+        prev_base = getattr(self._local, "base_project", None)
+        self._local.spec = run_spec if isinstance(run_spec, dict) else None
+        self._local.base_project = base_project
+        try:
+            for rule, regex in compiled_rules:
+                match = rule.get("match") or ""
+                if rule.get("project") and rule["project"] not in ("*", project, base_project):
+                    continue
+                m = regex.search(text)
+                if not m:
+                    continue
+                rule_id = rule.get("id", match[:40])
+                max_attempts = as_int(
+                    rule.get("max_attempts", 1),
+                    1,
+                    low=1,
+                    what="repair_rules.{0}.max_attempts".format(rule_id),
                 )
-                if not result[0]:
-                    rule_ok = False
-            if rule_ok:
-                return {"fixed": True, "attempts": attempts, "reason": rule_id, "max_rounds": max_rounds}
-        return {"fixed": False, "attempts": attempts, "reason": "no repair rule matched"}
+                key = (project, rule_id)
+                with self._lock:
+                    used = self.attempt_counts.get(key, 0)
+                    if used >= max_attempts:
+                        exhausted = True
+                    else:
+                        exhausted = False
+                        self.attempt_counts[key] = used + 1
+                if exhausted:
+                    self._emit(project, "repair rule {0} exhausted ({1}/{2})".format(rule_id, used, max_attempts))
+                    continue
+                self._emit(project, "repair rule matched: {0}".format(rule_id), data={"rule": rule_id, "groups": list(m.groups())})
+                rule_ok = True
+                for action in rule.get("actions", []):
+                    safe = bool(action.get("safe", False))
+                    # 日志动态捕获的 pip 包（含 $ 占位符）若不在可信白名单内，强制降级为需审批动作
+                    raw_pip_spec = action.get("package") or action.get("value")
+                    if (
+                        safe
+                        and action.get("type") == "pip_install"
+                        and isinstance(raw_pip_spec, str)
+                        and "$" in raw_pip_spec
+                    ):
+                        captured = _normalize_pip_package(self._capture_value(action, m, project=base_project))
+                        if not captured or _base_package_name(captured) not in TRUSTED_DYNAMIC_PACKAGES:
+                            safe = False
+                    if not safe and not auto_unsafe:
+                        if self.approve is None or not self.approve(project, rule_id, action):
+                            attempts.append({"rule": rule_id, "action": action.get("type"), "status": "skipped-unsafe"})
+                            self._emit(project, "unsafe action skipped (approval required): {0}".format(action.get("type")))
+                            rule_ok = False
+                            continue
+                    result = self._run_action(base_project, action, m)
+                    attempts.append({"rule": rule_id, "action": action.get("type"), "status": "ok" if result[0] else "failed", "detail": result[1]})
+                    self._emit(
+                        project,
+                        "repair action {0}: {1}".format(action.get("type"), "ok" if result[0] else "failed"),
+                        level="warn" if result[0] else "error",
+                        data={"detail": result[1]},
+                    )
+                    if not result[0]:
+                        rule_ok = False
+                if rule_ok:
+                    return {"fixed": True, "attempts": attempts, "reason": rule_id, "max_rounds": max_rounds}
+            return {"fixed": False, "attempts": attempts, "reason": "no repair rule matched"}
+        finally:
+            self._local.spec = prev_spec
+            self._local.base_project = prev_base
 
     def _run_action(self, project, action, match):
         action_type = action.get("type")
@@ -280,12 +295,27 @@ class RepairEngine:
         except Exception as exc:
             return False, "action error: {0}".format(exc)
 
+    def _effective_spec(self, project):
+        active_spec = getattr(self._local, "spec", None)
+        active_base = getattr(self._local, "base_project", None)
+        if isinstance(active_spec, dict) and (project == active_base or active_spec.get("_base_project") == project):
+            return active_spec
+        projects = config.registry().get("projects", {}) or {}
+        if project in projects and isinstance(projects[project], dict):
+            return projects[project]
+        if active_base and active_base in projects and isinstance(projects[active_base], dict):
+            return projects[active_base]
+        return {}
+
     def _project_path(self, project):
-        spec = (config.registry().get("projects", {}) or {}).get(project, {})
+        spec = self._effective_spec(project)
+        raw_path = str((spec or {}).get("path") or "").strip()
+        if not raw_path:
+            raise ValueError("unknown project path for repair target: {0!r}".format(project))
         return config.project_dir(spec)
 
     def _venv_python(self, project):
-        spec = (config.registry().get("projects", {}) or {}).get(project, {})
+        spec = self._effective_spec(project)
         python = spec.get("python", ".venv\\Scripts\\python.exe")
         return self._project_path(project) / python
 
@@ -293,7 +323,7 @@ class RepairEngine:
         if not isinstance(value, str):
             return value
         out = value.replace("{root}", str(config.ROOT))
-        if project:
+        if project and "{project}" in out:
             out = out.replace("{project}", str(self._project_path(project)))
         return out
 

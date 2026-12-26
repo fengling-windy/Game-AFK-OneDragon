@@ -727,6 +727,9 @@ class ProjectConfigPage(QWidget):
         base_key = project_ops._base_key(key, spec)
         if project_ops.supported_project(base_key) is not None and not self._op_busy:
             menu.addSeparator()
+            act_inplace_reinstall = QAction("重装此项目（保留配置）…", menu)
+            act_inplace_reinstall.triggered.connect(lambda: self._on_reinstall_clicked(key))
+            menu.addAction(act_inplace_reinstall)
             act_reinstall = QAction("再安装一个独立副本…", menu)
             act_reinstall.triggered.connect(lambda: self._on_install_clicked(preset_key=base_key))
             menu.addAction(act_reinstall)
@@ -1722,6 +1725,38 @@ class ProjectConfigPage(QWidget):
             self._op_done.emit("install", bool(ok), "{0} {1}".format(reg_key, msg))
 
         threading.Thread(target=worker, daemon=True, name="afk-install-" + reg_key).start()
+
+    def _on_reinstall_clicked(self, key):
+        if not key or self._op_busy:
+            return
+        spec = copy.deepcopy(self._projects().get(key) or {})
+        box = QMessageBox(self)
+        box.setWindowTitle("重装项目")
+        box.setIcon(QMessageBox.Question)
+        box.setText("确定原地重装项目「{0}」吗？".format(key))
+        box.setInformativeText("重装会先安全保留用户配置（含内嵌配置目录），再删除旧源码并重新拉取安装。")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec() != QMessageBox.Yes:
+            return
+        self._set_op_busy(True)
+        self.output_title.setText("重装项目：{0}".format(key))
+        self.output_summary.setText("正在备份配置并重新安装…")
+        self._set_output_lines(["开始原地重装 {0}...".format(key)])
+
+        def worker():
+            try:
+                ok, msg = project_ops.reinstall_project(
+                    key,
+                    spec=spec,
+                    bus=self._bus,
+                    log_cb=self.op_line.emit,
+                )
+            except Exception as exc:
+                ok, msg = False, "重装异常：{0}".format(exc)
+            self.op_finished.emit(key, ok, msg)
+
+        threading.Thread(target=worker, daemon=True, name="afk-reinstall-" + key).start()
 
     def _on_delete_clicked(self):
         key = self._current_key

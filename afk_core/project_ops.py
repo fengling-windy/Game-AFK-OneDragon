@@ -1029,12 +1029,52 @@ def _is_link(path):
     return configsync._is_link(Path(path))
 
 
-def safe_remove_project_dir(project_dir, spec=None):
-    """删除项目源码目录，但绝不碰 configs/<项目> 里的用户配置。
+def _preserve_embedded_config(project_dir, spec=None, key=None):
+    """若项目配置目录位于源码目录内部（如 ZenlessZoneZero-OneDragon/config），
+    删除源码前将其完整备份到 configs/<项目>/ 下，避免用户配置随源码一同被删。
 
-    项目里的 links（如 BAAH_CONFIGS、publish\\User）是指向 configs/ 的 junction：
-    直接 rmtree 在部分 Python/Windows 组合下会顺着 junction 把用户配置一起删掉，
-    所以先逐个摘链接（只摘链接本身，不碰目标）。
+    返回 (ok, backup_dir_or_None, original_rel_path_or_None)。
+    """
+    spec = spec or {}
+    target_res = Path(project_dir).resolve(strict=False)
+    proj_name = str(key or spec.get("template") or Path(project_dir).name or "project").strip()
+    cfg_dir = config.config_dir_for(proj_name, spec)
+    if not cfg_dir.exists() or _is_link(cfg_dir):
+        return True, None, None
+    try:
+        cfg_res = cfg_dir.resolve(strict=False)
+    except OSError:
+        return False, None, None
+    if not cfg_res.is_relative_to(target_res):
+        return True, None, None
+    try:
+        rel_inside = cfg_res.relative_to(target_res)
+    except ValueError:
+        return True, None, None
+
+    safe_root = config.ROOT / "configs" / config.safe_fs_slug(proj_name)
+    dest = safe_root / (rel_inside.name or "config")
+    if dest.exists():
+        import time as _time
+
+        dest = safe_root / "{0}_backup_{1}".format(rel_inside.name or "config", _time.strftime("%Y%m%d_%H%M%S"))
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(cfg_res, dest, dirs_exist_ok=False)
+        # 确认备份目录已落地且包含内容（源目录非空时备份也须非空）
+        if any(cfg_res.iterdir()) and not any(dest.iterdir()):
+            log.error("embedded config backup appears empty: %s -> %s", cfg_res, dest)
+            return False, None, None
+        log.info("preserved embedded config %s -> %s", cfg_res, dest)
+        return True, dest, rel_inside
+    except Exception as exc:
+        log.error("failed to preserve embedded config %s -> %s: %s", cfg_res, dest, exc)
+        return False, None, None
+
+
+def safe_remove_project_dir(project_dir, spec=None, key=None):
+    """删除项目源码目录，但绝不碰 configs/<项目> 里的用户配置；
+    若配置目录内嵌在源码树中（如绝区零一条龙），先备份到 configs/ 并校验通过后再删。
     """
     project_dir = Path(project_dir)
     try:
@@ -1059,6 +1099,10 @@ def safe_remove_project_dir(project_dir, spec=None):
         return False
     if not project_dir.exists():
         return True
+    ok_backup, _backup_dir, _rel_inside = _preserve_embedded_config(project_dir, spec=spec, key=key)
+    if not ok_backup:
+        log.error("aborted removing %s because embedded config could not be preserved", project_dir)
+        return False
     for link in (spec or {}).get("links", []) or []:
         link_path = project_dir / link["link"]
         try:
@@ -1078,10 +1122,16 @@ def safe_remove_project_dir(project_dir, spec=None):
 
 
 def delete_project(key, delete_files=False, bus=None):
-    """从注册表与 settings 里摘掉项目；delete_files=True 时同时删源码目录。"""
+    """从注册表与 settings 里摘掉项目；delete_files=True 时先安全备份内嵌配置并删源码目录。"""
     registry_data = config.load_yaml(config.PROJECTS_YAML, {}) or {}
     projects = registry_data.get("projects") or {}
     spec = copy.deepcopy(_projects().get(key) or {})
+    removed = None
+    if delete_files and spec:
+        removed = safe_remove_project_dir(config.project_dir(spec), spec, key=key)
+        if not removed:
+            # 源码删除或内嵌配置备份失败时中止，不提前破坏注册表与 settings
+            return False
     projects.pop(key, None)
     for group in registry_data.get("groups") or []:
         if isinstance(group, dict) and isinstance(group.get("members"), list):
@@ -1131,9 +1181,6 @@ def delete_project(key, delete_files=False, bus=None):
     gui["hidden_projects"] = [k for k in (gui.get("hidden_projects") or []) if k != key]
     config.save_yaml(config.SETTINGS_YAML, settings)
 
-    removed = None
-    if delete_files and spec:
-        removed = safe_remove_project_dir(config.project_dir(spec), spec)
     if bus is not None:
         bus.emit({"project": "core", "kind": "project", "level": "info",
                   "message": "project removed: {0}{1}".format(key, " (files deleted)" if removed else "")})
@@ -1854,14 +1901,31 @@ def reinstall_project(key, spec=None, bus=None, log_cb=None):
         module.cmd_revert(config.ROOT, [key])
     except Exception as exc:
         log_cb("回滚监测补丁失败（忽略）：{0}".format(exc))
+    preserved_backup = None
+    preserved_rel = None
     if spec:
         log_cb("删除旧源码（用户配置保留在 configs/）")
-        if not safe_remove_project_dir(config.project_dir(spec), spec):
+        pdir = config.project_dir(spec)
+        ok_bk, preserved_backup, preserved_rel = _preserve_embedded_config(pdir, spec=spec, key=key)
+        if not ok_bk:
+            return False, "无法安全备份源码目录内的用户配置，已中止重装"
+        if preserved_backup is not None:
+            log_cb("已备份内嵌配置至：{0}".format(preserved_backup))
+        if not safe_remove_project_dir(pdir, spec, key=key):
             return False, "旧源码目录没能删干净，请关闭占用它的程序后重试"
-    return install_project(
+    ok_inst, msg_inst = install_project(
         template_key,
         bus=bus,
         log_cb=log_cb,
         target_folder=target_folder,
         instance_key=key,
     )
+    if ok_inst and preserved_backup is not None and preserved_rel is not None:
+        try:
+            new_spec = _projects().get(key) or spec
+            new_dst = config.project_dir(new_spec) / preserved_rel
+            shutil.copytree(preserved_backup, new_dst, dirs_exist_ok=True)
+            log_cb("已将备份配置恢复至：{0}".format(new_dst))
+        except Exception as exc:
+            log_cb("恢复备份配置失败（备份仍保留在 {0}）：{1}".format(preserved_backup, exc))
+    return ok_inst, msg_inst

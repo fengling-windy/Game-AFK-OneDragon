@@ -101,22 +101,44 @@ def _print_event(event):
 
 def cmd_run(args):
     import queue
+    import threading
+
+    # S04: 若已有另一实例在运行，优先将任务链请求转发给在线实例而非启动竞争监督器
+    if not getattr(args, "groups", None):
+        remote = _remote_post(
+            "/command",
+            {"action": "run_chain", "background": bool(getattr(args, "background", False))},
+        )
+        if remote is not None:
+            ok = bool(remote.get("ok"))
+            print("chain forwarded to running instance" if ok else "failed to start chain on running instance")
+            return 0 if ok else 1
 
     bus, supervisor, _ = build_runtime()
     try:
         q = bus.subscribe()
+        done_evt = threading.Event()
+
+        def _on_done(_status):
+            done_evt.set()
+
         if getattr(args, "background", False):
-            supervisor.start_chain(background_only=True)
+            started = supervisor.start_chain(background_only=True, on_finish=_on_done)
         else:
-            supervisor.run_chain(args.groups or None)
+            started = supervisor.run_chain(args.groups or None, on_finish=_on_done)
+        if not started:
+            print("chain status:", supervisor.chain_status)
+            return 1
         while True:
             try:
-                _print_event(q.get(timeout=1.0))
+                _print_event(q.get(timeout=0.5))
             except queue.Empty:
                 pass
             except Exception as exc:
                 logging.getLogger("afk.cli").warning("event print failed: %s", exc)
-            if supervisor.chain_status in ("success", "failed", "stopped") and not any(
+            thread = getattr(supervisor, "_chain_thread", None)
+            thread_dead = thread is None or not thread.is_alive()
+            if (done_evt.is_set() or thread_dead) and not any(
                 r.alive for r in supervisor.runs.values()
             ):
                 break
@@ -132,7 +154,13 @@ def cmd_start(args):
         run = supervisor.start_project(args.project)
         if run is None:
             return 1
-        run.finished_event.wait()
+        # R04: 跟随进程内自动修复产生的新重试运行，直到最后一次尝试真正结束
+        while True:
+            run.finished_event.wait()
+            nxt = getattr(run, "next_run", None)
+            if nxt is None or nxt is run:
+                break
+            run = nxt
         print("status:", run.status, "exit:", run.exit_code)
         return 0 if run.status in ("success", "success_unverified") else 1
     finally:

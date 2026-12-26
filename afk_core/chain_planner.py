@@ -75,6 +75,9 @@ class ProjectRun:
         self.managed_main = False
         self.finished_by_pattern = False
         self.window_seen = False
+        self.from_chain = False
+        self.task_entry = None
+        self.next_run = None
         self.finished_event = threading.Event()
         safe_slug = config.safe_fs_slug(key)
         self.out_log = config.PROJECT_LOGS / "{0}_{1}.out.log".format(safe_slug, self.run_id)

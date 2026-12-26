@@ -47,8 +47,12 @@ def _safe_project_log_path(project):
         return None
     slug = config.safe_fs_slug(project)
     try:
-        base = config.PROJECT_LOGS.resolve()
-        candidate = (base / "{0}.log".format(slug)).resolve()
+        base_str = os.path.normpath(os.path.realpath(str(config.PROJECT_LOGS)))
+        norm_path = os.path.normpath(os.path.join(base_str, "{0}.log".format(slug)))
+        if not norm_path.startswith(base_str + os.sep):
+            return None
+        base = Path(base_str).resolve()
+        candidate = Path(norm_path).resolve()
         if not candidate.is_relative_to(base) or candidate == base:
             return None
         return candidate
@@ -70,6 +74,7 @@ class EventBus:
         self._host = "127.0.0.1"
         self._port = 0
         self._token = ""
+        self._wrote_server_info = False
         self._jsonl_fh = None
         self._project_fhs = OrderedDict()
         self.status_provider = None
@@ -177,7 +182,11 @@ class EventBus:
                         logging.getLogger("afk.events").debug(
                             "evict project log %s failed: %s", old_proj, exc
                         )
-                fh = open(log_path, "a", encoding="utf-8", buffering=1)
+                base_str = os.path.normpath(os.path.realpath(str(config.PROJECT_LOGS)))
+                full_path = os.path.normpath(os.path.realpath(str(log_path)))
+                if not full_path.startswith(base_str + os.sep):
+                    return
+                fh = open(full_path, "a", encoding="utf-8", buffering=1)
                 self._project_fhs[project] = fh
             else:
                 self._project_fhs.move_to_end(project)
@@ -581,14 +590,18 @@ class EventBus:
             target = self._server_info_path()
             config.write_text_atomic(target, json.dumps(info))
             config.restrict_file_permissions(target)
+            self._wrote_server_info = True
         except Exception as exc:
             logging.getLogger("afk.events").warning("failed to write event server info: %s", exc)
 
     def stop_server(self):
         server = self._server
         thread = getattr(self, "_server_thread", None)
+        wrote_info = getattr(self, "_wrote_server_info", False)
+        my_token = self._token
         self._server = None
         self._server_thread = None
+        self._wrote_server_info = False
         if server is not None:
             try:
                 server.shutdown()
@@ -605,7 +618,19 @@ class EventBus:
             except Exception:
                 pass
         self.close_handles()
-        try:
-            self._server_info_path().unlink(missing_ok=True)
-        except OSError as exc:
-            logging.getLogger("afk.events").debug("remove event server info failed: %s", exc)
+        # S06: 仅当本实例真正启动并登记了服务、且磁盘登记仍归属本实例时才删除 event_server.json
+        if wrote_info:
+            try:
+                target = self._server_info_path()
+                if target.is_file():
+                    raw = json.loads(target.read_text(encoding="utf-8"))
+                    if (
+                        isinstance(raw, dict)
+                        and raw.get("pid") == os.getpid()
+                        and (not my_token or raw.get("token") == my_token)
+                    ):
+                        target.unlink(missing_ok=True)
+            except OSError as exc:
+                logging.getLogger("afk.events").debug("remove event server info failed: %s", exc)
+            except Exception:
+                pass

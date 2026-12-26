@@ -213,12 +213,20 @@ def ensure_links(key, spec):
     proj_res = project.resolve(strict=False)
     store_res = store.resolve(strict=False)
     for link in spec.get("links", []) or []:
-        link_path = project / link["link"]
-        target = store / link["store"]
+        raw_link = str(link["link"]).replace("\\", os.sep).replace("/", os.sep)
+        raw_store = str(link["store"]).replace("\\", os.sep).replace("/", os.sep)
+        link_path = project / raw_link
+        target = store / raw_store
         try:
-            lp_res = link_path.resolve(strict=False)
+            # S10: 校验链接自身位于项目目录内时不跟随既有符号链接/junction，避免正常外置链接被误判越界
+            lp_norm = Path(os.path.normpath(os.path.join(str(proj_res), raw_link)))
+            lp_parent_res = link_path.parent.resolve(strict=False)
             tg_res = target.resolve(strict=False)
-            if not lp_res.is_relative_to(proj_res) or lp_res == proj_res:
+            if (
+                not lp_norm.is_relative_to(proj_res)
+                or lp_norm == proj_res
+                or not lp_parent_res.is_relative_to(proj_res)
+            ):
                 results.append("{0}: refused out-of-bounds link path".format(link["link"]))
                 continue
             if not tg_res.is_relative_to(store_res):
@@ -227,10 +235,25 @@ def ensure_links(key, spec):
         except (OSError, ValueError):
             results.append("{0}: invalid link/store path".format(link["link"]))
             continue
-        if link_path.exists():
-            if _is_link(link_path):
+        if _is_link(link_path):
+            try:
+                cur_target = link_path.resolve(strict=False)
+            except OSError:
+                cur_target = None
+            if cur_target is not None and cur_target == tg_res:
                 results.append("{0}: already linked".format(link["link"]))
                 continue
+            # 配置目录变更导致旧链接指向过时目标：仅摘除旧链接本身（不碰旧目录内用户文件）后重建
+            try:
+                try:
+                    os.unlink(link_path)
+                except (OSError, PermissionError):
+                    os.rmdir(link_path)
+            except OSError as exc:
+                results.append("{0}: failed to retarget existing link ({1})".format(link["link"], exc))
+                continue
+            results.append("{0}: retargeted link to new config dir".format(link["link"]))
+        elif link_path.exists():
             target.mkdir(parents=True, exist_ok=True)
             _merge_into(link_path, target)
             try:

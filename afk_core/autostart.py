@@ -40,6 +40,9 @@ def build_command(mode=MODE_TRAY, extra_args=("--tray",)):
     if mode not in MODES:
         mode = MODE_TRAY
     args = [str(a) for a in (extra_args or ())]
+    if mode == MODE_TRAY and "--no-elevate" not in args:
+        # 静默托盘模式承诺无 UAC，显式附带 --no-elevate 避免触发默认自动提权
+        args.append("--no-elevate")
     exe = _root() / "Game-AFK-OneDragon.exe"
     if exe.is_file() and mode == MODE_TRAY:
         parts = [str(exe)]

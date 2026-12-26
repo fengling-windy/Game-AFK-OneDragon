@@ -65,6 +65,12 @@ class Supervisor:
         self.startup_update_done = threading.Event()
         self._post_action_timer = None
         self._orphan_runs = {}
+        self._orphan_owner_pid = None
+        self._orphan_owner_ct = None
+        try:
+            self._self_create_time = psutil.Process(os.getpid()).create_time()
+        except Exception:
+            self._self_create_time = None
         # per-project launch counter for the current chain: a failed project is
         # retried at the end of the chain, but never more than the configured
         # cap in total (see settings.chain.max_attempts_per_project).
@@ -73,6 +79,7 @@ class Supervisor:
         # 任务模式（settings.chain.tasks 非空）下：任务 id -> 任务条目；
         # 链队列与「当前这一步在跑哪几个」给界面的「上一个 / 当前 / 下一个」用。
         self._task_map = {}
+        self._active_tasks = []
         self._task_mode = False
         self._bg_filter = False
         self._chain_queue = []
@@ -92,13 +99,44 @@ class Supervisor:
         return self.registry.get("groups", [])
 
     def _task_entry_for(self, key):
-        entry = self._task_map.get(key)
-        if entry is not None:
-            return entry
+        # _task_map 仅在任务链运行期间有效，避免链结束后切到别的配置时单点启动误读上一轮账号
+        chain_active = self._chain_thread is not None and self._chain_thread.is_alive()
+        if chain_active:
+            entry = self._task_map.get(key)
+            if entry is not None:
+                return entry
         for task in normalize_chain_tasks(self.settings, self.registry):
             if task["id"] == key:
                 return task
+        try:
+            from . import project_ops
+
+            for task in project_ops.load_tasks(self.settings, self.registry):
+                if task.get("id") == key:
+                    return task
+        except Exception:
+            pass
         return None
+
+    def _merge_builtin_error_patterns(self, base_key, spec):
+        """将内置模板的关键 error_patterns 增量合并到运行时 spec（不覆盖用户自定义项）。"""
+        try:
+            from . import project_ops
+
+            tpl_key = str((spec or {}).get("template") or base_key or "").strip()
+            tpl = project_ops.supported_project(tpl_key)
+            default_errs = list(((tpl or {}).get("default_spec") or {}).get("error_patterns") or [])
+            if not default_errs:
+                return spec
+            existing = list(spec.get("error_patterns") or [])
+            missing = [p for p in default_errs if p not in existing]
+            if not missing:
+                return spec
+            out = copy.deepcopy(spec)
+            out["error_patterns"] = existing + missing
+            return out
+        except Exception:
+            return spec
 
     def resolve_task_spec(self, task_id, task_entry=None):
         """任务 id -> (基项目键, 生效的项目规格)。
@@ -106,7 +144,7 @@ class Supervisor:
         没有任务条目（或条目没指定配置）时原样返回注册表里的规格，行为与旧版完全一致；
         指定了配置就深拷贝一份、按规格里的占位符把它落到对应参数上。
         """
-        entry = task_entry or self._task_entry_for(task_id)
+        entry = task_entry if task_entry is not None else self._task_entry_for(task_id)
         base_key = entry["project"] if entry else task_id
         if scripts.is_script_project(base_key):
             extra_args = str(entry.get("config") or "").strip() if entry else ""
@@ -118,7 +156,7 @@ class Supervisor:
         if base_spec is None:
             return base_key, None
         if entry is None:
-            return base_key, base_spec
+            return base_key, self._merge_builtin_error_patterns(base_key, base_spec)
         spec = copy.deepcopy(base_spec)
         spec["_base_project"] = base_key
         cfg = str(entry.get("config") or "").strip()
@@ -135,7 +173,7 @@ class Supervisor:
                 sync[0]["store"] = cfg
                 spec["sync_files"] = sync
             spec["config_name"] = cfg
-        return base_key, spec
+        return base_key, self._merge_builtin_error_patterns(base_key, spec)
 
     def background_group_ids(self):
         """标记 background: true 的组（不占用鼠标的任务，如云游戏/模拟器组）。
@@ -207,6 +245,8 @@ class Supervisor:
                     orphans = {}
                 # 值必须是映射才有 .get；逐条过滤，坏条目只丢自己
                 self._orphan_runs = {k: v for k, v in orphans.items() if isinstance(v, dict)}
+                self._orphan_owner_pid = data.get("owner_pid")
+                self._orphan_owner_ct = data.get("owner_create_time")
                 dropped = len(orphans) - len(self._orphan_runs)
                 if dropped:
                     logging.getLogger("afk.supervisor").warning(
@@ -478,6 +518,38 @@ class Supervisor:
         except Exception as exc:
             logging.getLogger("afk.supervisor").warning("spool drain failed: %s", exc)
 
+    def _previous_owner_alive(self):
+        """检查 state.json / event_server.json 记录的上一个监督器实例是否仍在运行。"""
+        my_pid = os.getpid()
+        candidates = []
+        if self._orphan_owner_pid:
+            candidates.append((self._orphan_owner_pid, self._orphan_owner_ct))
+        try:
+            srv_file = config.LOGS_DIR / "event_server.json"
+            if srv_file.is_file():
+                info = json.loads(srv_file.read_text(encoding="utf-8"))
+                if isinstance(info, dict) and info.get("pid"):
+                    candidates.append((info.get("pid"), None))
+        except Exception:
+            pass
+        for raw_pid, expected_ct in candidates:
+            try:
+                pid = int(raw_pid)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 0 or pid == my_pid:
+                continue
+            try:
+                proc = psutil.Process(pid)
+                if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                    continue
+                if expected_ct is not None and abs(float(proc.create_time()) - float(expected_ct)) > 2.0:
+                    continue
+                return pid
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError, ValueError):
+                continue
+        return None
+
     def cleanup_orphans(self, keys=None):
         # _restore_state() 已经把 state.json 里的坏条目过滤掉了，这里再兜一层：
         # cleanup_orphans 是在 start_project() 里被调用的，一旦抛异常，用户点
@@ -485,6 +557,17 @@ class Supervisor:
         # 也只做「能处理就处理，不能就跳过」。
         if not isinstance(self._orphan_runs, dict):
             self._orphan_runs = {}
+        if not self._orphan_runs:
+            return
+        active_owner = self._previous_owner_alive()
+        if active_owner:
+            self._emit(
+                "core",
+                "cleanup",
+                "another Auto-AFK instance (pid={0}) is still active; skipping orphan cleanup".format(active_owner),
+                level="warn",
+            )
+            return
         for key in list(self._orphan_runs.keys()) if keys is None else list(keys):
             run = self._orphan_runs.get(key)
             self._orphan_runs.pop(key, None)
@@ -556,6 +639,8 @@ class Supervisor:
         try:
             data = {
                 "chain_status": self.chain_status,
+                "owner_pid": os.getpid(),
+                "owner_create_time": self._self_create_time,
                 "updated": time.time(),
                 "runs": {k: v.to_dict() for k, v in self.runs.items()},
                 "project_status": {k: v.status for k, v in self.runs.items()},
@@ -849,8 +934,11 @@ class Supervisor:
         if switched_to:
             self._emit(key, "config", "MAA 已切换当前配置为：{0}".format(switched_to))
 
-    def start_project(self, key, attempt=1, task_entry=None):
-        base_key, spec = self.resolve_task_spec(key, task_entry)
+    def start_project(self, key, attempt=1, task_entry=None, from_chain=False):
+        if from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set()):
+            return None
+        resolved_entry = task_entry if task_entry is not None else self._task_entry_for(key)
+        base_key, spec = self.resolve_task_spec(key, resolved_entry)
         if spec is None:
             self._emit("core", "error", "unknown project: {0}".format(key), level="error")
             return None
@@ -858,6 +946,8 @@ class Supervisor:
             self._emit(key, "status", "project disabled, skipped", level="warn")
             return None
         with self._lock:
+            if from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set()):
+                return None
             current = self.runs.get(key)
             if current is not None and current.alive:
                 self._emit(key, "status", "already running", level="warn")
@@ -865,6 +955,8 @@ class Supervisor:
             self.cleanup_orphans([key])
             self._drain_spools([key])
             run = ProjectRun(key, spec, attempt)
+            run.from_chain = bool(from_chain)
+            run.task_entry = dict(resolved_entry) if isinstance(resolved_entry, dict) else None
             self.runs[key] = run
 
         if spec.get("launch_type") == "script":
@@ -911,8 +1003,18 @@ class Supervisor:
             self._persist()
             return run
 
-        cmd, project = self._build_command(key, spec)
-        self._prepare_maa_launch(key, base_key, spec, project)
+        try:
+            cmd, project = self._build_command(key, spec)
+            self._prepare_maa_launch(key, base_key, spec, project)
+        except Exception as exc:
+            run.status = "failed"
+            run.exit_code = -4
+            run.finished_at = time.time()
+            run.last_message = "启动命令构建失败：{0}".format(exc)
+            run.finished_event.set()
+            self._emit(key, "error", run.last_message, level="error")
+            self._persist()
+            return run
         # manage_emulator 是项目级开关，pre_run.emulator.manage 是全局总闸：
         # 关掉全局就不再接管模拟器生命周期（用户可以自己手动开 MuMu）。
         emu_global = bool(((self.settings.get("pre_run") or {}).get("emulator") or {}).get("manage", True))
@@ -985,7 +1087,8 @@ class Supervisor:
                 self._emit(key, "error", run.last_message or "emulator setup failed: {0}".format(exc), level="error")
                 self._persist()
                 return run
-        if run.stopped:
+        if run.stopped or (run.from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set())):
+            run.stopped = True
             run.status = "stopped"
             run.exit_code = -5
             run.finished_at = time.time()
@@ -1038,7 +1141,8 @@ class Supervisor:
             run.pid_create_time = psutil.Process(run.process.pid).create_time()
         except Exception:
             run.pid_create_time = None
-        if run.stopped:
+        if run.stopped or (run.from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set())):
+            run.stopped = True
             self.kill_tree(run.process)
             run.status = "stopped"
             run.finished_at = time.time()
@@ -1344,6 +1448,8 @@ class Supervisor:
             self.bus.unsubscribe(q)
 
         time.sleep(0.5)
+        # R08: 最终判定前排空本任务暂存到磁盘的 spool 事件（如断连期间落盘的完成/错误信号）
+        self._drain_spools([key])
         for event in self.bus.project_events(key, run.run_id):
             watcher.feed(event)
         drain(count_activity=False, create_from_start=True)
@@ -1367,7 +1473,7 @@ class Supervisor:
             )
             absent_since = None
             while time.monotonic() < wait_deadline:
-                if run.stopped or self._chain_stop.is_set():
+                if run.stopped or (run.from_chain and self._chain_stop.is_set()):
                     self._emit(key, "status", "stop requested while waiting for game window to close", level="warn")
                     break
                 time.sleep(1.0)
@@ -1408,7 +1514,7 @@ class Supervisor:
             try:
                 from . import completion
 
-                completion.mark_task_success(key)
+                completion.mark_task_success(key, spec=spec, task_entry=run.task_entry)
             except Exception as exc:
                 logging.getLogger("afk.supervisor").warning(
                     "failed to mark task success for %s: %s", key, exc
@@ -1468,7 +1574,7 @@ class Supervisor:
             max_retry = as_int(
                 spec.get("retry", 0), 0, low=0, what="{0}.retry".format(key)
             )
-            in_chain = self.chain_status == "running"
+            in_chain = run.from_chain and self.chain_status == "running"
             chain_budget = (not in_chain) or self._chain_attempts.get(key, 0) < self._chain_max_attempts
             if outcome.get("fixed") and run.attempt <= max_retry and chain_budget:
                 # the in-process retry also spends the chain-wide launch budget,
@@ -1485,16 +1591,21 @@ class Supervisor:
                 )
                 delay_end = time.monotonic() + retry_delay
                 while time.monotonic() < delay_end:
-                    if run.stopped or self._chain_stop.is_set() or self._chain_paused.is_set():
+                    if run.stopped or (run.from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set())):
                         break
                     time.sleep(min(0.2, max(0.0, delay_end - time.monotonic())))
-                if run.stopped or self._chain_stop.is_set() or self._chain_paused.is_set():
+                if run.stopped or (run.from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set())):
                     self._emit(key, "repair", "retry cancelled by stop/pause request", level="warn")
                     run.finished_event.set()
                     self._persist()
                     return
                 try:
-                    self.start_project(key, attempt=run.attempt + 1)
+                    run.next_run = self.start_project(
+                        key,
+                        attempt=run.attempt + 1,
+                        task_entry=run.task_entry,
+                        from_chain=run.from_chain,
+                    )
                 finally:
                     run.finished_event.set()
                 return
@@ -1799,9 +1910,16 @@ class Supervisor:
             allowed = None
             if self._bg_filter:
                 allowed = {m for g in groups for m in (g.get("members") or [])}
-            for task in normalize_chain_tasks(self.settings, self.registry):
+            source_tasks = (
+                list(self._active_tasks)
+                if self._active_tasks
+                else normalize_chain_tasks(self.settings, self.registry)
+            )
+            for task in source_tasks:
                 tid, base = task["id"], task["project"]
-                if not task["enabled"] or not self._projects().get(base, {}).get("enabled", True):
+                if not task.get("enabled", True):
+                    continue
+                if not scripts.is_script_project(base) and not self._projects().get(base, {}).get("enabled", True):
                     continue
                 if allowed is not None and base not in allowed:
                     continue
@@ -1863,39 +1981,89 @@ class Supervisor:
             return merged
         return steps
 
+    def _writable_config_targets(self, member):
+        """解析该任务运行期间会写入的项目内共享配置文件集合，用于阻止并发写冲突（如双开三月七共用 userdata/config.yaml）。"""
+        targets = set()
+        try:
+            base_key, spec = self.resolve_task_spec(member, self._task_map.get(member))
+            if not spec or spec.get("launch_type") == "script":
+                return targets
+            project = config.project_dir(spec)
+            for entry in spec.get("sync_files", []) or []:
+                raw = str((entry or {}).get("path") or "").strip()
+                if raw:
+                    if os.name != "nt" and ":" not in raw:
+                        raw = raw.replace("\\", "/")
+                    p = Path(raw)
+                    full = p if p.is_absolute() else (project / p)
+                    targets.add(str(full.resolve(strict=False)).lower())
+            if base_key == "MAA" or str(spec.get("template") or "") == "MAA":
+                for fname in ("gui.new.json", "gui.json"):
+                    targets.add(str((project / "config" / fname).resolve(strict=False)).lower())
+        except Exception:
+            pass
+        return targets
+
+    def _split_conflict_free_waves(self, members):
+        """将并行成员拆分为无共享写配置冲突的波次；互不冲突的成员仍保持真正并行。"""
+        waves = []
+        wave_targets = []
+        for m in members:
+            m_targets = self._writable_config_targets(m)
+            placed = False
+            for idx, existing_targets in enumerate(wave_targets):
+                if not (m_targets & existing_targets):
+                    waves[idx].append(m)
+                    existing_targets.update(m_targets)
+                    placed = True
+                    break
+            if not placed:
+                waves.append([m])
+                wave_targets.append(set(m_targets))
+        return waves
+
     def _launch_and_wait(self, members, parallel):
         """Launch the members and block until they settle (or the chain stops)."""
-        for member in members:
-            self._chain_attempts[member] = self._chain_attempts.get(member, 0) + 1
-        # pass the chain-wide attempt number so ProjectRun.attempt reflects how
-        # many times the project has really been launched in this chain (a retry
-        # round is attempt 2, 3, ...), which is what the report and the repair
-        # budget read
-        if parallel:
-            for member in members:
-                self.start_project(member, attempt=self._chain_attempts.get(member, 1),
-                                   task_entry=self._task_map.get(member))
-            while True:
-                if self._chain_stop.is_set():
-                    return
-                runs = [self.runs.get(m) for m in members]
-                # 等待当前成员彻底结束（含进程内自动修复重试与错误报告生成，避免与链重试轮竞态）
-                if all(r is None or (r.terminal and r.finished_event.is_set()) for r in runs):
-                    return
-                time.sleep(1.0)
+        if parallel and len(members) > 1:
+            waves = self._split_conflict_free_waves(members)
+            if len(waves) > 1:
+                self._emit(
+                    "core",
+                    "chain",
+                    "shared writable config conflict detected; serializing waves: {0}".format(waves),
+                    level="warn",
+                )
         else:
-            for member in members:
-                if self._chain_stop.is_set() or self._chain_soft.is_set() or self._chain_paused.is_set():
+            waves = [list(members)] if parallel else [[m] for m in members]
+
+        for wave in waves:
+            if self._chain_stop.is_set() or self._chain_paused.is_set():
+                return
+            if not parallel and self._chain_soft.is_set():
+                return
+            launched = []
+            for member in wave:
+                if self._chain_stop.is_set() or self._chain_paused.is_set():
+                    break
+                self._chain_attempts[member] = self._chain_attempts.get(member, 0) + 1
+                started = self.start_project(
+                    member,
+                    attempt=self._chain_attempts.get(member, 1),
+                    task_entry=self._task_map.get(member),
+                    from_chain=True,
+                )
+                if started is not None:
+                    launched.append(member)
+            if not launched:
+                continue
+            while True:
+                if self._chain_stop.is_set() or self._chain_paused.is_set():
                     return
-                self.start_project(member, attempt=self._chain_attempts.get(member, 1),
-                                   task_entry=self._task_map.get(member))
-                while True:
-                    if self._chain_stop.is_set() or self._chain_paused.is_set():
-                        return
-                    current = self.runs.get(member)
-                    if current is None or (current.terminal and current.finished_event.is_set()):
-                        break
-                    time.sleep(1.0)
+                runs = [self.runs.get(m) for m in launched]
+                # 等待当前波次成员彻底结束（含进程内自动修复重试与错误报告生成，避免与链重试轮竞态）
+                if all(r is None or (r.terminal and r.finished_event.is_set()) for r in runs):
+                    break
+                time.sleep(1.0)
 
     def _chain_worker(self, group_ids, on_finish, profile_id=None):
         """顶层异常兜底，确保任务链线程异常退出时不会永久滞留在 running 状态。"""
@@ -2023,12 +2191,19 @@ class Supervisor:
         self._chain_max_attempts = cap
         # 任务模式：按选定配置的 tasks 跑（同项目可多条、各用各的配置）；
         # 若该配置明确存在且为空列表，直接提示并结束，避免误跑全部分组。
-        tasks = [dict(t) for t in (profile_data.get("tasks") or [])] if (has_profiles or profile_id) else normalize_chain_tasks(self.settings, self.registry, profile_id=resolved_pid)
+        if has_profiles or profile_id:
+            tasks = [dict(t) for t in (profile_data.get("tasks") or [])]
+        else:
+            tasks = normalize_chain_tasks(self.settings, self.registry, profile_id=resolved_pid)
+            if not tasks and profile_data.get("tasks"):
+                tasks = [dict(t) for t in (profile_data.get("tasks") or [])]
         if (has_profiles or profile_id) and not [t for t in tasks if t.get("enabled", True)]:
             self._emit("core", "chain", "运行顺序配置「{0}」里没有启用的任务".format(profile_name), level="warn")
             self.chain_status = "idle"
             self._chain_queue = []
             self._active_step_members = []
+            self._task_map = {}
+            self._active_tasks = []
             self._persist()
             if on_finish:
                 try:
@@ -2037,6 +2212,7 @@ class Supervisor:
                     logging.getLogger("afk.supervisor").warning("on_finish callback failed: %s", exc)
             return
         self._task_mode = bool(tasks)
+        self._active_tasks = list(tasks)
         self._task_map = {t["id"]: t for t in tasks}
         self._bg_filter = bool(group_ids)
         if self._task_mode:
@@ -2045,6 +2221,11 @@ class Supervisor:
         self._active_step_members = []
 
         from . import completion
+
+        def _comp_key(tid):
+            entry = self._task_map.get(tid)
+            _, sp = self.resolve_task_spec(tid, entry)
+            return completion.task_completion_key(tid, spec=sp, task_entry=entry)
 
         done_today = completion.completed_tasks_today() if skip_completed_today else set()
         skipped_today = []
@@ -2063,7 +2244,7 @@ class Supervisor:
                 ]
                 round_planned_order = list(all_planned)
                 if done_today:
-                    skipped_today = [m for m in all_planned if m in done_today]
+                    skipped_today = [m for m in all_planned if _comp_key(m) in done_today]
                     if skipped_today:
                         self._emit(
                             "core",
@@ -2071,7 +2252,7 @@ class Supervisor:
                             "skipping task(s) already completed today: {0}".format(skipped_today),
                         )
                 plan = self._chain_plan(
-                    groups, chain_order, None, parallel_blocks, skip_keys=done_today
+                    groups, chain_order, None, parallel_blocks, skip_keys=skipped_today
                 )
                 self._chain_queue = [m for step in plan for m in (step.get("members") or [])]
             else:
@@ -2082,7 +2263,7 @@ class Supervisor:
                     failed_keys = [
                         k
                         for k in failed_keys
-                        if k not in done_now
+                        if _comp_key(k) not in done_now
                         and not (
                             self.runs.get(k) is not None
                             and self.runs[k].status in ("success", "success_unverified")
@@ -2205,6 +2386,11 @@ class Supervisor:
         if stopped or aborted:
             final_status = "stopped" if stopped else "failed"
             overall_ok = False
+        elif not round_planned_order:
+            # 没有任何可执行任务时不得误判为整链成功、不得写入今日完成标记或触发后置关机
+            self._emit("core", "chain", "no enabled tasks matched for this run; leaving chain idle", level="warn")
+            final_status = "idle"
+            overall_ok = False
         else:
             overall_ok = not failed_keys
             final_status = "success" if overall_ok else "failed"
@@ -2213,12 +2399,19 @@ class Supervisor:
                 completed_list = sorted(
                     set(done_today)
                     | {
-                        key
-                        for key, run in self.runs.items()
-                        if run.status in ("success", "success_unverified")
+                        _comp_key(key)
+                        for key in round_planned_order
+                        if (
+                            key in skipped_today
+                            or (
+                                self.runs.get(key) is not None
+                                and self.runs[key].status in ("success", "success_unverified")
+                            )
+                        )
                     }
                 )
-                completion.mark_chain_success(projects=completed_list)
+                if completed_list:
+                    completion.mark_chain_success(projects=completed_list)
             except Exception as exc:
                 self._emit(
                     "core",
@@ -2244,6 +2437,8 @@ class Supervisor:
         if round_summary is not None:
             with self._lock:
                 self._last_round = round_summary
+        self._task_map = {}
+        self._active_tasks = []
         self.chain_status = final_status
         self._emit(
             "core",
