@@ -39,6 +39,7 @@ STATE_FILE = LOGS_DIR / "state.json"
 EVENTS_FILE = LOGS_DIR / "events.jsonl"
 ERROR_INDEX = LOGS_DIR / "errors.jsonl"
 DURATIONS_FILE = LOGS_DIR / "durations.jsonl"
+DAILY_LAUNCH_FILE = LOGS_DIR / "daily_launch.json"
 def _monitor_kit_dir():
     local = ROOT / "monitor_kit"
     if local.exists():
@@ -391,6 +392,54 @@ def _load_settings():
 
 def settings():
     return _cached(SETTINGS_YAML, _SETTINGS_CACHE, _load_settings)
+
+
+DEFAULT_AUTOSTART_CHAIN_ON_LAUNCH = False
+DEFAULT_AUTOSTART_FIRST_LAUNCH_DAILY = False
+
+_TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
+_FALSE_STRINGS = frozenset({"0", "false", "no", "off", ""})
+
+
+def _as_bool(value, default=False):
+    if value is None:
+        return bool(default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        norm = value.strip().lower()
+        if norm in _TRUE_STRINGS:
+            return True
+        if norm in _FALSE_STRINGS:
+            return False
+        return bool(default)
+    return bool(default)
+
+
+def autostart_chain_on_launch_enabled(settings_data=None):
+    """返回「启动后自动开始一键挂机」开关状态（默认 False）。"""
+    data = settings() if settings_data is None else settings_data
+    gui_cfg = (data.get("gui") or {}) if isinstance(data, dict) else {}
+    if not isinstance(gui_cfg, dict):
+        return DEFAULT_AUTOSTART_CHAIN_ON_LAUNCH
+    return _as_bool(
+        gui_cfg.get("autostart_chain_on_launch"),
+        DEFAULT_AUTOSTART_CHAIN_ON_LAUNCH,
+    )
+
+
+def autostart_first_launch_daily_enabled(settings_data=None):
+    """返回「每天第一次启动时自动开始一键挂机」开关状态（默认 False）。"""
+    data = settings() if settings_data is None else settings_data
+    gui_cfg = (data.get("gui") or {}) if isinstance(data, dict) else {}
+    if not isinstance(gui_cfg, dict):
+        return DEFAULT_AUTOSTART_FIRST_LAUNCH_DAILY
+    return _as_bool(
+        gui_cfg.get("autostart_chain_first_launch_daily"),
+        DEFAULT_AUTOSTART_FIRST_LAUNCH_DAILY,
+    )
 
 
 # 已经就「某个设置节不是映射」告警过的节名。settings() 每次调用都会重读文件，

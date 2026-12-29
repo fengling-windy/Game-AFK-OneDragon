@@ -33,6 +33,7 @@ hiddenimports = [
     "afk_core.completion",
     "afk_core.config",
     "afk_core.configsync",
+    "afk_core.daily_launch",
     "afk_core.doctor",
     "afk_core.emulator",
     "afk_core.events",

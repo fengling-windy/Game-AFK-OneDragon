@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import autostart, config, listval, numval, project_ops, report, supervisor
+from afk_core import autostart, config, daily_launch, listval, numval, project_ops, report, supervisor
 from gui import icons, themes
 from gui.modern import (
     AnimatedButton,
@@ -375,6 +375,27 @@ class SettingsPage(QWidget):
             "启动后自动开始一键挂机",
             "程序打开后自动按运行顺序依次执行已启用任务",
         )
+        r_daily_auto, self.autostart_daily_first_check = _toggle_row(
+            "每天第一次启动时自动开始一键挂机",
+            "按本地日期仅在每天首次触发时自动运行一次，同一天再次打开不再重复启动；开启后若今日尚未触发则在下次启动生效",
+        )
+        self.autostart_daily_first_check.setToolTip(
+            "每个自然日首次触发自动运行时记录当天日期，同日再次启动不会重复运行，次日自动恢复。"
+            "若上方「启动后自动开始一键挂机」已开启或使用 --autorun 启动，不会重复启动任务链。"
+        )
+        self._daily_launch_status_wrap = QWidget()
+        daily_status_row = QHBoxLayout(self._daily_launch_status_wrap)
+        daily_status_row.setContentsMargins(0, 0, 0, 2)
+        daily_status_row.setSpacing(8)
+        self.daily_launch_status_label = QLabel("")
+        self.daily_launch_status_label.setObjectName("hintLabel")
+        self.daily_launch_status_label.setWordWrap(True)
+        self.clear_daily_launch_btn = AnimatedButton("重置今日记录", variant="mini")
+        self.clear_daily_launch_btn.setToolTip("清除今日首次启动自动运行记录，下次启动将再次自动运行")
+        self.clear_daily_launch_btn.clicked.connect(self._clear_daily_launch)
+        daily_status_row.addWidget(self.daily_launch_status_label, 1)
+        daily_status_row.addWidget(self.clear_daily_launch_btn)
+        self._daily_launch_status_wrap.hide()
         r_wid, self.widget_check = _toggle_row(
             "显示桌面悬浮小组件",
             "在桌面角落常驻精简的运行进度与控制条",
@@ -389,11 +410,14 @@ class SettingsPage(QWidget):
         for row_w, sw in (
             (r_tray, self.minimize_to_tray_check),
             (r_auto, self.autostart_chain_check),
+            (r_daily_auto, self.autostart_daily_first_check),
             (r_wid, self.widget_check),
             (r_log, self.auto_open_logs_check),
         ):
             sw.toggled.connect(self._save_window_gui)
             self.window_card.body.addWidget(row_w)
+            if sw is self.autostart_daily_first_check:
+                self.window_card.body.addWidget(self._daily_launch_status_wrap)
 
         win_sep = QFrame()
         win_sep.setFrameShape(QFrame.HLine)
@@ -443,7 +467,7 @@ class SettingsPage(QWidget):
         self.autostart_card.body.addLayout(hint_row)
         gen.addWidget(self.autostart_card)
         gen.addStretch(1)
-        return (bg_row,)
+        return (bg_row, daily_status_row)
 
     def _build_run_tab(self, auto_tab):
         # 2. 运行（定时、空闲、任务链、结束后操作、运行前更新）
@@ -1184,7 +1208,9 @@ class SettingsPage(QWidget):
         idx, _box = entry
         self.pages.setCurrentIndex(idx)
         self.sub_nav.set_current(key, emit=False)
-        if key == "logs":
+        if key == "general":
+            self.refresh_daily_launch_status()
+        elif key == "logs":
             self._refresh_stats()
             self.maybe_refresh_reports()
 
@@ -1260,7 +1286,9 @@ class SettingsPage(QWidget):
         gui_cfg = settings.get("gui") or {}
         self.run_as_admin_check.setChecked(bool(gui_cfg.get("run_as_admin", True)))
         self.minimize_to_tray_check.setChecked(bool(gui_cfg.get("minimize_to_tray", False)))
-        self.autostart_chain_check.setChecked(bool(gui_cfg.get("autostart_chain_on_launch", False)))
+        self.autostart_chain_check.setChecked(config.autostart_chain_on_launch_enabled(settings))
+        self.autostart_daily_first_check.setChecked(config.autostart_first_launch_daily_enabled(settings))
+        self.refresh_daily_launch_status()
         self.widget_check.setChecked(bool(gui_cfg.get("widget_enabled", False)))
         self.auto_open_logs_check.setChecked(bool(gui_cfg.get("auto_open_running_logs", True)))
 
@@ -1473,6 +1501,7 @@ class SettingsPage(QWidget):
         run_admin = bool(self.run_as_admin_check.isChecked())
         m2t = bool(self.minimize_to_tray_check.isChecked())
         chain_launch = bool(self.autostart_chain_check.isChecked())
+        daily_first_launch = bool(self.autostart_daily_first_check.isChecked())
         widget_on = bool(self.widget_check.isChecked())
         auto_logs = bool(self.auto_open_logs_check.isChecked())
 
@@ -1481,10 +1510,12 @@ class SettingsPage(QWidget):
             gui_cfg["run_as_admin"] = run_admin
             gui_cfg["minimize_to_tray"] = m2t
             gui_cfg["autostart_chain_on_launch"] = chain_launch
+            gui_cfg["autostart_chain_first_launch_daily"] = daily_first_launch
             gui_cfg["widget_enabled"] = widget_on
             gui_cfg["auto_open_running_logs"] = auto_logs
 
         self._mutate_settings(mutate)
+        self.refresh_daily_launch_status()
 
     def _save_autostart(self, *_):
         if self._loading:
@@ -1857,6 +1888,43 @@ class SettingsPage(QWidget):
         self.stats_table.setMaximumHeight(scaled_px(420, minimum=320))
 
     # -- 状态提示与外部重载 ---------------------------------------------------
+    def refresh_daily_launch_status(self):
+        wrap = getattr(self, "_daily_launch_status_wrap", None)
+        lbl = getattr(self, "daily_launch_status_label", None)
+        btn = getattr(self, "clear_daily_launch_btn", None)
+        if wrap is None or lbl is None or btn is None:
+            return
+        try:
+            info = daily_launch.status_info()
+            triggered = bool(info.get("triggered_today"))
+            daily_on = bool(self.autostart_daily_first_check.isChecked())
+            always_on = bool(self.autostart_chain_check.isChecked())
+            wrap.setVisible(daily_on or triggered)
+            if triggered:
+                text = "今日首次启动自动运行：已触发（{0}），今日再次启动不再重复运行".format(
+                    info.get("last_date") or info.get("today") or ""
+                )
+            else:
+                text = "今日首次启动自动运行：今日尚未触发（下次启动将自动运行）"
+            if daily_on and always_on:
+                text += "；当前已开启「启动后自动开始一键挂机」，每次启动均会运行"
+            lbl.setText(text)
+            btn.setEnabled(triggered)
+        except Exception as exc:
+            wrap.setVisible(True)
+            lbl.setText("今日首次启动状态：读取失败 {0}".format(exc))
+            btn.setEnabled(False)
+
+    def _clear_daily_launch(self):
+        try:
+            if daily_launch.clear():
+                self._log("core", "info", "已重置今日首次启动自动运行记录，下次启动将再次自动运行")
+            else:
+                self._log("core", "warn", "重置今日首次启动自动运行记录失败")
+        except Exception as exc:
+            self._log("core", "error", "重置今日首次启动自动运行记录失败: {0}".format(exc))
+        self.refresh_daily_launch_status()
+
     def _refresh_completion_label(self):
         try:
             from afk_core import completion

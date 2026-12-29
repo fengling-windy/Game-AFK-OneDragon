@@ -61,7 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from afk_core import config, doctor, idle, listval, numval, project_ops, scripts
+from afk_core import config, daily_launch, doctor, idle, listval, numval, project_ops, scripts
 from afk_core.chain_planner import is_run_busy, is_run_live
 from afk_core.events import EventBus
 from afk_core.idle import IdleWatcher
@@ -464,11 +464,7 @@ class MainWindow(QMainWindow):
                 "warn",
                 "管理员权限请求已取消或失败，当前以普通权限运行（可在「设置 → 常规」关闭「以管理员权限运行」）",
             )
-        if self.auto_run_requested:
-            self._append_log("core", "info", "--autorun 已启用，2 秒后自动开始一键挂机")
-            QTimer.singleShot(2000, self.start_chain)
-        elif (self.settings.get("gui", {}) or {}).get("autostart_chain_on_launch"):
-            QTimer.singleShot(2000, self.start_chain)
+        self._schedule_startup_autorun()
 
     def _build_ui(self):
         central = QWidget()
@@ -1544,6 +1540,42 @@ class MainWindow(QMainWindow):
         pid = str(profile_id or "").strip() or str((config.settings().get("schedule") or {}).get("profile") or "").strip() or None
         self.start_chain(profile_id=pid)
 
+    def _schedule_startup_autorun(self):
+        busy = self._chain_is_busy()
+        reason = daily_launch.decide_startup_autorun(
+            self.settings,
+            cli_autorun=self.auto_run_requested,
+            is_busy=busy,
+        )
+        if reason == "cli":
+            self._append_log("core", "info", "--autorun 已启用，2 秒后自动开始一键挂机")
+            QTimer.singleShot(2000, self, lambda: self._execute_startup_autorun("cli"))
+        elif reason == "always":
+            self._append_log("core", "info", "启动后自动开始一键挂机已启用，2 秒后自动开始一键挂机")
+            QTimer.singleShot(2000, self, lambda: self._execute_startup_autorun("always"))
+        elif reason == "daily_first":
+            self._append_log("core", "info", "每天第一次启动自动运行已启用，2 秒后自动开始一键挂机")
+            QTimer.singleShot(2000, self, lambda: self._execute_startup_autorun("daily_first"))
+        elif (
+            not busy
+            and config.autostart_first_launch_daily_enabled(self.settings)
+            and daily_launch.triggered_today()
+        ):
+            self._append_log("core", "info", "每天第一次启动自动运行：今日已触发过，本次启动不重复自动运行")
+
+    def _execute_startup_autorun(self, reason):
+        started = daily_launch.execute_startup_autorun(
+            reason,
+            start_chain=self.start_chain,
+            is_busy=self._chain_is_busy,
+            is_quitting=lambda: bool(getattr(self, "_quitting", False)),
+            get_settings=config.settings,
+            log_fn=self._append_log,
+        )
+        if reason == "daily_first" and self._settings_page_inst is not None:
+            self._settings_page_inst.refresh_daily_launch_status()
+        return started
+
     def start_chain(self, _checked=False, profile_id=None):
         self.settings = config.settings()
         self.supervisor.settings = self.settings
@@ -1555,7 +1587,7 @@ class MainWindow(QMainWindow):
             combo = getattr(self, "overview_profile_combo", None)
             if combo is not None:
                 pid = str(combo.currentData() or "").strip() or None
-        self.supervisor.run_chain(profile_id=pid)
+        return bool(self.supervisor.run_chain(profile_id=pid))
 
     def start_chain_background(self, _checked=False, profile_id=None):
         self.settings = config.settings()
