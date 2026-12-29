@@ -43,8 +43,8 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--cli":
 
     sys.exit(_afk_cli.main(sys.argv[2:]))
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -311,6 +311,138 @@ def _is_allowed_editable_path(path):
         return any(resolved.is_relative_to(root) and resolved != root for root in allowed_roots)
     except (OSError, ValueError):
         return False
+
+
+def _prune_chain_entry_stale(entry, is_alive_fn):
+    """清理单份运行顺序配置（profile 或旧版顶层 chain）中已删除的项目，返回被移除的键集合。"""
+    if not isinstance(entry, dict):
+        return set(), False
+    raw_tasks = entry.get("tasks") if isinstance(entry.get("tasks"), list) else None
+    order = listval.as_str_list(entry.get("order"), what="chain.order")
+    blocks = listval.as_str_groups(entry.get("parallel_blocks"), what="chain.parallel_blocks")
+
+    dropped = set()
+    changed = False
+    if raw_tasks is not None:
+        kept_tasks = []
+        for item in raw_tasks:
+            if not isinstance(item, dict):
+                kept_tasks.append(item)
+                continue
+            proj = str(item.get("project") or "")
+            if is_alive_fn(proj):
+                kept_tasks.append(item)
+            else:
+                dropped.add(str(item.get("id") or proj or ""))
+        kept_ids = {str(t.get("id") or t.get("project") or "") for t in kept_tasks if isinstance(t, dict) and (t.get("id") or t.get("project"))}
+        stale_order = [k for k in order if k not in kept_ids]
+        new_order = [k for k in order if k in kept_ids]
+        stale_blocks = [k for b in blocks for k in b if k not in kept_ids]
+        new_blocks = []
+        for block in blocks:
+            kept = [k for k in block if k in kept_ids]
+            if len(kept) >= 2:
+                new_blocks.append(kept)
+        dropped |= set(stale_order) | set(stale_blocks)
+        if len(kept_tasks) != len(raw_tasks) or new_order != order or new_blocks != blocks:
+            entry["tasks"] = kept_tasks
+            entry["order"] = new_order
+            entry["parallel_blocks"] = new_blocks
+            changed = True
+    else:
+        stale_order = [k for k in order if not is_alive_fn(k)]
+        new_order = [k for k in order if is_alive_fn(k)]
+        stale_blocks = [k for b in blocks for k in b if not is_alive_fn(k)]
+        new_blocks = []
+        for block in blocks:
+            kept = [k for k in block if is_alive_fn(k)]
+            if len(kept) >= 2:
+                new_blocks.append(kept)
+        dropped |= set(stale_order) | set(stale_blocks)
+        if new_order != order or new_blocks != blocks:
+            entry["order"] = new_order
+            entry["parallel_blocks"] = new_blocks
+            changed = True
+    dropped.discard("")
+    return dropped, changed
+
+
+def _prune_stale_chain_projects(chain_cfg, alive_projects, is_alive_fn=None):
+    """在内存中的 chain 配置里递归清理所有 profile 及顶层镜像中已删除的项目。
+
+    返回 (sorted_dropped_keys, changed)。若存在 chain.profiles，会同时把当前激活
+    profile 镜像到顶层 chain.tasks/order/parallel_blocks，保持与 project_ops 一致。
+    """
+    if not isinstance(chain_cfg, dict):
+        return [], False
+    if is_alive_fn is None:
+        alive = set(alive_projects or ())
+
+        def is_alive_fn(proj_key):
+            return proj_key in alive or (
+                scripts.is_script_project(proj_key) and scripts.script_exists(proj_key)
+            )
+
+    dropped_all = set()
+    changed = False
+    raw_profiles = chain_cfg.get("profiles")
+    if isinstance(raw_profiles, dict) and raw_profiles:
+        for entry in raw_profiles.values():
+            if isinstance(entry, dict):
+                dropped, entry_changed = _prune_chain_entry_stale(entry, is_alive_fn)
+                dropped_all |= dropped
+                changed = changed or entry_changed
+
+        # 同时检查顶层旧镜像是否残留已删项目，并把当前激活配置同步回顶层镜像
+        active = str(chain_cfg.get("active_profile") or "").strip()
+        if active not in raw_profiles or not isinstance(raw_profiles.get(active), dict):
+            active = "default" if isinstance(raw_profiles.get("default"), dict) else next(
+                (pid for pid, ent in raw_profiles.items() if isinstance(ent, dict)),
+                "",
+            )
+            if active and chain_cfg.get("active_profile") != active:
+                chain_cfg["active_profile"] = active
+                changed = True
+        active_entry = raw_profiles.get(active) if active else None
+        if isinstance(active_entry, dict):
+            top_probe = {
+                "tasks": list(chain_cfg["tasks"]) if isinstance(chain_cfg.get("tasks"), list) else None,
+                "order": chain_cfg.get("order"),
+                "parallel_blocks": chain_cfg.get("parallel_blocks"),
+            }
+            if top_probe["tasks"] is None:
+                top_probe.pop("tasks", None)
+            top_dropped, top_changed = _prune_chain_entry_stale(top_probe, is_alive_fn)
+            dropped_all |= top_dropped
+            has_profile_tasks = isinstance(active_entry.get("tasks"), list)
+            want_tasks = (
+                [dict(t) for t in active_entry["tasks"] if isinstance(t, dict)]
+                if has_profile_tasks
+                else None
+            )
+            want_order = list(
+                active_entry.get("order")
+                or ([t["id"] for t in (want_tasks or []) if t.get("id")])
+            )
+            want_blocks = [list(b) for b in (active_entry.get("parallel_blocks") or [])]
+            mirror_drifted = (
+                (has_profile_tasks and chain_cfg.get("tasks") != want_tasks)
+                or (chain_cfg.get("order") is not None and chain_cfg.get("order") != want_order)
+                or (chain_cfg.get("parallel_blocks") is not None and chain_cfg.get("parallel_blocks") != want_blocks)
+            )
+            if changed or top_changed or mirror_drifted:
+                if has_profile_tasks:
+                    chain_cfg["tasks"] = want_tasks
+                elif "tasks" in chain_cfg:
+                    chain_cfg.pop("tasks", None)
+                chain_cfg["order"] = want_order
+                chain_cfg["parallel_blocks"] = want_blocks
+                changed = True
+    else:
+        dropped, top_changed = _prune_chain_entry_stale(chain_cfg, is_alive_fn)
+        dropped_all |= dropped
+        changed = changed or top_changed
+    return sorted(dropped_all), changed
 
 
 class MainWindow(QMainWindow):
@@ -967,7 +1099,14 @@ class MainWindow(QMainWindow):
         def mutate(settings):
             settings.setdefault("gui", {})["auto_open_running_logs"] = bool(checked)
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            board = getattr(self, "log_board", None)
+            if board is not None:
+                want_prev = bool((self.settings.get("gui") or {}).get("auto_open_running_logs", True))
+                board.auto_open_check.blockSignals(True)
+                board.auto_open_check.setChecked(want_prev)
+                board.auto_open_check.blockSignals(False)
+            return
         self._append_log("core", "info", "项目运行时自动开启日志列: {0}".format("开" if checked else "关"))
 
     def _refresh_overview_profiles(self, selected_override=None):
@@ -997,7 +1136,13 @@ class MainWindow(QMainWindow):
         cur_active, _profiles = project_ops.load_chain_profiles(self.settings, registry)
         if pid == cur_active:
             return
-        _new_pid, name = project_ops.switch_chain_profile(pid, registry=registry)
+        try:
+            _new_pid, name = project_ops.switch_chain_profile(pid, registry=registry)
+        except (ValueError, OSError) as exc:
+            self._append_log("core", "error", "切换运行顺序配置失败: {0}".format(exc))
+            QMessageBox.warning(self, "切换配置失败", str(exc))
+            self._refresh_overview_profiles()
+            return
         self.settings = config.settings()
         self.supervisor.settings = self.settings
         self._sync_log_catalog()
@@ -1029,7 +1174,12 @@ class MainWindow(QMainWindow):
 
     def _add_script_to_run(self, task_key):
         registry = self._registry_cache or config.registry()
-        tid = project_ops.add_task(task_key, "", settings=config.settings(), registry=registry)
+        try:
+            tid = project_ops.add_task(task_key, "", settings=config.settings(), registry=registry)
+        except (ValueError, OSError) as exc:
+            self._append_log("core", "error", "添加本地脚本到运行列表失败: {0}".format(exc))
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
         name = project_ops.project_nav_name(task_key)
         self._append_log("core", "info", "已将本地脚本添加到运行列表：{0} ({1})".format(name, tid))
         self.settings = config.settings()
@@ -1050,7 +1200,8 @@ class MainWindow(QMainWindow):
             gui_cfg = settings.setdefault("gui", {})
             gui_cfg.pop("window_size", None)
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            return
         self._geometry_restoring = True
         try:
             self.resize(*_preferred_window_size())
@@ -1320,7 +1471,15 @@ class MainWindow(QMainWindow):
             )
             if choice != QMessageBox.Yes:
                 return
-        os.startfile(str(resolved))
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            try:
+                startfile(str(resolved))
+            except OSError as exc:
+                QMessageBox.warning(self, "打开失败", "{0}\n{1}".format(target, exc))
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(resolved))):
+            QMessageBox.warning(self, "打开失败", "无法使用系统默认程序打开：\n{0}".format(target))
 
     def _load_text(self, edit, path):
         """把文件内容读进编辑器（面板搬进 gui/advanced_panel.py，脏标记归它管）。"""
@@ -1406,56 +1565,38 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "保存失败", str(exc))
 
     def _drop_stale_project_keys(self, projects):
-        """注册表里已删除的项目，从 chain.order / chain.tasks / chain.parallel_blocks 清掉。"""
+        """注册表里已删除的项目，从所有 chain.profiles 及顶层 chain.order / tasks / parallel_blocks 清掉。"""
+        import copy
+
         alive = set(projects)
-        chain = self.settings.get("chain") or {}
-        raw_tasks = chain.get("tasks") if isinstance(chain.get("tasks"), list) else None
-        order = listval.as_str_list(chain.get("order"), what="chain.order")
-        blocks = listval.as_str_groups(chain.get("parallel_blocks"), what="chain.parallel_blocks")
 
         def _is_alive(proj_key):
             return proj_key in alive or (
                 scripts.is_script_project(proj_key) and scripts.script_exists(proj_key)
             )
 
-        dropped_task_ids = set()
-        if raw_tasks is not None:
-            for item in raw_tasks:
-                if isinstance(item, dict) and not _is_alive(str(item.get("project") or "")):
-                    dropped_task_ids.add(str(item.get("id") or item.get("project") or ""))
-        stale_order = [k for k in order if k in dropped_task_ids or (raw_tasks is None and not _is_alive(k))]
-        stale_blocks = [
-            k for b in blocks for k in b
-            if k in dropped_task_ids or (raw_tasks is None and not _is_alive(k))
-        ]
-        if not dropped_task_ids and not stale_order and not stale_blocks:
+        probe_chain = copy.deepcopy(self.settings.get("chain") or {})
+        dropped_preview, has_changes = _prune_stale_chain_projects(
+            probe_chain, alive, is_alive_fn=_is_alive
+        )
+        if not has_changes:
             return []
+
+        dropped_actual = []
 
         def mutate(settings):
             chain_cfg = settings.setdefault("chain", {})
             if not isinstance(chain_cfg, dict):
                 chain_cfg = {}
                 settings["chain"] = chain_cfg
-            if isinstance(chain_cfg.get("tasks"), list):
-                chain_cfg["tasks"] = [
-                    t for t in chain_cfg["tasks"]
-                    if isinstance(t, dict) and _is_alive(str(t.get("project") or ""))
-                ]
-                kept_ids = {t["id"] for t in chain_cfg["tasks"] if t.get("id")}
-                chain_cfg["order"] = [k for k in order if k in kept_ids]
-                dead = dropped_task_ids
-            else:
-                chain_cfg["order"] = [k for k in order if _is_alive(k)]
-                dead = set(stale_order) | set(stale_blocks)
-            new_blocks = []
-            for block in blocks:
-                kept = [k for k in block if k not in dead]
-                if len(kept) >= 2:
-                    new_blocks.append(kept)
-            chain_cfg["parallel_blocks"] = new_blocks
+            dropped, _changed = _prune_stale_chain_projects(
+                chain_cfg, alive, is_alive_fn=_is_alive
+            )
+            dropped_actual[:] = dropped
 
-        self._mutate_settings(mutate)
-        return sorted(dropped_task_ids | set(stale_order) | set(stale_blocks))
+        if self._mutate_settings(mutate) is None:
+            return []
+        return dropped_actual or dropped_preview
 
     def _reload_registry(self):
         """注册表变动后刷新运行顺序页、项目配置页、日志目录与副标题。"""
@@ -2176,7 +2317,9 @@ class MainWindow(QMainWindow):
                 def mutate(settings, _actual=actual):
                     settings.setdefault("gui", {})["widget_pos"] = list(_actual)
 
-                self.settings = self._mutate_settings(mutate)
+                updated = self._mutate_settings(mutate)
+                if updated is not None:
+                    self.settings = updated
         except Exception as exc:
             logging.getLogger("afk.gui").warning("failed to heal widget position: %s", exc)
         if bool(gui_cfg.get("widget_enabled", False)):
@@ -2225,13 +2368,20 @@ class MainWindow(QMainWindow):
     def toggle_widget(self, checked=None):
         if self.widget is None:
             return
-        show = (not self.widget.isVisible()) if checked is None else bool(checked)
-        self.widget.setVisible(show)
+        prev_visible = self.widget.isVisible()
+        show = (not prev_visible) if checked is None else bool(checked)
 
         def mutate(settings):
             settings.setdefault("gui", {})["widget_enabled"] = show
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            action = getattr(self, "widget_action", None)
+            if action is not None and action.isChecked() != prev_visible:
+                action.blockSignals(True)
+                action.setChecked(prev_visible)
+                action.blockSignals(False)
+            return
+        self.widget.setVisible(show)
         if self._settings_page_inst is not None:
             self._settings_page_inst.reload_from_disk()
         self._append_log("core", "info", "桌面小组件: {0}".format("显示" if show else "隐藏"))
@@ -2267,6 +2417,8 @@ class MainWindow(QMainWindow):
 
     def _prompt_idle(self, idle_sec):
         """在 GUI 线程真正弹提示框（由 idle_triggered 信号投递进来）。"""
+        if getattr(self, "_quitting", False):
+            return
         self._append_log(
             "core", "info", "空闲 {0}，弹出自动挂机提示框".format(idle.format_idle(idle_sec))
         )
@@ -2287,13 +2439,15 @@ class MainWindow(QMainWindow):
         # 实际会一直卡在那里等人点按钮（用户离开电脑就永远挂不上机）。
         dialog.start_countdown()
         dialog.exec()
+        self._idle_dialog = None
+        if getattr(self, "_quitting", False):
+            return
         decision = dialog.decision
         if decision == DECISION_NONE:
             # 兜底：exec() 若异常返回（窗口被系统强制关闭、Qt 异常等），
             # decision 会停在 NONE。这里明确按「倒计时结束」的语义处理，
             # 而不是让 NONE 隐式落进「全部任务」分支——行为一致但意图清晰。
             decision = decide_on_timeout()
-        self._idle_dialog = None
         self._handle_idle_decision(decision)
 
     def _handle_idle_decision(self, decision):
@@ -2314,7 +2468,14 @@ class MainWindow(QMainWindow):
         def mutate(settings):
             settings.setdefault("idle", {})["enabled"] = bool(checked)
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            action = getattr(self, "idle_action", None)
+            if action is not None:
+                prev = bool((self.settings.get("idle") or {}).get("enabled", False))
+                action.blockSignals(True)
+                action.setChecked(prev)
+                action.blockSignals(False)
+            return
         if checked:
             self.idle_watcher.rearm()
         if self._settings_page_inst is not None:
@@ -2324,9 +2485,14 @@ class MainWindow(QMainWindow):
         )
 
     def _mutate_settings(self, mutate):
-        settings = config.settings()
-        mutate(settings)
-        config.save_yaml(config.SETTINGS_YAML, settings)
+        try:
+            settings = config.settings()
+            mutate(settings)
+            config.save_yaml(config.SETTINGS_YAML, settings)
+        except (ValueError, OSError) as exc:
+            logging.getLogger("afk.gui").warning("save settings failed: %s", exc)
+            self._append_log("core", "error", "保存设置失败: {0}".format(exc))
+            return None
         self.settings = config.settings()
         self.supervisor.settings = self.settings
         self._sync_settings_editor()
@@ -2359,6 +2525,19 @@ class MainWindow(QMainWindow):
             return
         self._quitting = True
         self.timer.stop()
+        # 退出时若空闲提示框正处于模态 exec()，必须先以 DECISION_STOP 关闭它，
+        # 否则 QApplication.quit() 解除 exec() 后 decision==DECISION_NONE 会触发
+        # decide_on_timeout() -> start_chain()，在 stop_all() 之后反而拉起新一轮挂机。
+        idle_dialog = getattr(self, "_idle_dialog", None)
+        if idle_dialog is not None:
+            try:
+                if hasattr(idle_dialog, "_choose"):
+                    idle_dialog._choose(DECISION_STOP)
+                else:
+                    idle_dialog.reject()
+            except Exception as exc:
+                logging.getLogger("afk.gui").debug("close idle dialog on quit failed: %s", exc)
+            self._idle_dialog = None
         # 退出前把还没落盘的小组件位置写掉（拖动后立刻关程序否则会丢）
         timer = getattr(self, "_widget_pos_timer", None)
         if timer is not None and timer.isActive():

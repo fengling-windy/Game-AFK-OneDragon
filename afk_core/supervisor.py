@@ -35,6 +35,7 @@ from .chain_planner import (  # noqa: F401
     FileTailer,
     ProjectRun,
     apply_chain_order,
+    is_run_busy,
     merge_parallel_blocks,
     normalize_chain_tasks,
 )
@@ -59,6 +60,7 @@ class Supervisor:
         self._chain_stop = threading.Event()
         self._chain_soft = threading.Event()
         self._chain_paused = threading.Event()
+        self._chain_pause_seq = 0
         self._chain_resume = threading.Event()
         self._chain_resume.set()
         self.startup_update_started = False
@@ -945,19 +947,23 @@ class Supervisor:
         if not spec.get("enabled", True):
             self._emit(key, "status", "project disabled, skipped", level="warn")
             return None
+        already_busy = None
         with self._lock:
             if from_chain and (self._chain_stop.is_set() or self._chain_paused.is_set()):
                 return None
             current = self.runs.get(key)
-            if current is not None and current.alive:
-                self._emit(key, "status", "already running", level="warn")
-                return current
-            self.cleanup_orphans([key])
-            self._drain_spools([key])
-            run = ProjectRun(key, spec, attempt)
-            run.from_chain = bool(from_chain)
-            run.task_entry = dict(resolved_entry) if isinstance(resolved_entry, dict) else None
-            self.runs[key] = run
+            if current is not None and is_run_busy(current):
+                already_busy = current
+            else:
+                self.cleanup_orphans([key])
+                self._drain_spools([key])
+                run = ProjectRun(key, spec, attempt)
+                run.from_chain = bool(from_chain)
+                run.task_entry = dict(resolved_entry) if isinstance(resolved_entry, dict) else None
+                self.runs[key] = run
+        if already_busy is not None:
+            self._emit(key, "status", "already running", level="warn")
+            return already_busy
 
         if spec.get("launch_type") == "script":
             script_file = scripts.resolve_script_path(spec.get("script_path") or spec.get("path") or "")
@@ -1124,8 +1130,13 @@ class Supervisor:
             run.status = "failed"
             run.exit_code = -1
             run.finished_at = time.time()
-            run.finished_event.set()
+            run.last_message = "failed to start: {0}".format(exc)
             self._emit(key, "error", "failed to start: {0}".format(exc), level="error")
+            if run.managed_emulator:
+                from .emulator import MuMuController
+
+                self._abandon_emulator(MuMuController(self.bus, self.settings), run, key)
+            run.finished_event.set()
             self._persist()
             return run
         finally:
@@ -1147,8 +1158,12 @@ class Supervisor:
             run.status = "stopped"
             run.finished_at = time.time()
             run.last_message = "启动过程中已停止"
-            run.finished_event.set()
             self._emit(key, "status", "stopped during process launch", level="warn")
+            if run.managed_emulator:
+                from .emulator import MuMuController
+
+                self._abandon_emulator(MuMuController(self.bus, self.settings), run, key)
+            run.finished_event.set()
             self._persist()
             return run
         run.status = "running"
@@ -1289,9 +1304,9 @@ class Supervisor:
                     resolved = self._resolve_log_path(project_dir, entry["pattern"])
                     if resolved != entry["resolved"]:
                         entry["resolved"] = resolved
-                        # after the process exited, a freshly appeared log file is
-                        # read from its beginning (it may only be written at exit)
-                        entry["tailer"] = FileTailer(resolved, start_at_end=not create_from_start) if resolved else None
+                        # 运行期间新出现或轮转切换出的日志文件属于本次运行，必须从头读取，
+                        # 避免 4s 探测节流窗口内漏掉早期错误或完成标记。
+                        entry["tailer"] = FileTailer(resolved, start_at_end=False) if resolved else None
                 if entry["tailer"] is not None:
                     new_lines = entry["tailer"].read_new()
                     if new_lines:
@@ -1536,12 +1551,24 @@ class Supervisor:
         self._cleanup_processes(run)
         emu_cfg = ((self.settings.get("pre_run") or {}).get("emulator") or {})
         if run.managed_emulator and emu_cfg.get("close_after_run", True):
-            from .emulator import MuMuController
+            other_emu = self._other_active_emulator_run(run)
+            if other_emu is not None:
+                # 另有活跃任务仍在使用同一受管模拟器：将收尾关闭职责移交给对方，避免提前关掉模拟器
+                if not other_emu.managed_emulator:
+                    other_emu.managed_emulator = True
+                    other_emu.managed_main = bool(other_emu.managed_main or run.managed_main)
+                self._emit(
+                    key,
+                    "status",
+                    "skipping emulator shutdown: {0} is still using the emulator".format(other_emu.key),
+                )
+            else:
+                from .emulator import MuMuController
 
-            try:
-                MuMuController(self.bus, self.settings).stop(close_main=run.managed_main)
-            except Exception as exc:
-                self._emit(key, "error", "emulator shutdown failed: {0}".format(exc), level="warn")
+                try:
+                    MuMuController(self.bus, self.settings).stop(close_main=run.managed_main)
+                except Exception as exc:
+                    self._emit(key, "error", "emulator shutdown failed: {0}".format(exc), level="warn")
 
         try:
             out = configsync.sync_out(spec.get("_base_project") or key, spec)
@@ -1630,6 +1657,19 @@ class Supervisor:
         run.finished_event.set()
         self._persist()
 
+    def _other_active_emulator_run(self, exclude_run):
+        """检查是否还有其他处于活跃/启动中的任务依赖受管模拟器。"""
+        with self._lock:
+            runs_snapshot = list(self.runs.values())
+        for other in runs_snapshot:
+            if other is exclude_run:
+                continue
+            if not (other.spec or {}).get("manage_emulator"):
+                continue
+            if is_run_busy(other):
+                return other
+        return None
+
     def _abandon_emulator(self, controller, run, key):
         """启动阶段就失败时，把「我们刚拉起来的模拟器」关掉。
 
@@ -1644,6 +1684,17 @@ class Supervisor:
             return
         emu_cfg = (self.settings.get("pre_run") or {}).get("emulator") or {}
         if not emu_cfg.get("close_after_run", True):
+            return
+        other_emu = self._other_active_emulator_run(run)
+        if other_emu is not None:
+            if not other_emu.managed_emulator:
+                other_emu.managed_emulator = True
+                other_emu.managed_main = bool(other_emu.managed_main or run.managed_main)
+            self._emit(
+                key,
+                "status",
+                "skipping emulator shutdown: {0} is still using the emulator".format(other_emu.key),
+            )
             return
         try:
             controller.stop(close_main=run.managed_main)
@@ -1756,6 +1807,8 @@ class Supervisor:
             return False
         if self._chain_paused.is_set():
             return True
+        with self._lock:
+            self._chain_pause_seq += 1
         self._chain_paused.set()
         self._chain_resume.clear()
         self.chain_status = "paused"
@@ -2000,6 +2053,10 @@ class Supervisor:
             if base_key == "MAA" or str(spec.get("template") or "") == "MAA":
                 for fname in ("gui.new.json", "gui.json"):
                     targets.add(str((project / "config" / fname).resolve(strict=False)).lower())
+            emu_cfg = (self.settings.get("pre_run") or {}).get("emulator") or {}
+            if spec.get("manage_emulator") and bool(emu_cfg.get("manage", True)):
+                vmindex = str(emu_cfg.get("vmindex", 0)).strip() or "0"
+                targets.add("emulator:mumu:{0}".format(vmindex))
         except Exception:
             pass
         return targets
@@ -2022,8 +2079,26 @@ class Supervisor:
                 wave_targets.append(set(m_targets))
         return waves
 
+    def _wait_runs_settled(self, members, timeout=180.0):
+        """等待指定成员的监控线程完成收尾（finished_event 置位），并在收到全部停止信号时立即退出。"""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if self._chain_stop.is_set():
+                return False
+            with self._lock:
+                runs = [self.runs.get(m) for m in (members or ())]
+            if all(r is None or r.finished_event.is_set() for r in runs):
+                return True
+            time.sleep(0.1)
+        return False
+
     def _launch_and_wait(self, members, parallel):
-        """Launch the members and block until they settle (or the chain stops)."""
+        """Launch the members and block until they settle (or the chain stops).
+
+        返回 True 表示因暂停信号提前退出，False 表示正常完成或因停止信号退出。
+        """
+        with self._lock:
+            start_pause_seq = self._chain_pause_seq
         if parallel and len(members) > 1:
             waves = self._split_conflict_free_waves(members)
             if len(waves) > 1:
@@ -2037,14 +2112,18 @@ class Supervisor:
             waves = [list(members)] if parallel else [[m] for m in members]
 
         for wave in waves:
-            if self._chain_stop.is_set() or self._chain_paused.is_set():
-                return
+            if self._chain_stop.is_set():
+                return False
+            if self._chain_paused.is_set() or self._chain_pause_seq != start_pause_seq:
+                return True
             if not parallel and self._chain_soft.is_set():
-                return
+                return False
             launched = []
             for member in wave:
-                if self._chain_stop.is_set() or self._chain_paused.is_set():
-                    break
+                if self._chain_stop.is_set():
+                    return False
+                if self._chain_paused.is_set() or self._chain_pause_seq != start_pause_seq:
+                    return True
                 self._chain_attempts[member] = self._chain_attempts.get(member, 0) + 1
                 started = self.start_project(
                     member,
@@ -2057,13 +2136,17 @@ class Supervisor:
             if not launched:
                 continue
             while True:
-                if self._chain_stop.is_set() or self._chain_paused.is_set():
-                    return
-                runs = [self.runs.get(m) for m in launched]
+                if self._chain_stop.is_set():
+                    return False
+                if self._chain_paused.is_set() or self._chain_pause_seq != start_pause_seq:
+                    return True
+                with self._lock:
+                    runs = [self.runs.get(m) for m in launched]
                 # 等待当前波次成员彻底结束（含进程内自动修复重试与错误报告生成，避免与链重试轮竞态）
                 if all(r is None or (r.terminal and r.finished_event.is_set()) for r in runs):
                     break
-                time.sleep(1.0)
+                time.sleep(0.2)
+        return False
 
     def _chain_worker(self, group_ids, on_finish, profile_id=None):
         """顶层异常兜底，确保任务链线程异常退出时不会永久滞留在 running 状态。"""
@@ -2315,16 +2398,22 @@ class Supervisor:
                     )
                     self._active_step_members = list(pending_members)
                     try:
-                        self._launch_and_wait(pending_members, parallel)
+                        paused_exit = bool(self._launch_and_wait(pending_members, parallel))
                     finally:
                         self._active_step_members = []
                     if self._chain_stop.is_set():
                         break
-                    if self._chain_paused.is_set():
+                    if paused_exit or self._chain_paused.is_set():
+                        # 先等待被暂停中止的监控线程彻底收尾（含进程退出、模拟器关闭、配置回写），
+                        # 避免用户迅速点击「继续」时与正在退出的旧线程竞态。
+                        self._wait_runs_settled(pending_members)
+                        if self._chain_stop.is_set():
+                            break
                         # 暂停中止了当前任务：过滤已成功成员，仅对未完成成员回退计数并等待「继续」后续跑
                         remaining = []
                         for m in pending_members:
-                            run_obj = self.runs.get(m)
+                            with self._lock:
+                                run_obj = self.runs.get(m)
                             if run_obj is not None and run_obj.status in ("success", "success_unverified"):
                                 continue
                             if self._chain_attempts.get(m, 0) > 0:
@@ -2332,6 +2421,9 @@ class Supervisor:
                             remaining.append(m)
                         pending_members = remaining
                         self._wait_if_paused()
+                        if self._chain_stop.is_set() or self._chain_soft.is_set():
+                            break
+                        self._wait_runs_settled(pending_members)
                         if self._chain_stop.is_set() or self._chain_soft.is_set():
                             break
                         continue

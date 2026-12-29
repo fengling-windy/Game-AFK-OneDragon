@@ -1208,10 +1208,15 @@ class ProjectConfigPage(QWidget):
         self._start_version_scan(projects, force=force_versions)
 
     def _save_tab_order(self, order):
-        settings = config.settings()
-        gui_cfg = settings.setdefault("gui", {})
-        gui_cfg["project_tab_order"] = [str(k) for k in (order or []) if k]
-        config.save_yaml(config.SETTINGS_YAML, settings)
+        try:
+            settings = config.settings()
+            gui_cfg = settings.setdefault("gui", {})
+            gui_cfg["project_tab_order"] = [str(k) for k in (order or []) if k]
+            config.save_yaml(config.SETTINGS_YAML, settings)
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "保存项目标签顺序失败: {0}".format(exc))
+            if self.isVisible():
+                QMessageBox.warning(self, "保存失败", "保存项目标签顺序失败：\n{0}".format(exc))
 
     def select_project(self, key):
         projects = self._projects()
@@ -1670,7 +1675,7 @@ class ProjectConfigPage(QWidget):
         if kind != "doctor":
             self._rendered_snapshot = None
             self.reload(force_versions=True)
-        if kind in ("install",):
+        if kind in ("install", "reinstall"):
             self.projects_changed.emit()
 
     def _on_install_clicked(self, preset_key=None):
@@ -1750,11 +1755,11 @@ class ProjectConfigPage(QWidget):
                     key,
                     spec=spec,
                     bus=self._bus,
-                    log_cb=self.op_line.emit,
+                    log_cb=self._op_line.emit,
                 )
             except Exception as exc:
                 ok, msg = False, "重装异常：{0}".format(exc)
-            self.op_finished.emit(key, ok, msg)
+            self._op_done.emit("reinstall", bool(ok), "{0} {1}".format(key, msg))
 
         threading.Thread(target=worker, daemon=True, name="afk-reinstall-" + key).start()
 

@@ -413,7 +413,7 @@ def discover_ok_ap_tasks(project_dir, include_test=False):
     for node in ast.walk(tree):
         if not isinstance(node, ast.Dict):
             continue
-        for k_node, v_node in zip(node.keys, node.values):
+        for k_node, v_node in zip(node.keys, node.values, strict=False):
             if (
                 isinstance(k_node, ast.Constant)
                 and k_node.value == "onetime_tasks"
@@ -1097,7 +1097,7 @@ def safe_remove_project_dir(project_dir, spec=None, key=None):
     except (OSError, ValueError) as exc:
         log.error("refused to remove dir %s (resolve failed): %s", project_dir, exc)
         return False
-    if not project_dir.exists():
+    if not project_dir.exists() and not _is_link(project_dir):
         return True
     ok_backup, _backup_dir, _rel_inside = _preserve_embedded_config(project_dir, spec=spec, key=key)
     if not ok_backup:
@@ -1110,15 +1110,26 @@ def safe_remove_project_dir(project_dir, spec=None, key=None):
             if not lp_parent.is_relative_to(target_res):
                 log.warning("skip out-of-bounds link %s", link_path)
                 continue
-            if link_path.exists() and _is_link(link_path):
+            if _is_link(link_path):
                 try:
                     os.unlink(link_path)
                 except (OSError, PermissionError):
                     os.rmdir(link_path)
         except OSError as exc:
             log.warning("unlink %s failed: %s", link_path, exc)
-    shutil.rmtree(project_dir, onerror=_onerror)
-    return not project_dir.exists()
+    from . import configsync
+
+    _removed_links, failed_links = configsync.unlink_links_in_tree(project_dir)
+    if failed_links:
+        log.error(
+            "aborted removing %s because link/junction could not be unlinked safely: %s",
+            project_dir,
+            ", ".join(str(p) for p in failed_links),
+        )
+        return False
+    if project_dir.exists():
+        shutil.rmtree(project_dir, onerror=_onerror)
+    return not project_dir.exists() and not _is_link(project_dir)
 
 
 def delete_project(key, delete_files=False, bus=None):

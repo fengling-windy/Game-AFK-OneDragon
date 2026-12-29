@@ -350,13 +350,16 @@ def read_text(path, attempts=12):
 # 只保留「最近一次」的条目：缓存的意义是同一份文件被连续读取，多版本留在
 # 内存里反而要各自 deepcopy 管理。
 _CACHE_LOCK = threading.Lock()
+_CACHE_GEN = 0
 _SETTINGS_CACHE = {}
 _REGISTRY_CACHE = {}
 
 
 def invalidate_cache():
     """丢掉读盘缓存（保存配置后、测试里换文件后调用）。"""
+    global _CACHE_GEN
     with _CACHE_LOCK:
+        _CACHE_GEN += 1
         _SETTINGS_CACHE.clear()
         _REGISTRY_CACHE.clear()
 
@@ -371,17 +374,27 @@ def _file_stamp(path):
 
 
 def _cached(path, cache, build):
+    with _CACHE_LOCK:
+        gen = _CACHE_GEN
     stamp = _file_stamp(path)
     if stamp is None:
         return build()
     with _CACHE_LOCK:
-        hit = cache.get(stamp)
+        if _CACHE_GEN == gen:
+            hit = cache.get(stamp)
+        else:
+            hit = None
+            gen = _CACHE_GEN
     if hit is not None:
         return copy.deepcopy(hit)
     value = build()
+    # 解析/瞬时读失败回落到默认值时绝不缓存，避免永久毒化缓存并锁死后续 save_yaml
+    if yaml_has_parse_error(path):
+        return value
     with _CACHE_LOCK:
-        cache.clear()
-        cache[stamp] = copy.deepcopy(value)
+        if _CACHE_GEN == gen and _file_stamp(path) == stamp:
+            cache.clear()
+            cache[stamp] = copy.deepcopy(value)
     return value
 
 

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
@@ -1401,9 +1402,16 @@ class SettingsPage(QWidget):
 
     # -- 防抖保存公共引擎 -----------------------------------------------------
     def _mutate_settings(self, mutate):
-        settings = config.settings()
-        mutate(settings)
-        config.save_yaml(config.SETTINGS_YAML, settings)
+        try:
+            settings = config.settings()
+            mutate(settings)
+            config.save_yaml(config.SETTINGS_YAML, settings)
+        except (ValueError, OSError) as exc:
+            _LOG.warning("save settings failed: %s", exc)
+            self._log("core", "error", "保存设置失败: {0}".format(exc))
+            if self.isVisible():
+                QMessageBox.warning(self, "保存设置失败", str(exc))
+            return None
         self.changed.emit()
         return settings
 
@@ -1473,7 +1481,8 @@ class SettingsPage(QWidget):
             gui_cfg["background_image"] = image
             gui_cfg["background_opacity"] = opacity
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            return
         self.theme_changed.emit(theme)
         self.ui_scale_changed.emit(ui_scale)
         self._log(
@@ -1514,7 +1523,8 @@ class SettingsPage(QWidget):
             gui_cfg["widget_enabled"] = widget_on
             gui_cfg["auto_open_running_logs"] = auto_logs
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            return
         self.refresh_daily_launch_status()
 
     def _save_autostart(self, *_):
@@ -1555,7 +1565,8 @@ class SettingsPage(QWidget):
             sched["days"] = days
             sched["profile"] = prof
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            return
         self._log(
             "core",
             "info",
@@ -1582,7 +1593,8 @@ class SettingsPage(QWidget):
             idle_cfg["skip_if_completed_today"] = skip_done
             idle_cfg["profile"] = prof
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            return
         self._refresh_idle_hint()
         self._log(
             "core", "info",
@@ -1624,7 +1636,8 @@ class SettingsPage(QWidget):
             post["after_all"] = action
             post["delay_sec"] = delay
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            return
         self._log("core", "info", "结束后操作: {0}（延迟 {1} 秒）".format(action, delay))
 
     def _save_pre_run(self, *_):
@@ -1671,12 +1684,9 @@ class SettingsPage(QWidget):
             emu["adb_port"] = adb_port
             emu["ready_timeout_sec"] = ready_sec
             emu["updater_mode"] = upd_mode
-            if main_exe:
-                emu["main_exe"] = main_exe
-            if dev_exe:
-                emu["device_exe"] = dev_exe
-            if mgr_exe:
-                emu["manager_exe"] = mgr_exe
+            emu["main_exe"] = main_exe
+            emu["device_exe"] = dev_exe
+            emu["manager_exe"] = mgr_exe
 
         self._mutate_settings(mutate)
 
@@ -1733,7 +1743,9 @@ class SettingsPage(QWidget):
             n["provider"] = self.notify_provider_combo.currentText().strip()
             n["params"] = parsed
 
-        self._mutate_settings(mutate)
+        if self._mutate_settings(mutate) is None:
+            self.notify_status_label.setText("保存推送参数失败，请检查配置文件")
+            return False
         self.notify_status_label.setText("推送参数已保存")
         self._log("core", "info", "通知推送参数已保存")
         return True

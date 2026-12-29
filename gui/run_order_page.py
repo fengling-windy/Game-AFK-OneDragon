@@ -443,7 +443,13 @@ class RunOrderPage(QWidget):
         if not pid or pid == self._active_profile_id:
             return
         registry = self._registry_getter() or {}
-        new_pid, name = project_ops.switch_chain_profile(pid, registry=registry)
+        try:
+            new_pid, name = project_ops.switch_chain_profile(pid, registry=registry)
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "切换运行顺序配置失败: {0}".format(exc))
+            QMessageBox.warning(self, "切换配置失败", str(exc))
+            self._refresh_profile_combo(registry=registry)
+            return
         self._active_profile_id = new_pid
         self.reload_tasks(settings=config.settings(), registry=registry)
         self._log("core", "info", "已切换运行顺序配置：{0}".format(name))
@@ -542,7 +548,12 @@ class RunOrderPage(QWidget):
         if ret != QMessageBox.Yes:
             return
         registry = self._registry_getter() or {}
-        ok, info, new_active = project_ops.delete_chain_profile(self._active_profile_id, registry=registry)
+        try:
+            ok, info, new_active = project_ops.delete_chain_profile(self._active_profile_id, registry=registry)
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "删除运行顺序配置失败: {0}".format(exc))
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
         if not ok:
             QMessageBox.warning(self, "删除失败", info)
             return
@@ -641,7 +652,14 @@ class RunOrderPage(QWidget):
         if not proj:
             return
         settings = self._settings_getter()
-        tid = project_ops.add_task(proj, cfg, settings=settings, registry=registry)
+        try:
+            tid = project_ops.add_task(
+                proj, cfg, settings=settings, registry=registry, profile_id=self._active_profile_id
+            )
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "添加任务失败: {0}".format(exc))
+            QMessageBox.warning(self, "添加任务失败", str(exc))
+            return
         self.reload_tasks(settings=self._settings_getter(), registry=registry)
         name_show = project_ops.project_nav_name(proj, projects.get(proj))
         suffix = ""
@@ -651,17 +669,28 @@ class RunOrderPage(QWidget):
         self.order_changed.emit()
 
     def _on_config_change(self, task_id, cfg):
-        updated = False
+        target_task = None
+        prev_cfg = ""
         for task in self._tasks:
             if task["id"] == task_id:
                 if task.get("config", "") == cfg:
                     return
+                prev_cfg = task.get("config", "")
                 task["config"] = cfg
-                updated = True
+                target_task = task
                 break
-        if not updated:
+        if target_task is None:
             return
-        project_ops.save_tasks(self._tasks, self._registry_getter())
+        try:
+            project_ops.save_tasks(
+                self._tasks, self._registry_getter(), profile_id=self._active_profile_id
+            )
+        except (ValueError, OSError) as exc:
+            target_task["config"] = prev_cfg
+            self._log("core", "error", "保存任务配置失败: {0}".format(exc))
+            QMessageBox.warning(self, "保存失败", "保存任务配置失败：\n{0}".format(exc))
+            self.reload_tasks()
+            return
         self._log(
             "core",
             "info",
@@ -670,18 +699,30 @@ class RunOrderPage(QWidget):
         self.order_changed.emit()
 
     def remove_task(self, task_id):
-        card = self.cards.pop(task_id, None)
+        card = self.cards.get(task_id)
         if card is None:
             return
-        self._tasks = [t for t in self._tasks if t["id"] != task_id]
-        self._parallel_blocks = [b for b in self._parallel_blocks if task_id not in b]
+        new_tasks = [t for t in self._tasks if t["id"] != task_id]
+        new_blocks = [b for b in self._parallel_blocks if task_id not in b]
+        try:
+            project_ops.save_tasks(
+                new_tasks,
+                self._registry_getter(),
+                profile_id=self._active_profile_id,
+                parallel_blocks=new_blocks,
+            )
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "移除任务失败: {0}".format(exc))
+            QMessageBox.warning(self, "保存失败", "移除任务失败：\n{0}".format(exc))
+            return
+        self.cards.pop(task_id, None)
+        self._tasks = new_tasks
+        self._parallel_blocks = new_blocks
         if self._parallel_pending == task_id:
             self._parallel_pending = None
         self.cards_host.flow().removeWidget(card)
         card.setParent(None)
         card.deleteLater()
-        project_ops.save_tasks(self._tasks, self._registry_getter())
-        self._write_parallel_blocks()
         self._sync_parallel_state()
         self._sync_cards_height()
 
@@ -773,12 +814,18 @@ class RunOrderPage(QWidget):
 
     def _write_parallel_blocks(self, log_text=None):
         blocks = [list(b) for b in self._parallel_blocks if len(b) >= 2]
-        project_ops.save_parallel_blocks(
-            blocks, registry=self._registry_getter(), profile_id=self._active_profile_id
-        )
+        try:
+            project_ops.save_parallel_blocks(
+                blocks, registry=self._registry_getter(), profile_id=self._active_profile_id
+            )
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "保存并行设置失败: {0}".format(exc))
+            QMessageBox.warning(self, "保存失败", "保存并行设置失败：\n{0}".format(exc))
+            return False
         if log_text:
             self._log("core", "info", log_text)
         self.order_changed.emit()
+        return True
 
     def _prune_parallel_blocks(self, persist=True):
         blocks = self.parallel_groups()
@@ -789,7 +836,9 @@ class RunOrderPage(QWidget):
             return
         self._parallel_blocks = [list(g) for g in blocks]
         if persist:
-            self._write_parallel_blocks()
+            if not self._write_parallel_blocks():
+                self._parallel_blocks = before
+                return
             self._log(
                 "core",
                 "warn",
@@ -816,8 +865,11 @@ class RunOrderPage(QWidget):
         block = self._block_containing(key)
         if block is None:
             return
+        tasks_before = list(self._tasks)
+        blocks_before = [list(b) for b in self._parallel_blocks]
         visible = self.visible_card_keys()
         block.remove(key)
+        reordered_widgets = None
         if len(block) < 2:
             self._parallel_blocks = [b for b in self._parallel_blocks if b is not block]
         elif key in visible:
@@ -828,15 +880,29 @@ class RunOrderPage(QWidget):
                 last_member = max((m for m in block if m in new_keys), key=lambda m: new_keys.index(m))
                 insert_at = new_keys.index(last_member) + 1
                 new_keys.insert(insert_at, key)
-                new_widgets = [self.cards[k] for k in new_keys if k in self.cards]
+                reordered_widgets = [self.cards[k] for k in new_keys if k in self.cards]
                 by_id = {t["id"]: t for t in self._tasks}
-                self._tasks = [by_id[k] for k in new_keys if k in by_id] + [
+                new_tasks = [by_id[k] for k in new_keys if k in by_id] + [
                     t for t in self._tasks if t["id"] not in set(new_keys)
                 ]
-                project_ops.save_tasks(self._tasks, self._registry_getter())
-                self.cards_host.set_order(new_widgets)
+                try:
+                    project_ops.save_tasks(
+                        new_tasks, self._registry_getter(), profile_id=self._active_profile_id
+                    )
+                except (ValueError, OSError) as exc:
+                    self._tasks = tasks_before
+                    self._parallel_blocks = blocks_before
+                    self._log("core", "error", "取消并行保存顺序失败: {0}".format(exc))
+                    QMessageBox.warning(self, "保存失败", "取消并行失败：\n{0}".format(exc))
+                    return
+                self._tasks = new_tasks
+                self.cards_host.set_order(reordered_widgets)
         self._parallel_pending = None
-        self._write_parallel_blocks(log_text="取消并行：{0}".format(key))
+        if not self._write_parallel_blocks(log_text="取消并行：{0}".format(key)):
+            self._tasks = tasks_before
+            self._parallel_blocks = blocks_before
+            self.reload_tasks()
+            return
         self._prune_parallel_blocks()
         self._sync_parallel_state(animate=True)
         self._sync_cards_height()
@@ -861,6 +927,7 @@ class RunOrderPage(QWidget):
                 self._parallel_pending = None
                 self._sync_parallel_state()
                 return
+            blocks_before = [list(b) for b in self._parallel_blocks]
             matched = [b for b in self._parallel_blocks if pending in b or key in b]
             visible = self.visible_card_keys()
             if not matched:
@@ -884,9 +951,12 @@ class RunOrderPage(QWidget):
                 ]
                 self._parallel_blocks.insert(first_idx, merged)
             self._parallel_pending = None
-            self._write_parallel_blocks(
+            if not self._write_parallel_blocks(
                 log_text="并行：{0} 将上下合并同时运行".format(" + ".join(merged))
-            )
+            ):
+                self._parallel_blocks = blocks_before
+                self._sync_parallel_state(animate=False)
+                return
             self._sync_parallel_state(animate=True)
             self._sync_cards_height()
             return
@@ -1013,7 +1083,7 @@ class RunOrderPage(QWidget):
         slots = self.cards_host.slot_rects()
         if not order or len(slots) != len(order):
             return
-        slot_by_widget = dict(zip(order, slots))
+        slot_by_widget = dict(zip(order, slots, strict=True))
         steps, _groups = self._build_step_columns(order_widgets=order)
         if len(steps) < 2:
             return
@@ -1080,12 +1150,21 @@ class RunOrderPage(QWidget):
 
         keys = self.visible_card_keys()
         by_id = {t["id"]: t for t in self._tasks}
-        self._tasks = [by_id[k] for k in keys if k in by_id] + [
+        new_tasks = [by_id[k] for k in keys if k in by_id] + [
             t for t in self._tasks if t["id"] not in set(keys)
         ]
-        project_ops.save_tasks(self._tasks, self._registry_getter())
-        self._prune_parallel_blocks()
         self.cards_host._flow.clear_floating()
+        try:
+            project_ops.save_tasks(
+                new_tasks, self._registry_getter(), profile_id=self._active_profile_id
+            )
+        except (ValueError, OSError) as exc:
+            self._log("core", "error", "保存运行顺序失败: {0}".format(exc))
+            QMessageBox.warning(self, "保存失败", "保存运行顺序失败：\n{0}".format(exc))
+            self.reload_tasks()
+            return
+        self._tasks = new_tasks
+        self._prune_parallel_blocks()
         self._sync_parallel_state(animate=True)
         self._sync_cards_height()
         self.links.update()

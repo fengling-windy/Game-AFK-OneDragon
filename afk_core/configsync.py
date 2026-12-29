@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import time
 from pathlib import Path
 
@@ -55,6 +56,7 @@ def _backup(store, name, source, keep=10):
 
 
 def _is_link(path):
+    path = Path(path)
     try:
         if path.is_symlink():
             return True
@@ -64,11 +66,83 @@ def _is_link(path):
     checker = getattr(os.path, "isjunction", None)
     if checker is not None:
         try:
-            return bool(checker(path))
+            if checker(path):
+                return True
         except OSError as exc:
             log.debug("isjunction(%s) failed: %s", path, exc)
-            return False
+    else:
+        # Python 3.11 Windows 没有 os.path.isjunction，且 Path.is_symlink() 对 mklink /J
+        # 联接点返回 False；兜底检查 Win32 reparse point 属性，避免误入联接点删除用户配置。
+        try:
+            st = os.lstat(path)
+            reparse_tag = getattr(st, "st_reparse_tag", None)
+            if reparse_tag:
+                mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+                sym_tag = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+                return reparse_tag in (mount_tag, sym_tag)
+            attrs = getattr(st, "st_file_attributes", 0)
+            reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+            if attrs and (attrs & reparse_flag):
+                return True
+        except (OSError, AttributeError) as exc:
+            log.debug("lstat reparse check(%s) failed: %s", path, exc)
     return False
+
+
+def _unlink_link_entry(path):
+    """移除单个符号链接或 NTFS 目录联接本身（绝不删除其目标目录内容）。"""
+    try:
+        os.unlink(path)
+        return True
+    except (OSError, PermissionError):
+        try:
+            os.rmdir(path)
+            return True
+        except OSError as exc:
+            log.warning("unlink %s failed: %s", path, exc)
+            return False
+
+
+def unlink_links_in_tree(root_dir):
+    """遍历目录树并摘除所有符号链接与 NTFS 联接点本身（绝不跟随进入外部目标）。
+
+    返回 (removed_paths, failed_paths)。若 failed_paths 非空，调用方应中止后续
+    shutil.rmtree，避免旧版 Python/Windows 沿联接点误删 configs/<项目> 下的用户配置。
+    """
+    root = Path(root_dir)
+    removed = []
+    failed = []
+    if not root.exists() and not _is_link(root):
+        return removed, failed
+    if _is_link(root):
+        if _unlink_link_entry(root):
+            removed.append(root)
+        else:
+            failed.append(root)
+        return removed, failed
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError as exc:
+            log.warning("scan dir %s for links failed: %s", cur, exc)
+            continue
+        for entry in entries:
+            entry_path = Path(entry.path)
+            if _is_link(entry_path):
+                if _unlink_link_entry(entry_path):
+                    removed.append(entry_path)
+                else:
+                    failed.append(entry_path)
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry_path)
+            except OSError:
+                continue
+    return removed, failed
 
 
 def _merge_into(source, target):
