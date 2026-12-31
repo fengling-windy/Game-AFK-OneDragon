@@ -399,6 +399,21 @@ class GuiAndPackagingWiringTest(unittest.TestCase):
         spec_src = (REPO_ROOT / "packaging" / "Game-AFK-OneDragon.spec").read_text(encoding="utf-8")
         self.assertIn('"afk_core.daily_launch"', spec_src)
 
+    def test_frozen_main_does_not_prepend_root_to_sys_path(self):
+        src = (REPO_ROOT / "gui" / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        matched = False
+        for node in tree.body:
+            if not isinstance(node, ast.If):
+                continue
+            body_src = ast.get_source_segment(src, node) or ""
+            if "sys.path.insert(0, str(ROOT))" in body_src:
+                test_src = ast.get_source_segment(src, node.test) or ""
+                self.assertIn('not getattr(sys, "frozen", False)', test_src)
+                matched = True
+                break
+        self.assertTrue(matched, "expected guarded sys.path.insert(0, str(ROOT)) in gui/main.py")
+
 
 if __name__ == "__main__":
     unittest.main()

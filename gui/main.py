@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
+if not getattr(sys, "frozen", False) and str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--cli":
