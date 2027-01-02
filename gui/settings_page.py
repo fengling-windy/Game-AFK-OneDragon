@@ -134,23 +134,26 @@ def _parse_hhmm(raw):
 
 
 def _setting_row(title, desc="", control=None):
-    """现代设置行：左侧标题+灰说明，右侧控件。"""
+    """现代设置行：左侧标题（及可选灰说明），右侧控件。"""
     wrap = QWidget()
     row = QHBoxLayout(wrap)
     row.setContentsMargins(0, 3, 0, 3)
     row.setSpacing(12)
-    text_col = QVBoxLayout()
-    text_col.setContentsMargins(0, 0, 0, 0)
-    text_col.setSpacing(2)
     t_lbl = QLabel(title)
     t_lbl.setObjectName("projectMetaKey")
-    text_col.addWidget(t_lbl)
-    if desc:
-        d_lbl = QLabel(desc)
+    desc_text = str(desc or "").strip()
+    if desc_text:
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+        text_col.addWidget(t_lbl)
+        d_lbl = QLabel(desc_text)
         d_lbl.setObjectName("hintLabel")
         d_lbl.setWordWrap(True)
         text_col.addWidget(d_lbl)
-    row.addLayout(text_col, 1)
+        row.addLayout(text_col, 1)
+    else:
+        row.addWidget(t_lbl, 1, Qt.AlignVCenter)
     if control is not None:
         if isinstance(control, QWidget):
             row.addWidget(control, 0, Qt.AlignVCenter)
@@ -174,8 +177,9 @@ class _SectionCard(HoverGlowCard):
         cap = QLabel(title)
         cap.setObjectName("sectionTitleCard")
         outer.addWidget(cap)
-        if hint:
-            hint_label = QLabel(hint)
+        hint_text = str(hint or "").strip()
+        if hint_text:
+            hint_label = QLabel(hint_text)
             hint_label.setObjectName("hintLabel")
             hint_label.setWordWrap(True)
             outer.addWidget(hint_label)
@@ -292,23 +296,20 @@ class SettingsPage(QWidget):
 
     def _build_general_tab(self, gen):
         # 1. 常规与外观
-        self.appearance_card = _SectionCard(
-            "外观",
-            "主题决定整套界面配色；背景图只作用在主窗口底板上，卡片与日志区保持可读性。",
-        )
+        self.appearance_card = _SectionCard("外观")
         self.theme_seg = SegmentedControl(
             [("dark", "深色"), ("light", "浅色")],
             current=themes.DEFAULT_THEME,
         )
         self.theme_seg.valueChanged.connect(self._save_appearance)
         self.appearance_card.body.addWidget(
-            _setting_row("界面主题", "在深色与浅色配色方案之间即时切换", self.theme_seg)
+            _setting_row("界面主题", "", self.theme_seg)
         )
 
         self.ui_scale_seg = SegmentedControl(UI_SCALE_SEGMENTS, current=1.00)
         self.ui_scale_seg.valueChanged.connect(self._save_appearance)
         self.appearance_card.body.addWidget(
-            _setting_row("界面缩放", "调整文字与控件整体比例，立即生效", self.ui_scale_seg)
+            _setting_row("界面缩放", "", self.ui_scale_seg)
         )
 
         bg_row = QHBoxLayout()
@@ -326,7 +327,7 @@ class SettingsPage(QWidget):
         bg_row.addWidget(bg_pick)
         bg_row.addWidget(bg_clear)
         self.appearance_card.body.addWidget(
-            _setting_row("自定义背景图", "为主窗口铺设背景图，可填相对路径；卡片保持高可读性", bg_row)
+            _setting_row("自定义背景图", "", bg_row)
         )
 
         op_row = QHBoxLayout()
@@ -346,39 +347,30 @@ class SettingsPage(QWidget):
         op_row.addWidget(self.bg_opacity)
         op_row.addWidget(self.bg_opacity_val)
         self.appearance_card.body.addWidget(
-            _setting_row("背景不透明度", "数值越低背景越柔和，推荐 20% – 60%", op_row)
+            _setting_row("背景不透明度", "", op_row)
         )
         gen.addWidget(self.appearance_card)
 
-        self.window_card = _SectionCard(
-            "窗口、托盘与小组件",
-            "控制管理员权限启动、窗口关闭行为、启动联动、实时日志列自动展开与桌面小组件。",
-        )
+        self.window_card = _SectionCard("窗口、托盘与小组件")
         r_admin, self.run_as_admin_check = _toggle_row(
             "以管理员权限运行",
-            "启动程序时自动请求管理员权限，确保星铁/蔚蓝档案等游戏挂机正常运行",
+            "确保需要管理员权限的游戏挂机正常运行",
             checked=True,
         )
         self.relaunch_admin_btn = AnimatedButton("立即以管理员重启", variant="mini")
         self.relaunch_admin_btn.clicked.connect(self.relaunch_admin_requested.emit)
         self._admin_status_row = _setting_row(
             "当前权限状态",
-            "当前以普通权限运行；开启上方开关后下次启动将自动提权，也可直接重启",
+            "当前为普通权限，可点击右侧按钮以管理员重启",
             self.relaunch_admin_btn,
         )
         self._admin_status_row.setVisible(os.name == "nt" and not supervisor.is_admin())
 
-        r_tray, self.minimize_to_tray_check = _toggle_row(
-            "关闭窗口时最小化到系统托盘",
-            "点击右上角关闭按钮时不退出后台挂机任务",
-        )
-        r_auto, self.autostart_chain_check = _toggle_row(
-            "启动后自动开始一键挂机",
-            "程序打开后自动按运行顺序依次执行已启用任务",
-        )
+        r_tray, self.minimize_to_tray_check = _toggle_row("关闭窗口时最小化到系统托盘")
+        r_auto, self.autostart_chain_check = _toggle_row("启动后自动开始一键挂机")
         r_daily_auto, self.autostart_daily_first_check = _toggle_row(
             "每天第一次启动时自动开始一键挂机",
-            "按本地日期仅在每天首次触发时自动运行一次，同一天再次打开不再重复启动；开启后若今日尚未触发则在下次启动生效",
+            "每天首次启动时自动运行一次，同日再次打开不重复触发",
         )
         self.autostart_daily_first_check.setToolTip(
             "每个自然日首次触发自动运行时记录当天日期，同日再次启动不会重复运行，次日自动恢复。"
@@ -397,14 +389,8 @@ class SettingsPage(QWidget):
         daily_status_row.addWidget(self.daily_launch_status_label, 1)
         daily_status_row.addWidget(self.clear_daily_launch_btn)
         self._daily_launch_status_wrap.hide()
-        r_wid, self.widget_check = _toggle_row(
-            "显示桌面悬浮小组件",
-            "在桌面角落常驻精简的运行进度与控制条",
-        )
-        r_log, self.auto_open_logs_check = _toggle_row(
-            "项目运行时自动打开日志列",
-            "总览页自动为运行中的项目分栏展示实时输出",
-        )
+        r_wid, self.widget_check = _toggle_row("显示桌面悬浮小组件")
+        r_log, self.auto_open_logs_check = _toggle_row("项目运行时自动打开日志列")
         self.run_as_admin_check.toggled.connect(self._save_window_gui)
         self.window_card.body.addWidget(r_admin)
         self.window_card.body.addWidget(self._admin_status_row)
@@ -428,18 +414,12 @@ class SettingsPage(QWidget):
         self.reset_win_btn = AnimatedButton("重置窗口默认尺寸", variant="mini")
         self.reset_win_btn.clicked.connect(self.reset_window_size_requested.emit)
         self.window_card.body.addWidget(
-            _setting_row("窗口尺寸", "恢复主窗口为推荐的默认宽高与居中位置", self.reset_win_btn)
+            _setting_row("窗口尺寸", "", self.reset_win_btn)
         )
         gen.addWidget(self.window_card)
 
-        self.autostart_card = _SectionCard(
-            "开机启动",
-            "随 Windows 当前用户登录自动启动，无需管理员权限。",
-        )
-        r_boot, self.autostart_check = _toggle_row(
-            "开机自动启动",
-            "关闭后将自动移除当前用户的开机启动项",
-        )
+        self.autostart_card = _SectionCard("开机启动")
+        r_boot, self.autostart_check = _toggle_row("开机自动启动")
         self.autostart_check.toggled.connect(self._save_autostart)
         self.autostart_card.body.addWidget(r_boot)
 
@@ -447,11 +427,7 @@ class SettingsPage(QWidget):
         for value, label in AUTOSTART_MODES:
             self.autostart_mode.addItem(label, value)
         self.autostart_mode.currentIndexChanged.connect(self._save_autostart)
-        self._autostart_mode_wrap = _setting_row(
-            "启动方式",
-            "选择开机启动时的窗口形态与权限级别",
-            self.autostart_mode,
-        )
+        self._autostart_mode_wrap = _setting_row("启动方式", "", self.autostart_mode)
         self._autostart_mode_wrap.hide()
         self.autostart_card.body.addWidget(self._autostart_mode_wrap)
 
@@ -475,9 +451,9 @@ class SettingsPage(QWidget):
 
         self.schedule_card = _SectionCard(
             "定时启动",
-            "到达设定时间且星期匹配时自动触发「一键挂机」，同一天只触发一次。",
+            "到达设定时间与星期时自动运行，每天仅触发一次。",
         )
-        r_sched, self.sched_enabled_check = _toggle_row("启用定时启动", "在指定时间自动开始挂机任务链")
+        r_sched, self.sched_enabled_check = _toggle_row("启用定时启动")
         self.sched_enabled_check.toggled.connect(self._save_schedule)
         self.schedule_card.body.addWidget(r_sched)
 
@@ -514,9 +490,9 @@ class SettingsPage(QWidget):
 
         self.idle_card = _SectionCard(
             "空闲自动挂机",
-            "电脑连续无鼠标/键盘输入达到设定分钟数后，弹出提示框；倒计时结束仍未选择则自动运行全部任务。",
+            "键鼠连续无操作达到设定时长后弹出提示，超时自动开始运行。",
         )
-        r_idle, self.idle_check = _toggle_row("启用空闲自动挂机", "检测键鼠空闲并在倒计时后自动启动任务链")
+        r_idle, self.idle_check = _toggle_row("启用空闲自动挂机")
         self.idle_check.toggled.connect(self._save_idle)
         self.idle_card.body.addWidget(r_idle)
 
@@ -551,7 +527,7 @@ class SettingsPage(QWidget):
         idle_prof_row.addStretch(1)
         self.idle_card.body.addLayout(idle_prof_row)
 
-        r_skip, self.idle_skip_check = _toggle_row("今天已正常完成则不再自动执行", "避免同一天内重复触发空闲挂机")
+        r_skip, self.idle_skip_check = _toggle_row("今天已正常完成则不再自动执行")
         self.idle_skip_check.toggled.connect(self._save_idle)
         self.idle_card.body.addWidget(r_skip)
 
@@ -571,17 +547,10 @@ class SettingsPage(QWidget):
         self.idle_card.body.addLayout(done_row)
         auto_tab.addWidget(self.idle_card)
 
-        self.chain_card = _SectionCard(
-            "任务链容错与全局超时",
-            "控制单个任务失败后是否继续执行后续任务、是否在本轮结尾重试以及全局无输出卡死超时。",
-        )
-        r_cont, self.chain_continue_check = _toggle_row(
-            "单个任务失败后继续运行后续任务", "对应配置项 continue_on_failure"
-        )
+        self.chain_card = _SectionCard("任务链容错与全局超时")
+        r_cont, self.chain_continue_check = _toggle_row("单个任务失败后继续运行后续任务")
         self.chain_continue_check.toggled.connect(self._save_chain_policy)
-        r_retry, self.chain_retry_end_check = _toggle_row(
-            "所有任务走完后重试本轮失败的任务", "对应配置项 retry_failed_at_end"
-        )
+        r_retry, self.chain_retry_end_check = _toggle_row("所有任务走完后重试本轮失败的任务")
         self.chain_retry_end_check.toggled.connect(self._save_chain_policy)
         self.chain_card.body.addWidget(r_cont)
         self.chain_card.body.addWidget(r_retry)
@@ -609,7 +578,7 @@ class SettingsPage(QWidget):
 
         r_input_guard, self.input_guard_check = _toggle_row(
             "拦截子项目阻塞式 input() 提示",
-            "挂机期间防止第三方脚本因等待回车而卡死（对应 monitor.input_guard，关闭后保留原交互）",
+            "防止脚本因等待回车输入而卡死",
             checked=True,
         )
         self.input_guard_check.toggled.connect(self._save_chain_policy)
@@ -632,7 +601,7 @@ class SettingsPage(QWidget):
 
         self.post_card = _SectionCard(
             "所有运行结束后的操作",
-            "「一键挂机」全部成功结束并经过延迟后执行；手动停止或存在失败任务时不会触发。",
+            "仅在全部任务成功后执行，手动停止或有失败时不触发。",
         )
         post_row = QHBoxLayout()
         post_row.setSpacing(8)
@@ -654,14 +623,11 @@ class SettingsPage(QWidget):
         self.post_card.body.addLayout(post_row)
         auto_tab.addWidget(self.post_card)
 
-        self.pre_run_card = _SectionCard(
-            "运行前与启动更新",
-            "控制启动 Game-AFK-OneDragon 时或每次运行前是否自动拉取项目代码及检查 MuMu 更新。",
-        )
-        r_pre1, self.pre_run_enabled_check = _toggle_row("任务链开始前执行运行前更新", "对应配置项 pre_run.enabled")
-        r_pre2, self.pre_run_startup_check = _toggle_row("程序启动后后台更新已启用项目", "对应配置项 pre_run.at_startup")
-        r_pre3, self.pre_run_projects_check = _toggle_row("更新挂机项目仓库与依赖", "对应配置项 pre_run.update_projects")
-        r_pre4, self.pre_run_emulator_check = _toggle_row("更新 MuMu 模拟器", "对应配置项 pre_run.update_emulator")
+        self.pre_run_card = _SectionCard("运行前与启动更新")
+        r_pre1, self.pre_run_enabled_check = _toggle_row("任务链开始前执行运行前更新")
+        r_pre2, self.pre_run_startup_check = _toggle_row("程序启动后后台更新已启用项目")
+        r_pre3, self.pre_run_projects_check = _toggle_row("更新挂机项目仓库与依赖")
+        r_pre4, self.pre_run_emulator_check = _toggle_row("更新 MuMu 模拟器")
         for row_w, sw in (
             (r_pre1, self.pre_run_enabled_check),
             (r_pre2, self.pre_run_startup_check),
@@ -702,10 +668,7 @@ class SettingsPage(QWidget):
     def _build_emulator_tab(self, upd_tab):
         # 3. 模拟器
 
-        self.emulator_card = _SectionCard(
-            "MuMu 模拟器托管",
-            "配置依赖模拟器项目（如 BAAH）的实例索引、ADB 端口、窗口行为与可执行文件路径。",
-        )
+        self.emulator_card = _SectionCard("MuMu 模拟器托管")
         emu_checks_row = QHBoxLayout()
         emu_checks_row.setSpacing(12)
         self.emu_enabled_check = QCheckBox("启用模拟器")
@@ -746,9 +709,9 @@ class SettingsPage(QWidget):
         emu_num_row.addStretch(1)
         self.emulator_card.body.addLayout(emu_num_row)
 
-        self.emu_main_edit, emu_main_row = self._make_exe_row("主程序 main_exe", "如 E:\\MuMuPlayer\\nx_main\\MuMuNxMain.exe")
-        self.emu_device_edit, emu_dev_row = self._make_exe_row("设备进程 device_exe", "如 MuMuNxDevice.exe")
-        self.emu_manager_edit, emu_mgr_row = self._make_exe_row("命令行 MuMuManager", "如 MuMuManager.exe")
+        self.emu_main_edit, emu_main_row = self._make_exe_row("主程序", "如 E:\\MuMuPlayer\\nx_main\\MuMuNxMain.exe")
+        self.emu_device_edit, emu_dev_row = self._make_exe_row("设备进程", "如 MuMuNxDevice.exe")
+        self.emu_manager_edit, emu_mgr_row = self._make_exe_row("MuMuManager", "如 MuMuManager.exe")
         for row in (emu_main_row, emu_dev_row, emu_mgr_row):
             self.emulator_card.body.addLayout(row)
         emu_actions_row = QHBoxLayout()
@@ -767,12 +730,12 @@ class SettingsPage(QWidget):
 
         self.repair_card = _SectionCard(
             "自动修复引擎",
-            "挂机项目识别到已知错误特征时，按 repair_rules.yaml 自动执行修复与重跑。",
+            "识别到已知错误时自动尝试修复并重跑。",
         )
-        r_rep1, self.repair_enabled_check = _toggle_row("启用自动修复", "匹配错误规则后自动执行修复动作")
+        r_rep1, self.repair_enabled_check = _toggle_row("启用自动修复")
         self.repair_enabled_check.toggled.connect(self._save_repair)
         r_rep2, self.repair_unsafe_check = _toggle_row(
-            "允许自动执行非安全修复步骤", "包含清理缓存或重建虚拟环境等操作（auto_unsafe）"
+            "允许自动执行非安全修复步骤", "允许清理缓存或重建虚拟环境等修复操作"
         )
         self.repair_unsafe_check.toggled.connect(self._save_repair)
         self.repair_card.body.addWidget(r_rep1)
@@ -798,7 +761,7 @@ class SettingsPage(QWidget):
 
         self.notify_card = _SectionCard(
             "通知推送 (onepush / 系统 Toast)",
-            "挂机完成或发生严重失败时推送提醒。onepush 参数填标准 JSON 对象（如 {\"key\": \"...\"}）。",
+            "任务完成或发生严重失败时发送提醒。",
         )
         notify_top = QHBoxLayout()
         notify_top.setSpacing(10)
@@ -821,7 +784,7 @@ class SettingsPage(QWidget):
 
         prov_row = QHBoxLayout()
         prov_row.setSpacing(8)
-        prov_cap = QLabel("推送通道 (provider)")
+        prov_cap = QLabel("推送通道")
         prov_cap.setObjectName("hintLabel")
         self.notify_provider_combo = QComboBox()
         self.notify_provider_combo.setEditable(True)
@@ -835,7 +798,7 @@ class SettingsPage(QWidget):
         prov_row.addStretch(1)
         self.notify_card.body.addLayout(prov_row)
 
-        params_cap = QLabel("推送参数 JSON (notifications.params)")
+        params_cap = QLabel("推送参数 (JSON)")
         params_cap.setObjectName("hintLabel")
         self.notify_card.body.addWidget(params_cap)
         self.notify_params_edit = QPlainTextEdit()
@@ -866,9 +829,9 @@ class SettingsPage(QWidget):
 
         self.housekeeping_card = _SectionCard(
             "日志与错误报告自动清理",
-            "启动 Game-AFK-OneDragon 时自动清理超过保留天数的项目运行日志与错误报告，并控制 events.jsonl 最大体积。",
+            "启动时自动清理超过保留天数的旧日志与错误报告。",
         )
-        r_hk, self.hk_enabled_check = _toggle_row("启用启动自动清理", "按下方保留周期自动清理旧日志与报告")
+        r_hk, self.hk_enabled_check = _toggle_row("启用启动自动清理")
         self.hk_enabled_check.toggled.connect(self._save_housekeeping)
         self.housekeeping_card.body.addWidget(r_hk)
 
@@ -902,10 +865,7 @@ class SettingsPage(QWidget):
         self.housekeeping_card.body.addLayout(hk_row)
         maint_tab.addWidget(self.housekeeping_card)
 
-        self.maint_actions_card = _SectionCard(
-            "快捷维护",
-            "手动立即运行一次日志清理，或快速打开日志与用户配置目录。",
-        )
+        self.maint_actions_card = _SectionCard("快捷维护")
         maint_row = QHBoxLayout()
         maint_row.setSpacing(8)
         self.cleanup_now_btn = AnimatedButton("立即清理日志", variant="primary")
@@ -931,7 +891,7 @@ class SettingsPage(QWidget):
         self._reports_mtime = None
         self.reports_card = _SectionCard(
             "错误报告",
-            "项目异常退出时会生成诊断报告（退出码、现场截图与日志尾部）；双击条目即可打开报告目录。",
+            "项目异常退出时自动生成诊断报告，双击条目可打开目录。",
         )
         rep_row = QHBoxLayout()
         rep_row.setSpacing(8)
@@ -954,10 +914,7 @@ class SettingsPage(QWidget):
         self.reports_card.body.addWidget(self.report_list)
         maint_tab.addWidget(self.reports_card)
 
-        self.stats_card = _SectionCard(
-            "历史运行耗时统计",
-            "来自 logs/durations.jsonl，帮助评估各项目合适的卡死超时 (hang_timeout)。",
-        )
+        self.stats_card = _SectionCard("历史运行耗时统计")
         stats_head = QHBoxLayout()
         stats_head.setSpacing(8)
         self.stats_refresh_btn = AnimatedButton("刷新统计", variant="mini")
@@ -1021,10 +978,7 @@ class SettingsPage(QWidget):
 
     def _build_about_tab(self, parent_layout):
         version = self._read_app_version()
-        self.about_app_card = _SectionCard(
-            "关于 Game-AFK-OneDragon",
-            "面向多游戏自动化脚本的统一桌面编排器：调度、实时监控、自动修复、错误取证与一键挂机。",
-        )
+        self.about_app_card = _SectionCard("关于 Game-AFK-OneDragon")
         hero = QHBoxLayout()
         hero.setSpacing(14)
         self._about_logo = QLabel()
@@ -1079,10 +1033,7 @@ class SettingsPage(QWidget):
         self.about_app_card.body.addLayout(link_row)
         parent_layout.addWidget(self.about_app_card)
 
-        self.about_env_card = _SectionCard(
-            "运行环境与路径",
-            "排查问题或反馈 Bug 时可对照以下本地环境信息。",
-        )
+        self.about_env_card = _SectionCard("运行环境与路径")
         try:
             import PySide6
 
@@ -1117,7 +1068,7 @@ class SettingsPage(QWidget):
 
         self.about_credits_card = _SectionCard(
             "支持的上游开源项目与致谢",
-            "各挂机项目按其原作者协议独立下载与运行，不包含在 Game-AFK-OneDragon 发行包源码中。",
+            "各上游项目按其原作者协议独立下载与运行。",
         )
         for item in project_ops.SUPPORTED_PROJECTS:
             row = QHBoxLayout()
@@ -1864,7 +1815,7 @@ class SettingsPage(QWidget):
         if not stats:
             self.stats_table.setRowCount(0)
             self.stats_table.hide()
-            self.stats_empty_label.setText("暂无历史运行记录（logs/durations.jsonl 为空）。")
+            self.stats_empty_label.setText("暂无历史运行记录。")
             self.stats_empty_label.show()
             return
         self.stats_empty_label.hide()

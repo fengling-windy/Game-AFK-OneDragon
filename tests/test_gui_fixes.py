@@ -825,5 +825,179 @@ class FixH10StaleProfilesCleanupTest(_GuiStubTestCase):
         self.assertEqual(dropped2, [])
 
 
+class SettingsDescriptionsSimplifiedTest(_GuiStubTestCase):
+    """Settings page simplifies static descriptions and omits empty hint labels."""
+
+    def test_setting_row_omits_hint_label_and_vbox_when_desc_blank(self):
+        created_labels = []
+        created_vboxes = []
+        created_hboxes = []
+
+        class _RecordedLabel(_DummyQtBase):
+            def __init__(self, text="", *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.text = text
+                self.object_name = ""
+                created_labels.append(self)
+
+            def setObjectName(self, name):
+                self.object_name = name
+
+        class _RecordedVBox(_DummyQtBase):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.added_widgets = []
+                created_vboxes.append(self)
+
+            def addWidget(self, widget, *args, **kwargs):
+                self.added_widgets.append(widget)
+
+        class _RecordedHBox(_DummyQtBase):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.added_widgets = []
+                self.added_layouts = []
+                created_hboxes.append(self)
+
+            def addWidget(self, widget, *args, **kwargs):
+                self.added_widgets.append(widget)
+
+            def addLayout(self, layout, *args, **kwargs):
+                self.added_layouts.append(layout)
+
+        ctrl = self.gui_settings.QWidget()
+        with (
+            mock.patch.object(self.gui_settings, "QLabel", _RecordedLabel),
+            mock.patch.object(self.gui_settings, "QVBoxLayout", _RecordedVBox),
+            mock.patch.object(self.gui_settings, "QHBoxLayout", _RecordedHBox),
+        ):
+            for blank_desc in ("", "   ", None):
+                created_labels.clear()
+                created_vboxes.clear()
+                created_hboxes.clear()
+                self.gui_settings._setting_row("界面主题", blank_desc, control=ctrl)
+                self.assertEqual(len(created_labels), 1)
+                self.assertEqual(created_labels[0].text, "界面主题")
+                self.assertEqual(created_labels[0].object_name, "projectMetaKey")
+                self.assertEqual(created_vboxes, [])
+                self.assertEqual(created_hboxes[0].added_layouts, [])
+                self.assertIn(created_labels[0], created_hboxes[0].added_widgets)
+
+            created_labels.clear()
+            created_vboxes.clear()
+            created_hboxes.clear()
+            self.gui_settings._setting_row("以管理员权限运行", "  简短功能简介  ", control=ctrl)
+            self.assertEqual(len(created_labels), 2)
+            self.assertEqual(created_labels[1].text, "简短功能简介")
+            self.assertEqual(created_labels[1].object_name, "hintLabel")
+            self.assertEqual(len(created_vboxes), 1)
+            self.assertEqual(created_hboxes[0].added_layouts, [created_vboxes[0]])
+
+    def test_section_card_omits_hint_label_when_hint_blank(self):
+        created_labels = []
+        created_vboxes = []
+
+        class _RecordedLabel(_DummyQtBase):
+            def __init__(self, text="", *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.text = text
+                self.object_name = ""
+                created_labels.append(self)
+
+            def setObjectName(self, name):
+                self.object_name = name
+
+        class _RecordedVBox(_DummyQtBase):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.added_widgets = []
+                created_vboxes.append(self)
+
+            def addWidget(self, widget, *args, **kwargs):
+                self.added_widgets.append(widget)
+
+        with (
+            mock.patch.object(self.gui_settings.HoverGlowCard, "__init__", lambda self, parent=None: None),
+            mock.patch.object(self.gui_settings, "QLabel", _RecordedLabel),
+            mock.patch.object(self.gui_settings, "QVBoxLayout", _RecordedVBox),
+        ):
+            for blank_hint in ("", "   ", None):
+                created_labels.clear()
+                created_vboxes.clear()
+                self.gui_settings._SectionCard("外观", blank_hint)
+                self.assertEqual(len(created_labels), 1)
+                self.assertEqual(created_labels[0].text, "外观")
+                self.assertEqual(created_labels[0].object_name, "sectionTitleCard")
+                self.assertFalse(any(lbl.object_name == "hintLabel" for lbl in created_labels))
+
+            created_labels.clear()
+            created_vboxes.clear()
+            self.gui_settings._SectionCard("定时启动", "  到达设定时间与星期时自动运行。  ")
+            self.assertEqual(len(created_labels), 2)
+            self.assertEqual(created_labels[1].text, "到达设定时间与星期时自动运行。")
+            self.assertEqual(created_labels[1].object_name, "hintLabel")
+
+    def test_settings_page_descriptions_free_of_verbose_filler_and_config_leaks(self):
+        source = (REPO_ROOT / "gui" / "settings_page.py").read_text(encoding="utf-8")
+        for forbidden_raw in (
+            "卡片保持高可读性",
+            "卡片与日志区保持可读性",
+            "对应配置",
+            "notifications.params",
+            "repair_rules.yaml",
+            "durations.jsonl",
+            "events.jsonl",
+            "hang_timeout)",
+            "（auto_unsafe）",
+        ):
+            self.assertNotIn(forbidden_raw, source)
+
+        tree = ast.parse(source)
+        ui_text_calls = {"_SectionCard", "_setting_row", "_toggle_row", "_make_exe_row", "QLabel"}
+        forbidden_ui_tokens = (
+            "对应配置",
+            "可读性",
+            "continue_on_failure",
+            "retry_failed_at_end",
+            "monitor.input_guard",
+            "pre_run.",
+            "main_exe",
+            "device_exe",
+            "notifications.params",
+            "auto_unsafe",
+            "hang_timeout",
+            "repair_rules.yaml",
+            "durations.jsonl",
+            "events.jsonl",
+            "(provider)",
+        )
+        leaked = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
+            if name not in ui_text_calls:
+                continue
+            for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    for token in forbidden_ui_tokens:
+                        if token in arg.value:
+                            leaked.append((node.lineno, name, token, arg.value))
+        self.assertEqual(leaked, [])
+
+        # Confirm major feature summaries and dynamic status updaters remain intact
+        for expected in (
+            "每天首次启动时自动运行一次，同日再次打开不重复触发",
+            "到达设定时间与星期时自动运行，每天仅触发一次。",
+            "识别到已知错误时自动尝试修复并重跑。",
+            "def refresh_daily_launch_status",
+            "def _refresh_completion_label",
+            "def _refresh_idle_hint",
+            "def _refresh_autostart_hint",
+        ):
+            self.assertIn(expected, source)
+
+
 if __name__ == "__main__":
     unittest.main()
